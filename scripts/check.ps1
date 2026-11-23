@@ -1,0 +1,16 @@
+# Local quality gate (spec §24): format, clippy (default lints as errors), tests.
+# Pedantic/nursery/cargo lints stay as non-blocking warnings (workspace Cargo.toml).
+# shortcut: local script only, no GitHub Actions workflow until the repo has a remote.
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+
+function Invoke-Step([string]$name, [scriptblock]$cmd) {
+    Write-Host "== $name" -ForegroundColor Cyan
+    & $cmd
+    if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)" }
+}
+
+Invoke-Step 'fmt' { cargo fmt --all --check }
+Invoke-Step 'clippy' { cargo clippy --workspace --all-targets -- -A clippy::pedantic -A clippy::nursery -A clippy::cargo -D warnings }
+Invoke-Step 'test' { cargo test --workspace }
+Write-Host 'OK' -ForegroundColor Green

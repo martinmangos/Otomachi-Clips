@@ -6,7 +6,8 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 189 tests unitarios + integración
+cargo test --workspace                  # 249 tests unitarios + integración
+.scriptseck.ps1                     # fmt + clippy (lints por defecto como error) + tests
 cargo build --release -p clipcore-engine -p clipcore-desktop
 cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
 cargo run -p clipcore-desktop           # Dashboard Tauri 2
@@ -41,7 +42,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (189 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
+- `cargo test --workspace` pasa (249 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.

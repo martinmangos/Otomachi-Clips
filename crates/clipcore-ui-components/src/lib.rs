@@ -3,20 +3,15 @@
 use serde::{Deserialize, Serialize};
 
 /// Supported color themes for the application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Theme {
     /// Dark mode.
+    #[default]
     Dark,
     /// Light mode.
     Light,
     /// High contrast mode.
     HighContrast,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self::Dark
-    }
 }
 
 /// A simple color representation.

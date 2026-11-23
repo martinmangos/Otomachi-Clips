@@ -42,6 +42,38 @@ pub struct ActiveSource {
     pub height: u32,
 }
 
+/// Waits before each automatic recovery attempt after a fatal pipeline error
+/// (ADR-020). The length is the number of attempts.
+pub const RECOVERY_BACKOFF: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
+
+/// A restarted pipeline that emits no stream in this time counts as a failed
+/// attempt (e.g. a minimized window delivers no frames).
+pub const RECOVERY_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Ask the caller to call [`EngineService::retry_recovery`] with `token`
+/// after `delay` (never sleeping under the service lock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryRetry {
+    pub token: u64,
+    pub delay: Duration,
+}
+
+/// Progress of an automatic recovery (state `Recovering`, or `Failed` after it gave up).
+struct Recovery {
+    /// Restarts already issued.
+    attempts: usize,
+    /// A restart succeeded and the new stream has not started yet.
+    awaiting_stream: bool,
+    /// Go back to `Capturing` (not `Ready`) once recovered.
+    resume_capturing: bool,
+}
+
 /// Coordinates engine state, the replay buffer and clip persistence.
 pub struct EngineService {
     config: EngineConfig,
@@ -66,6 +98,10 @@ pub struct EngineService {
     encoder: Option<(String, bool)>,
     /// Reason of the last fatal error; cleared when the pipeline restarts.
     last_error: Option<String>,
+    /// Automatic recovery in progress (see [`RECOVERY_BACKOFF`]).
+    recovery: Option<Recovery>,
+    /// Bumped on every scheduled retry and on cancel; a retry with another token is stale.
+    recovery_token: u64,
     /// Owner of the real capture pipeline (`attach_capture_runner`).
     runner: Option<Box<dyn CaptureRunner>>,
     /// File that receives the config after successful IPC changes. `None`
@@ -116,6 +152,8 @@ impl EngineService {
             audio_config: None,
             encoder: None,
             last_error: None,
+            recovery: None,
+            recovery_token: 0,
             runner: None,
             config_path: None,
         })
@@ -176,6 +214,7 @@ impl EngineService {
 
     /// Stops the real capture pipeline (process shutdown). Idempotent.
     pub fn shutdown_capture(&mut self) {
+        self.recovery_token += 1;
         if let Some(runner) = self.runner.as_mut() {
             runner.stop();
         }
@@ -201,7 +240,8 @@ impl EngineService {
     /// The replay buffer is cleared: packets from different sources (or
     /// different resolutions) must not end up in the same clip.
     pub fn set_source(&mut self, source_id: &str) -> Result<(), ClipCoreError> {
-        if self.state == EngineState::Failed {
+        // With a runner, Failed is left by restarting the pipeline (below).
+        if self.state == EngineState::Failed && self.runner.is_none() {
             return Err(ClipCoreError::State(TransitionError {
                 from: self.state,
                 to: EngineState::Ready,
@@ -214,7 +254,9 @@ impl EngineService {
 
         if self.real_pipeline {
             let (fps, bitrate) = (self.config.target_fps, self.config.target_bitrate_kbps);
-            self.restart_pipeline(source_id, fps, bitrate)?;
+            if self.restart_pipeline(source_id, fps, bitrate)? {
+                self.cancel_recovery();
+            }
         } else if !self.sources().iter().any(|s| s.id == source_id) {
             return Err(ClipCoreError::Capture(format!(
                 "unknown capture source: {source_id}"
@@ -239,6 +281,28 @@ impl EngineService {
         match self.runner.as_mut() {
             Some(runner) => runner.restart(source_id, fps, bitrate_kbps).map(|()| true),
             None => Ok(false),
+        }
+    }
+
+    /// A manual restart succeeded: drop pending retries and leave `Recovering`/`Failed`.
+    fn cancel_recovery(&mut self) {
+        self.recovery_token += 1;
+        let resume = self.recovery.take().is_some_and(|r| r.resume_capturing);
+        if matches!(self.state, EngineState::Recovering | EngineState::Failed)
+            && self.transition(EngineState::Ready).is_ok()
+        {
+            self.settle_runner(resume);
+        }
+    }
+
+    /// Ready -> Capturing (runner resumed) or Ready (runner paused, ADR-016).
+    fn settle_runner(&mut self, capturing: bool) {
+        if capturing && self.transition(EngineState::Capturing).is_ok() {
+            if let Some(r) = self.runner.as_mut() {
+                r.resume();
+            }
+        } else if let Some(r) = self.runner.as_mut() {
+            r.pause();
         }
     }
 
@@ -359,7 +423,11 @@ impl EngineService {
                 return Ok(());
             }
             EngineState::Recovering => {
-                self.transition(EngineState::Ready)?;
+                // Recovery finishes in Capturing.
+                if let Some(r) = self.recovery.as_mut() {
+                    r.resume_capturing = true;
+                }
+                return Ok(());
             }
             EngineState::Initializing | EngineState::Failed => {
                 return Err(ClipCoreError::State(TransitionError {
@@ -400,8 +468,14 @@ impl EngineService {
                 self.transition(EngineState::Capturing)?;
                 self.transition(EngineState::Ready)?;
             }
-            EngineState::Reconfiguring | EngineState::Recovering => {
+            EngineState::Reconfiguring => {
                 self.transition(EngineState::Ready)?;
+            }
+            EngineState::Recovering => {
+                // Recovery finishes in Ready.
+                if let Some(r) = self.recovery.as_mut() {
+                    r.resume_capturing = false;
+                }
             }
             EngineState::Initializing | EngineState::Failed => {
                 return Err(ClipCoreError::State(TransitionError {
@@ -453,9 +527,11 @@ impl EngineService {
 
     /// Apply an event produced by the real capture/encode pipeline.
     ///
-    /// Packets are appended only while recording; `Fatal` moves the engine to
-    /// `Failed` (when the state machine allows it).
-    pub fn handle_pipeline_event(&mut self, event: PipelineEvent) {
+    /// Packets are appended only while recording. With a runner attached,
+    /// `Fatal` starts an automatic recovery (ADR-020) and the returned
+    /// [`RecoveryRetry`] must be honoured by the caller; otherwise it moves the
+    /// engine to `Failed`.
+    pub fn handle_pipeline_event(&mut self, event: PipelineEvent) -> Option<RecoveryRetry> {
         match event {
             PipelineEvent::Stream(info) => {
                 let resolution = (info.width, info.height);
@@ -478,10 +554,15 @@ impl EngineService {
                 self.stream_resolution = Some(resolution);
                 self.codec_config = info.codec_config;
                 self.encoder = Some((info.backend, info.hardware));
+                if self.state == EngineState::Recovering
+                    && self.recovery.as_ref().is_some_and(|r| r.awaiting_stream)
+                {
+                    self.finish_recovery();
+                }
             }
             PipelineEvent::Packet(packet) => {
                 if !self.is_recording() {
-                    return;
+                    return None;
                 }
                 let packet = CompressedPacket::new(
                     Instant::now(),
@@ -492,7 +573,7 @@ impl EngineService {
                 );
                 if let Err(err) = self.replay.append(packet) {
                     warn!("replay buffer append failed: {err}");
-                    return;
+                    return None;
                 }
                 let usage = if self.replay.capacity() == 0 {
                     0.0
@@ -516,7 +597,7 @@ impl EngineService {
             }
             PipelineEvent::Audio(packet) => {
                 if !self.is_recording() {
-                    return;
+                    return None;
                 }
                 // AAC frames are all sync samples. Their pts is on the video timeline,
                 // so the clip window is chosen by pts (see `audio_window`).
@@ -531,8 +612,120 @@ impl EngineService {
                     warn!("audio replay append failed: {err}");
                 }
             }
-            PipelineEvent::Fatal(message) => self.fail(&message),
+            PipelineEvent::Fatal(message) => return self.on_fatal(&message),
         }
+        None
+    }
+
+    /// Fatal pipeline error: start (or continue) the automatic recovery.
+    fn on_fatal(&mut self, reason: &str) -> Option<RecoveryRetry> {
+        if self.runner.is_none() {
+            self.fail(reason);
+            return None;
+        }
+        match self.state {
+            EngineState::Recovering => {
+                // Repeats from a pipeline that was already replaced are not new failures.
+                if !self.recovery.as_ref().is_some_and(|r| r.awaiting_stream) {
+                    return None;
+                }
+            }
+            EngineState::Ready | EngineState::Capturing => {
+                let resume_capturing = self.is_recording();
+                if self.transition(EngineState::Recovering).is_err() {
+                    self.fail(reason);
+                    return None;
+                }
+                self.recovery = Some(Recovery {
+                    attempts: 0,
+                    awaiting_stream: false,
+                    resume_capturing,
+                });
+            }
+            _ => {
+                self.fail(reason);
+                return None;
+            }
+        }
+        self.schedule_retry(reason)
+    }
+
+    /// Plans the next attempt, or gives up with `Failed` after the last one.
+    fn schedule_retry(&mut self, reason: &str) -> Option<RecoveryRetry> {
+        let attempts = self.recovery.as_mut().map(|r| {
+            r.awaiting_stream = false;
+            r.attempts
+        })?;
+        let Some(&delay) = RECOVERY_BACKOFF.get(attempts) else {
+            let message = format!(
+                "Capture failed and could not recover after {} attempts: {reason}",
+                RECOVERY_BACKOFF.len()
+            );
+            self.fail(&message);
+            return None;
+        };
+        warn!(
+            attempt = attempts + 1,
+            delay_s = delay.as_secs(),
+            reason,
+            "capture failed; scheduling recovery"
+        );
+        self.last_error = Some(reason.to_string());
+        self.recovery_token += 1;
+        Some(RecoveryRetry {
+            token: self.recovery_token,
+            delay,
+        })
+    }
+
+    /// Runs the attempt planned by a [`RecoveryRetry`]: restarts the pipeline
+    /// with the same source and config. A no-op when the token is stale (the
+    /// user acted meanwhile). Returns the next retry if the restart itself failed.
+    pub fn retry_recovery(&mut self, token: u64) -> Option<RecoveryRetry> {
+        if token != self.recovery_token || self.state != EngineState::Recovering {
+            return None;
+        }
+        let rec = self.recovery.as_mut()?;
+        if rec.awaiting_stream {
+            return self.schedule_retry(&format!(
+                "no video frames within {} s after restarting the capture",
+                RECOVERY_STREAM_TIMEOUT.as_secs()
+            ));
+        }
+        rec.attempts += 1;
+        let source_id = self.capture_source_id.clone();
+        let (fps, bitrate) = (self.config.target_fps, self.config.target_bitrate_kbps);
+        match self.restart_pipeline(&source_id, fps, bitrate) {
+            Ok(_) => {
+                // New stream, new pts timeline (ADR-016): drop the old one's buffers.
+                let last_error = self.last_error.take();
+                self.reset_stream();
+                self.last_error = last_error;
+                if let Some(r) = self.recovery.as_mut() {
+                    r.awaiting_stream = true;
+                }
+                // A paused pipeline (recovering from Ready) never produces the
+                // stream event; `finish_recovery` pauses it again if needed.
+                if let Some(r) = self.runner.as_mut() {
+                    r.resume();
+                }
+                Some(RecoveryRetry {
+                    token: self.recovery_token,
+                    delay: RECOVERY_STREAM_TIMEOUT,
+                })
+            }
+            Err(err) => self.schedule_retry(&err.to_string()),
+        }
+    }
+
+    /// The new pipeline produced its stream: back to the pre-failure state.
+    fn finish_recovery(&mut self) {
+        let resume = self.recovery.take().is_some_and(|r| r.resume_capturing);
+        self.last_error = None;
+        if self.transition(EngineState::Ready).is_ok() {
+            self.settle_runner(resume);
+        }
+        info!("capture recovered");
     }
 
     /// Audio frames for a clip whose video is `video` (keyframe-trimmed, in pts
@@ -562,6 +755,7 @@ impl EngineService {
     pub fn fail(&mut self, reason: &str) {
         error!(reason, "fatal engine error");
         self.last_error = Some(reason.to_string());
+        self.recovery_token += 1;
         match self.transition(EngineState::Failed) {
             Ok(()) => {}
             Err(err) => warn!("cannot enter Failed from {}: {err}", self.state.as_str()),
@@ -724,6 +918,7 @@ impl EngineService {
         match self.restart_pipeline(&source_id, fps, bitrate_kbps) {
             Ok(restarted) => {
                 if restarted {
+                    self.cancel_recovery();
                     self.reset_stream();
                 }
             }
@@ -1198,6 +1393,187 @@ mod tests {
         assert_eq!(service.status().fps, 60);
         assert_eq!(service.status().bitrate_kbps, 8_000);
         assert_eq!(service.state(), EngineState::Capturing);
+    }
+
+    fn stream_event() -> PipelineEvent {
+        PipelineEvent::Stream(crate::pipeline::StreamInfo {
+            width: 640,
+            height: 360,
+            codec_config: None,
+            backend: "test".into(),
+            hardware: true,
+        })
+    }
+
+    fn fatal(msg: &str) -> PipelineEvent {
+        PipelineEvent::Fatal(msg.into())
+    }
+
+    /// Real-pipeline service on a fake runner, source set, optionally recording.
+    fn recovery_service(dir: &Path, calls: &Calls, capturing: bool) -> EngineService {
+        let mut service = EngineService::new(small_config(), dir).unwrap();
+        service.attach_capture_runner(fake_runner(calls, None, None));
+        service.set_source("monitor:0").unwrap();
+        service.start_replay().unwrap();
+        if !capturing {
+            service.stop_capture().unwrap();
+        }
+        service.handle_pipeline_event(stream_event());
+        service
+    }
+
+    #[test]
+    fn fatal_while_capturing_recovers_to_capturing() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, true);
+        service.handle_pipeline_event(PipelineEvent::Packet(clipcore_encoder::EncodedPacket {
+            pts_ns: 0,
+            duration: Duration::from_millis(33),
+            data: vec![0, 0, 0, 1, 0x65],
+            is_keyframe: true,
+        }));
+        assert!(service.status().buffer_usage_percent > 0.0);
+        let restarts = calls.lock().unwrap().len();
+
+        let retry = service
+            .handle_pipeline_event(fatal("device removed"))
+            .unwrap();
+        assert_eq!(retry.delay, RECOVERY_BACKOFF[0]);
+        assert_eq!(service.state(), EngineState::Recovering);
+        assert_eq!(
+            service.status().last_error.as_deref(),
+            Some("device removed")
+        );
+
+        let timeout = service.retry_recovery(retry.token).unwrap();
+        assert_eq!(timeout.delay, RECOVERY_STREAM_TIMEOUT);
+        assert_eq!(calls.lock().unwrap().len(), restarts + 1);
+        assert_eq!(service.state(), EngineState::Recovering);
+        assert_eq!(service.status().buffer_usage_percent, 0.0);
+
+        service.handle_pipeline_event(stream_event());
+        assert_eq!(service.state(), EngineState::Capturing);
+        assert!(!service.is_capture_paused());
+        assert_eq!(service.status().last_error, None);
+    }
+
+    #[test]
+    fn fatal_while_ready_recovers_to_ready_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, false);
+        assert_eq!(service.state(), EngineState::Ready);
+
+        let retry = service.handle_pipeline_event(fatal("boom")).unwrap();
+        let timeout = service.retry_recovery(retry.token).unwrap();
+        // The new pipeline must run to produce its stream event.
+        assert!(!service.is_capture_paused());
+        service.handle_pipeline_event(stream_event());
+        assert_eq!(service.state(), EngineState::Ready);
+        // The stream-timeout check after success is a no-op.
+        assert!(service.retry_recovery(timeout.token).is_none());
+        assert!(service.is_capture_paused());
+        assert_eq!(service.status().last_error, None);
+    }
+
+    #[test]
+    fn five_failed_attempts_end_in_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, true);
+
+        let mut retry = service.handle_pipeline_event(fatal("lost 0"));
+        for (i, expected) in RECOVERY_BACKOFF.iter().enumerate() {
+            let r = retry.expect("retry scheduled");
+            assert_eq!(r.delay, *expected);
+            service.retry_recovery(r.token);
+            // The restarted pipeline fails again.
+            retry = service.handle_pipeline_event(fatal(&format!("lost {}", i + 1)));
+        }
+        assert!(retry.is_none());
+        assert_eq!(service.state(), EngineState::Failed);
+        assert_eq!(
+            service.status().last_error.as_deref(),
+            Some("Capture failed and could not recover after 5 attempts: lost 5")
+        );
+    }
+
+    #[test]
+    fn stale_or_repeated_fatal_is_ignored_while_recovering() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, true);
+        let retry = service.handle_pipeline_event(fatal("a")).unwrap();
+        // Same dead pipeline reports again before the restart: not a new failure.
+        assert!(service.handle_pipeline_event(fatal("b")).is_none());
+        assert_eq!(service.status().last_error.as_deref(), Some("a"));
+        assert!(service.retry_recovery(retry.token).is_some());
+        // A stream-less repeat after the restart counts, so the retry token moved on.
+        assert!(service.handle_pipeline_event(fatal("c")).is_some());
+    }
+
+    #[test]
+    fn restart_without_stream_counts_as_failed_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, true);
+        let retry = service.handle_pipeline_event(fatal("boom")).unwrap();
+        let timeout = service.retry_recovery(retry.token).unwrap();
+        let restarts = calls.lock().unwrap().len();
+
+        // No stream event before the timeout: next attempt is scheduled.
+        let next = service.retry_recovery(timeout.token).unwrap();
+        assert_eq!(next.delay, RECOVERY_BACKOFF[1]);
+        assert_eq!(service.state(), EngineState::Recovering);
+        assert!(
+            service
+                .status()
+                .last_error
+                .unwrap()
+                .contains("no video frames")
+        );
+        service.retry_recovery(next.token);
+        assert_eq!(calls.lock().unwrap().len(), restarts + 1);
+    }
+
+    #[tokio::test]
+    async fn stale_generation_fatal_is_dropped_by_forwarder() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let service = recovery_service(dir.path(), &calls, true);
+        let generation = service.capture_generation();
+        let service = std::sync::Arc::new(tokio::sync::Mutex::new(service));
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send((generation - 1, fatal("old"))).await.unwrap();
+        drop(tx);
+        crate::pipeline::forward_events(rx, std::sync::Arc::clone(&service)).await;
+        assert_eq!(service.lock().await.state(), EngineState::Capturing);
+    }
+
+    #[test]
+    fn set_source_during_recovery_cancels_pending_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, true);
+        let retry = service.handle_pipeline_event(fatal("boom")).unwrap();
+
+        service.set_source("window:desktop").unwrap();
+        let restarts = calls.lock().unwrap().len();
+        assert_eq!(service.state(), EngineState::Capturing);
+        assert!(service.retry_recovery(retry.token).is_none());
+        assert_eq!(calls.lock().unwrap().len(), restarts);
+    }
+
+    #[test]
+    fn set_source_leaves_failed_when_runner_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, false);
+        service.fail("boom");
+        service.set_source("window:desktop").unwrap();
+        assert_eq!(service.state(), EngineState::Ready);
+        assert!(service.is_capture_paused());
     }
 
     #[test]

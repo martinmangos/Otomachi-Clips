@@ -137,7 +137,7 @@ function updateActionButtons() {
 function renderStatus(status) {
   state.status = status;
 
-  $("stat-state").textContent = status.state;
+  $("stat-state").textContent = status.state === "Recovering" ? "Recovering capture…" : status.state;
   $("stat-recording").textContent = status.is_recording ? "Recording into buffer" : "Capture idle";
   $("stat-fps").textContent = `${status.fps} FPS`;
   $("stat-bitrate").textContent = `${(status.bitrate_kbps / 1000).toFixed(1)} Mbps`;

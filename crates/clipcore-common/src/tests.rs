@@ -68,19 +68,29 @@ fn state_recovering_can_go_to_ready_or_failed() {
 }
 
 #[test]
-fn state_failed_is_terminal_no_transitions() {
+fn state_failed_only_leaves_to_ready() {
     let s = EngineState::Failed;
-    assert!(s.next_states().is_empty());
+    assert_eq!(s.next_states(), &[EngineState::Ready]);
     for target in [
         EngineState::Stopped,
         EngineState::Initializing,
-        EngineState::Ready,
         EngineState::Capturing,
         EngineState::Reconfiguring,
         EngineState::Saving,
         EngineState::Recovering,
     ] {
         assert!(s.try_transition(target).is_err());
+    }
+}
+
+#[test]
+fn state_active_states_can_enter_recovering() {
+    for s in [
+        EngineState::Ready,
+        EngineState::Capturing,
+        EngineState::Reconfiguring,
+    ] {
+        assert!(s.try_transition(EngineState::Recovering).is_ok());
     }
 }
 

@@ -367,11 +367,7 @@ mod tests {
         let p = t.place(frames_to_ns(4_320, SR), 480);
         assert_eq!(p.skip_frames, 480);
         assert_eq!(p.silence_frames, 0);
-        assert_eq!(
-            t.position(),
-            4_800 + 0,
-            "timeline ends where the block ends"
-        );
+        assert_eq!(t.position(), 4_800, "timeline ends where the block ends");
     }
 
     #[test]

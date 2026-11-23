@@ -41,11 +41,7 @@ impl Timestamp {
         use std::time::{Duration, Instant};
         let now = Instant::now();
         let elapsed_since_epoch = now.elapsed().as_nanos() as u64;
-        let diff = if self.0 >= elapsed_since_epoch {
-            self.0 - elapsed_since_epoch
-        } else {
-            0
-        };
+        let diff = self.0.saturating_sub(elapsed_since_epoch);
         now + Duration::from_nanos(diff)
     }
 
@@ -236,7 +232,7 @@ impl ReplayBuffer {
         }
 
         // Write at head position
-        let old = std::mem::replace(&mut self.buffer[self.head], Some(packet));
+        let old = self.buffer[self.head].replace(packet);
         let written_idx = self.head;
         self.head = (self.head + 1) % self.capacity;
 
@@ -344,7 +340,7 @@ impl ReplayBuffer {
             start_pts,
             end_pts,
             packet_count: packets.len(),
-            has_keyframe_at_start: has_keyframe || packets.first().map_or(false, |p| p.is_keyframe),
+            has_keyframe_at_start: has_keyframe || packets.first().is_some_and(|p| p.is_keyframe),
             packets,
         })
     }

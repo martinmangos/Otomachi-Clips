@@ -18,7 +18,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 | Clip sin detener captura | ✅ | |
 | UI se cierra sin parar engine | ✅ | |
 | Configuración persiste | ✅ | ADR-014 |
-| Errores no silenciosos | 🟡 | software solo con `allow_software_encoder`; `last_error` visible en el dashboard. Fallos de captura → `Failed` sin recuperación |
+| Errores no silenciosos | 🟡 | software solo con `allow_software_encoder`; `last_error` visible en el dashboard. Fallos de captura → `Recovering` y reinicio automático del pipeline (ADR-020); `Failed` solo tras 5 intentos |
 | Recursos liberados al cerrar | 🟡 | apagado ordenado del pipeline; sin `ShutdownEngine` |
 | Tests del buffer | ✅ | 11 tests (sin property-based) |
 | Benchmark inicial | ✅ | `docs/PERFORMANCE.md`: Fortnite (lobby, ~240 fps): sin pérdida de FPS medible, P95 +3.6 %; motor 4.5 % CPU / ~160 MB. Falta partida sin límite de FPS |
@@ -39,7 +39,8 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - 🟡 `EncoderCapabilities` existe (`clipcore-common/src/encoder.rs:55`) pero solo se usa en tests.
 - 🟡 Presets de calidad: `QualityPreset` sin efecto en el encoder.
 - 🟡 GOP fijo a 1 s, no configurable.
-- ❌ HDR (detección/aviso), fallback DXGI Desktop Duplication, device lost / access lost.
+- ❌ HDR (detección/aviso), fallback DXGI Desktop Duplication.
+- 🟡 Device lost / access lost: recuperación por reinicio del pipeline (backoff 1-16 s, 5 intentos, ADR-020); sin detección específica de DXGI (cualquier `Fatal` se trata igual) ni prueba con hardware real.
 - 🟡 `Microsoft AVC DX12 Encoder` aparece como `hardware: true, vendor: Software`.
 
 ### Replay buffer (§10)
@@ -84,7 +85,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 ## Orden sugerido
 
 1. **Cerrar el MVP:** encoder efectivo y fallback en IPC/UI (sin software silencioso); benchmark inicial con PresentMon → `docs/PERFORMANCE.md`.
-2. **Robustez:** publicación atómica de clips, logs a archivo, migraciones SQLite, disco lleno, recuperación tras device lost.
+2. **Robustez:** publicación atómica de clips, logs a archivo, migraciones SQLite, disco lleno, recuperación tras device lost (hecho por reinicio de pipeline, ADR-020).
 3. **Rendimiento:** ruta GPU (conversión NV12 en GPU + `IMFDXGIDeviceManager`), medida antes y después.
 4. **Producto:** micrófono, hotkey desde la UI, pantalla de diagnósticos.
 5. **Calidad:** CI (fmt, clippy, tests), docs que faltan, risk register.

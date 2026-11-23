@@ -35,7 +35,7 @@ use clipcore_encoder::{EncodedAudioPacket, EncodedPacket};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::Receiver;
 
-use crate::service::EngineService;
+use crate::service::{EngineService, RecoveryRetry};
 
 /// Description of the AAC stream that follows (ADR-012).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,8 +357,26 @@ pub async fn forward_events(mut rx: Receiver<TaggedEvent>, service: Arc<Mutex<En
         if guard.capture_generation() != generation {
             continue;
         }
-        guard.handle_pipeline_event(event);
+        if let Some(retry) = guard.handle_pipeline_event(event) {
+            drop(guard);
+            spawn_recovery(Arc::clone(&service), retry);
+        }
     }
+}
+
+/// Sleeps (without the service lock) and then runs the recovery attempt,
+/// following up while restarts keep failing. See ADR-020.
+fn spawn_recovery(service: Arc<Mutex<EngineService>>, mut retry: RecoveryRetry) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(retry.delay).await;
+            let next = service.lock().await.retry_recovery(retry.token);
+            match next {
+                Some(n) => retry = n,
+                None => break,
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -1084,7 +1102,6 @@ mod tests {
         // Exactly representable ticks at 90 kHz for common rates.
         for fps in [24, 30, 60, 120, 144] {
             let c = CfrClock::new(fps);
-            assert_eq!((c.slot_ns(fps as i64) - c.slot_ns(0)) % 1, 0);
             assert_eq!(c.slot_ns(i64::from(fps)), 1_000_000_000);
         }
     }

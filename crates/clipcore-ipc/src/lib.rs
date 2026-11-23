@@ -518,11 +518,9 @@ mod tests {
 
     #[test]
     fn sequence_id_monotonic() {
-        let mut seq = 0u64;
-        for _ in 0..1000 {
+        for seq in 0..1000u64 {
             let msg = IpcMessage::request(seq, MessageType::GetEngineStatus);
             assert_eq!(msg.sequence_id, seq);
-            seq += 1;
         }
     }
 }

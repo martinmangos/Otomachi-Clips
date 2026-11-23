@@ -47,6 +47,12 @@ impl MockMuxer {
     }
 }
 
+impl Default for MockMuxer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[async_trait]
 impl Muxer for MockMuxer {
     async fn init(&mut self, _output_path: &str) -> Result<(), ClipCoreError> {

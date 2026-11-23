@@ -21,7 +21,7 @@ pub enum EngineState {
     Saving,
     /// Recovering from an error (e.g., device lost, access lost).
     Recovering,
-    /// An unrecoverable error occurred; engine must be restarted.
+    /// Capture could not recover; only a manual SetSource/Reconfigure leaves it.
     Failed,
 }
 
@@ -38,22 +38,25 @@ impl EngineState {
             EngineState::Ready => &[
                 EngineState::Capturing,
                 EngineState::Reconfiguring,
+                EngineState::Recovering,
                 EngineState::Failed,
             ],
             EngineState::Capturing => &[
                 EngineState::Ready,
                 EngineState::Reconfiguring,
                 EngineState::Saving,
+                EngineState::Recovering,
                 EngineState::Failed,
             ],
             EngineState::Reconfiguring => &[
                 EngineState::Capturing,
                 EngineState::Ready,
+                EngineState::Recovering,
                 EngineState::Failed,
             ],
             EngineState::Saving => &[EngineState::Capturing],
             EngineState::Recovering => &[EngineState::Ready, EngineState::Failed],
-            EngineState::Failed => &[], // terminal; requires explicit restart
+            EngineState::Failed => &[EngineState::Ready], // only an explicit restart (SetSource/Reconfigure) leaves it
         }
     }
 

@@ -247,6 +247,10 @@ Bugs resueltos:
 `cargo test --workspace` → **240 tests**, 0 fallos, sin warnings (3 ignorados).
 - No verificado a mano: el menú de la bandeja y el clic en el icono (sin test automático).
 
+## Recuperación de captura (§7/§20, 2026-11-23)
+- **ADR-020:** un `Fatal` del pipeline real pasa a `Recovering` y reinicia el pipeline (mismo origen/config) tras 1, 2, 4, 8, 16 s; éxito = nuevo `Stream`, vuelve a `Capturing`/`Ready` (en pausa) y limpia `last_error` y buffers. Tras 5 fallos: `Failed` con "Capture failed and could not recover after 5 attempts: ...". `SetSource`/`Reconfigure` cancelan reintentos y sacan de `Failed`.
+- No verificado: device lost real (no se puede provocar sin hardware); solo tests con `FakeRunner`.
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.

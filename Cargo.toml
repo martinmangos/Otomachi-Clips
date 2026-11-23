@@ -34,3 +34,5 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
+# Tests build configs as `let mut c = Default::default(); c.x = ..;` on purpose.
+field_reassign_with_default = "allow"
