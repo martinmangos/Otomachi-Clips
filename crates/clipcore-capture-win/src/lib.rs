@@ -15,7 +15,10 @@ use clipcore_common::{CaptureSource, ClipCoreError, FrameMeta};
 use tracing::{debug, info, warn};
 use windows::{
     Graphics::{
-        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        Capture::{
+            Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
+            GraphicsCaptureSession,
+        },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
@@ -38,7 +41,8 @@ use windows::{
             RO_INIT_MULTITHREADED, RoInitialize,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+            EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+            IsWindowVisible,
         },
     },
     core::{BOOL, Interface, factory},
@@ -193,6 +197,46 @@ pub fn enumerate_windows() -> Result<Vec<WindowInfo>, ClipCoreError> {
     Ok(out)
 }
 
+/// Area in pixels of a window that can be captured right now: visible, not
+/// minimized and with a non-empty rectangle. `None` otherwise.
+fn window_area(hwnd: isize) -> Option<u64> {
+    let hwnd = HWND(hwnd as *mut _);
+    // SAFETY: plain Win32 queries on a handle from EnumWindows; a stale handle
+    // only makes these calls fail.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let w = (r.right - r.left).max(0) as u64;
+        let h = (r.bottom - r.top).max(0) as u64;
+        (w * h > 0).then_some(w * h)
+    }
+}
+
+/// Picks the main window of `pid`: the candidate with the largest area for
+/// which `area` returns `Some`. Ties keep the one enumerated last.
+fn select_main_window(
+    pid: u32,
+    windows: &[WindowInfo],
+    area: impl Fn(isize) -> Option<u64>,
+) -> Option<WindowInfo> {
+    windows
+        .iter()
+        .filter(|w| w.pid == pid)
+        .filter_map(|w| area(w.hwnd).map(|a| (a, w)))
+        .max_by_key(|(a, _)| *a)
+        .map(|(_, w)| w.clone())
+}
+
+/// Main visible window of a process, used for `CaptureSource::Application`.
+fn main_window_of_pid(pid: u32) -> Result<WindowInfo, ClipCoreError> {
+    let windows = enumerate_windows()?;
+    select_main_window(pid, &windows, window_area)
+        .ok_or_else(|| ClipCoreError::Device(format!("no visible window for pid {pid}")))
+}
+
 fn find_window(name: &str) -> Result<WindowInfo, ClipCoreError> {
     let windows = enumerate_windows()?;
     let lower = name.to_lowercase();
@@ -235,6 +279,27 @@ unsafe impl Send for Session {}
 // SAFETY: see above; no `&self` method touches the COM objects.
 unsafe impl Sync for Session {}
 
+/// Counters for the GPU → CPU copy path (`CopyResource` + `Map` + row copy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyStats {
+    /// Frames copied since the capture was created.
+    pub frames: u64,
+    /// Total time spent copying those frames. `Map` waits for the GPU, so this
+    /// is the real per-frame cost seen by the pipeline.
+    pub total: Duration,
+}
+
+impl CopyStats {
+    /// Mean copy time per frame, or zero when no frame was copied yet.
+    #[must_use]
+    pub fn average(&self) -> Duration {
+        match u32::try_from(self.frames) {
+            Ok(n) if n > 0 => self.total / n,
+            _ => Duration::ZERO,
+        }
+    }
+}
+
 /// Windows Graphics Capture backed [`Capture`] implementation.
 pub struct WgcCapture {
     source: CaptureSource,
@@ -243,6 +308,10 @@ pub struct WgcCapture {
     last_system_time: Option<i64>,
     first_instant: Option<Instant>,
     frame_size: Option<(u32, u32)>,
+    /// Pixel buffer returned through [`WgcCapture::recycle_buffer`], reused by
+    /// the next frame so its allocation (and page faults) are not repeated.
+    spare: Option<Vec<u8>>,
+    copy_stats: CopyStats,
 }
 
 impl WgcCapture {
@@ -255,13 +324,35 @@ impl WgcCapture {
             last_system_time: None,
             first_instant: None,
             frame_size: None,
+            spare: None,
+            copy_stats: CopyStats {
+                frames: 0,
+                total: Duration::ZERO,
+            },
         }
     }
 
     /// Dimensions (width, height) of the most recently delivered frame.
+    ///
+    /// These are the exact dimensions of the returned `CapturedFrame::data`
+    /// (`w * h * 4` bytes, BGRA). They may be odd; callers that need even
+    /// dimensions (the encoder) must crop.
     #[must_use]
     pub const fn frame_size(&self) -> Option<(u32, u32)> {
         self.frame_size
+    }
+
+    /// Counters for the copy path since creation.
+    #[must_use]
+    pub const fn copy_stats(&self) -> CopyStats {
+        self.copy_stats
+    }
+
+    /// Hands back the pixel buffer of a frame that is no longer needed so the
+    /// next `next_frame` can reuse its allocation. Optional: without it every
+    /// frame allocates a new buffer.
+    pub fn recycle_buffer(&mut self, buf: Vec<u8>) {
+        self.spare = Some(buf);
     }
 
     /// Whether Windows Graphics Capture is available on this system.
@@ -289,9 +380,14 @@ impl WgcCapture {
                 unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(w.hwnd as *mut _)) }
                     .map_err(|e| cap_err("CreateForWindow", e))
             }
-            CaptureSource::Application { pid } => Err(ClipCoreError::Unsupported(format!(
-                "application capture (pid {pid}) is not supported yet"
-            ))),
+            CaptureSource::Application { pid } => {
+                let w = main_window_of_pid(*pid)?;
+                debug!("application pid {pid}: capturing window {:?}", w.title);
+                // SAFETY: the HWND comes from EnumWindows and was visible/non-minimized
+                // when selected; CreateForWindow validates it again.
+                unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(w.hwnd as *mut _)) }
+                    .map_err(|e| cap_err("CreateForWindow (application)", e))
+            }
         }
     }
 
@@ -375,35 +471,13 @@ impl WgcCapture {
         })
     }
 
-    /// Attempts to fetch one frame without blocking.
-    fn try_grab(&mut self) -> Result<Option<CapturedFrame>, ClipCoreError> {
-        let Some(s) = self.session.as_mut() else {
-            return Ok(None);
-        };
-        // An error / null frame simply means no frame is available yet.
-        let Ok(frame) = s.pool.TryGetNextFrame() else {
-            return Ok(None);
-        };
-
-        // Handle content resizes by recreating the pool.
-        if let Ok(cs) = frame.ContentSize() {
-            if (cs.Width != s.pool_size.Width || cs.Height != s.pool_size.Height)
-                && cs.Width > 0
-                && cs.Height > 0
-            {
-                debug!("capture size changed to {}x{}", cs.Width, cs.Height);
-                s.pool_size = cs;
-                if let Err(e) =
-                    s.pool
-                        .Recreate(&s.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, cs)
-                {
-                    warn!("pool Recreate failed: {e}");
-                }
-            }
-        }
-
-        let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
-
+    /// Copies the frame's texture into a tightly packed BGRA buffer, reusing
+    /// `buf`'s allocation when given. Returns `(width, height, pixels, copy_time)`.
+    fn copy_frame(
+        s: &mut Session,
+        frame: &Direct3D11CaptureFrame,
+        buf: Option<Vec<u8>>,
+    ) -> Result<(u32, u32, Vec<u8>, Duration), ClipCoreError> {
         let surface = frame.Surface().map_err(|e| cap_err("frame surface", e))?;
         let access: IDirect3DDxgiInterfaceAccess = surface
             .cast()
@@ -416,7 +490,11 @@ impl WgcCapture {
         // SAFETY: `desc` is a valid out-pointer.
         unsafe { texture.GetDesc(&mut desc) };
         let (w, h) = (desc.Width, desc.Height);
+        if w == 0 || h == 0 {
+            return Err(cap_err("frame", format!("empty texture {w}x{h}")));
+        }
 
+        // The staging texture is only recreated when the size changes.
         let recreate = s
             .staging
             .as_ref()
@@ -448,12 +526,20 @@ impl WgcCapture {
                 height: h,
             });
         }
-        let staging = s.staging.as_ref().expect("staging just created");
+        let staging = s
+            .staging
+            .as_ref()
+            .ok_or_else(|| cap_err("staging", "missing after creation"))?;
 
+        let started = Instant::now();
         let row = w as usize * 4;
-        let mut data = vec![0u8; row * h as usize];
-        // SAFETY: both textures are valid, same size/format; the mapped memory is
-        // read only within RowPitch * height bytes and unmapped before returning.
+        let rows = h as usize;
+        let mut data = buf.unwrap_or_default();
+        data.clear();
+        data.resize(row * rows, 0);
+        // SAFETY: both textures are valid and share size/format. The mapped memory
+        // holds at least RowPitch * Height bytes, which is all that is read; it is
+        // unmapped before returning on every path after a successful Map.
         unsafe {
             s.context.CopyResource(&staging.texture, &texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -461,17 +547,49 @@ impl WgcCapture {
                 .Map(&staging.texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| cap_err("Map", e))?;
             let pitch = mapped.RowPitch as usize;
-            let src = mapped.pData as *const u8;
-            for y in 0..h as usize {
-                std::ptr::copy_nonoverlapping(
-                    src.add(y * pitch),
-                    data.as_mut_ptr().add(y * row),
-                    row,
-                );
-            }
+            let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rows);
+            let copied = copy_pitched_rows(src, pitch, row, rows, &mut data);
             s.context.Unmap(&staging.texture, 0);
+            copied?;
         }
+        Ok((w, h, data, started.elapsed()))
+    }
+
+    /// Attempts to fetch one frame without blocking.
+    fn try_grab(&mut self) -> Result<Option<CapturedFrame>, ClipCoreError> {
+        let Some(s) = self.session.as_mut() else {
+            return Ok(None);
+        };
+        // An error / null frame simply means no frame is available yet.
+        let Ok(frame) = s.pool.TryGetNextFrame() else {
+            return Ok(None);
+        };
+
+        // Handle content resizes by recreating the pool.
+        if let Ok(cs) = frame.ContentSize() {
+            if (cs.Width != s.pool_size.Width || cs.Height != s.pool_size.Height)
+                && cs.Width > 0
+                && cs.Height > 0
+            {
+                debug!("capture size changed to {}x{}", cs.Width, cs.Height);
+                s.pool_size = cs;
+                if let Err(e) =
+                    s.pool
+                        .Recreate(&s.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, cs)
+                {
+                    warn!("pool Recreate failed: {e}");
+                }
+            }
+        }
+
+        let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
+
+        let copied = Self::copy_frame(s, &frame, self.spare.take());
+        // Return the frame to the pool even when the copy failed.
         let _ = frame.Close();
+        let (w, h, data, copy_time) = copied?;
+        self.copy_stats.frames += 1;
+        self.copy_stats.total += copy_time;
 
         let now = Instant::now();
         let first_instant = *self.first_instant.get_or_insert(now);
@@ -494,6 +612,50 @@ impl WgcCapture {
             data,
         }))
     }
+}
+
+/// Copies `h` rows of `row` bytes from a mapped staging buffer, where consecutive
+/// rows are `pitch` bytes apart (`D3D11_MAPPED_SUBRESOURCE::RowPitch`), into the
+/// tightly packed `dst` (`dst.len() == row * h`).
+///
+/// `pitch` is usually larger than `row`, and `row` is `width * 4`, which need not
+/// be aligned for odd widths. Only the bytes of each row are copied; the padding
+/// is skipped.
+fn copy_pitched_rows(
+    src: &[u8],
+    pitch: usize,
+    row: usize,
+    h: usize,
+    dst: &mut [u8],
+) -> Result<(), ClipCoreError> {
+    if dst.len() != row * h || pitch < row {
+        return Err(cap_err(
+            "copy rows",
+            format!(
+                "bad layout: row {row}, pitch {pitch}, h {h}, dst {} bytes",
+                dst.len()
+            ),
+        ));
+    }
+    if dst.is_empty() {
+        return Ok(());
+    }
+    // The last row only needs `row` bytes, not a full pitch.
+    let needed = pitch * (h - 1) + row;
+    if src.len() < needed {
+        return Err(cap_err(
+            "copy rows",
+            format!("source too short: {} < {needed} bytes", src.len()),
+        ));
+    }
+    if pitch == row {
+        dst.copy_from_slice(&src[..row * h]);
+    } else {
+        for (d, s) in dst.chunks_exact_mut(row).zip(src.chunks(pitch)) {
+            d.copy_from_slice(&s[..row]);
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -561,13 +723,207 @@ mod tests {
         assert!(w.iter().all(|x| !x.title.trim().is_empty()));
     }
 
+    fn win(hwnd: isize, pid: u32) -> WindowInfo {
+        WindowInfo {
+            hwnd,
+            title: format!("w{hwnd}"),
+            pid,
+        }
+    }
+
+    #[test]
+    fn main_window_is_largest_visible_of_pid() {
+        let windows = [win(1, 7), win(2, 7), win(3, 7), win(4, 8), win(5, 7)];
+        // hwnd 3 is minimized/hidden (None), hwnd 4 belongs to another pid.
+        let area = |h: isize| match h {
+            1 => Some(100),
+            2 => Some(500),
+            3 => None,
+            4 => Some(9_999),
+            _ => Some(250),
+        };
+        let picked = select_main_window(7, &windows, area).expect("main window");
+        assert_eq!(picked.hwnd, 2);
+        assert_eq!(picked.pid, 7);
+    }
+
+    #[test]
+    fn main_window_none_when_pid_has_no_capturable_window() {
+        let windows = [win(1, 7), win(2, 9)];
+        assert!(select_main_window(7, &windows, |_| None).is_none());
+        assert!(select_main_window(42, &windows, |_| Some(1)).is_none());
+    }
+
     #[tokio::test]
-    async fn application_source_is_unsupported() {
-        let mut c = WgcCapture::new(CaptureSource::Application { pid: 1 });
+    async fn application_capture_of_existing_window() {
+        if !WgcCapture::is_supported() {
+            eprintln!("SKIP: Windows Graphics Capture not supported");
+            return;
+        }
+        let Some(w) = enumerate_windows()
+            .expect("windows")
+            .into_iter()
+            .find(|w| window_area(w.hwnd).is_some())
+        else {
+            eprintln!("SKIP: no visible window to capture");
+            return;
+        };
+        let source = CaptureSource::Application { pid: w.pid };
+        let mut cap = WgcCapture::new(source.clone());
+        if let Err(e) = cap.start().await {
+            eprintln!("SKIP: application capture could not start: {e}");
+            return;
+        }
+        assert_eq!(cap.get_source(), source);
+        cap.stop().await.expect("stop");
+    }
+
+    #[tokio::test]
+    async fn application_capture_without_window_fails() {
         if !WgcCapture::is_supported() {
             return;
         }
-        assert!(c.start().await.is_err());
+        // PID 0xFFFF_FFFF is never a live process on Windows.
+        let mut cap = WgcCapture::new(CaptureSource::Application { pid: u32::MAX });
+        assert!(matches!(cap.start().await, Err(ClipCoreError::Device(_))));
+    }
+
+    #[test]
+    fn copy_rows_without_padding() {
+        let src: Vec<u8> = (0..24).collect(); // 3 rows of 8 bytes, pitch 8
+        let mut dst = vec![0u8; 24];
+        copy_pitched_rows(&src, 8, 8, 3, &mut dst).unwrap();
+        assert_eq!(dst, src);
+    }
+
+    #[test]
+    fn copy_rows_skips_row_pitch_padding() {
+        // Odd width 641 -> row = 2564 bytes, GPU pitch 2816 (padding 252 bytes).
+        let (row, pitch, h) = (641 * 4, 2816, 3);
+        let mut src = vec![0xEE; pitch * h]; // padding filled with garbage
+        for y in 0..h {
+            for x in 0..row {
+                src[y * pitch + x] = (y * 31 + x) as u8;
+            }
+        }
+        let mut dst = vec![0u8; row * h];
+        copy_pitched_rows(&src, pitch, row, h, &mut dst).unwrap();
+        for y in 0..h {
+            for x in 0..row {
+                assert_eq!(dst[y * row + x], (y * 31 + x) as u8, "row {y} byte {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn copy_rows_accepts_short_last_row_source() {
+        // Only RowPitch*(h-1) + row bytes are guaranteed to be readable.
+        let (row, pitch, h) = (10, 16, 4);
+        let src = vec![7u8; pitch * (h - 1) + row];
+        let mut dst = vec![0u8; row * h];
+        copy_pitched_rows(&src, pitch, row, h, &mut dst).unwrap();
+        assert!(dst.iter().all(|&b| b == 7));
+    }
+
+    #[test]
+    fn copy_rows_rejects_bad_layout() {
+        let src = vec![0u8; 64];
+        let mut dst = vec![0u8; 16];
+        // pitch smaller than a row
+        assert!(copy_pitched_rows(&src, 4, 8, 2, &mut dst).is_err());
+        // destination size does not match row * h
+        assert!(copy_pitched_rows(&src, 8, 8, 3, &mut dst).is_err());
+        // source too short for the last row
+        let mut dst = vec![0u8; 16];
+        assert!(copy_pitched_rows(&src[..10], 8, 8, 2, &mut dst).is_err());
+    }
+
+    #[test]
+    fn copy_rows_empty_is_ok() {
+        let mut dst: Vec<u8> = Vec::new();
+        copy_pitched_rows(&[], 0, 0, 0, &mut dst).unwrap();
+    }
+
+    #[test]
+    fn copy_stats_average() {
+        let zero = CopyStats {
+            frames: 0,
+            total: Duration::ZERO,
+        };
+        assert_eq!(zero.average(), Duration::ZERO);
+        let s = CopyStats {
+            frames: 4,
+            total: Duration::from_millis(10),
+        };
+        assert_eq!(s.average(), Duration::from_micros(2_500));
+    }
+
+    /// Frame throughput and copy cost on the primary monitor over 3 s.
+    /// Run: `cargo test --release -p clipcore-capture-win -- --ignored --nocapture`.
+    /// Windows only delivers frames when the screen changes: animate something.
+    #[tokio::test]
+    #[ignore = "benchmark: needs an interactive desktop; run in --release"]
+    async fn bench_next_frame_monitor() {
+        if !WgcCapture::is_supported() {
+            eprintln!("SKIP: Windows Graphics Capture not supported");
+            return;
+        }
+        let monitors = enumerate_monitors().expect("monitors");
+        let m = monitors.iter().find(|m| m.primary).unwrap_or(&monitors[0]);
+        let mut cap = WgcCapture::new(CaptureSource::Monitor {
+            id: m.id,
+            name: m.name.clone(),
+        });
+        cap.start().await.expect("start");
+
+        // Phase 1 allocates a fresh buffer per frame; phase 2 hands each buffer
+        // back with `recycle_buffer` (what the pipeline should do).
+        for (label, recycle) in [("fresh buffers", false), ("recycled buffers", true)] {
+            let before = cap.copy_stats();
+            let started = Instant::now();
+            let mut frames = 0u64;
+            let mut unique = 0u64;
+            let mut timeouts = 0u64;
+            let mut prev: Option<Vec<u8>> = None;
+            while started.elapsed() < Duration::from_secs(3) {
+                match cap.next_frame().await {
+                    Ok(Some(f)) => {
+                        frames += 1;
+                        if prev.as_deref() != Some(f.data.as_slice()) {
+                            unique += 1;
+                        }
+                        if let Some(old) = prev.replace(f.data) {
+                            if recycle {
+                                cap.recycle_buffer(old);
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => timeouts += 1,
+                }
+            }
+            let secs = started.elapsed().as_secs_f64();
+            let after = cap.copy_stats();
+            let copied = after.frames - before.frames;
+            let copy_total = after.total - before.total;
+            let copy_avg_ms = if copied > 0 {
+                copy_total.as_secs_f64() * 1000.0 / copied as f64
+            } else {
+                0.0
+            };
+            let size = cap.frame_size().unwrap_or((0, 0));
+            eprintln!(
+                "[{label}] monitor {}x{} ({}): {frames} frames in {secs:.2}s = {:.1} fps; \
+                 unique content {unique} ({:.1}/s); timeouts {timeouts}; \
+                 copy avg {copy_avg_ms:.3} ms over {copied} frames",
+                size.0,
+                size.1,
+                m.name,
+                frames as f64 / secs,
+                unique as f64 / secs,
+            );
+        }
+        cap.stop().await.expect("stop");
     }
 
     #[tokio::test]

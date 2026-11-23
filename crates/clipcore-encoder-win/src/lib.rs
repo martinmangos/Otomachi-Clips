@@ -120,48 +120,72 @@ pub fn bgra_to_nv12(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
     assert!(w % 2 == 0 && h % 2 == 0, "dimensions must be even");
     assert!(bgra.len() >= w * h * 4, "BGRA buffer too small");
     let mut out = vec![0u8; w * h * 3 / 2];
-    let (y_plane, uv_plane) = out.split_at_mut(w * h);
-
-    // 16.16 fixed-point BT.709 limited-range coefficients.
-    let luma = |r: i32, g: i32, b: i32| -> u8 {
-        let v = (11_966 * r + 40_254 * g + 4_064 * b + 32_768) >> 16;
-        (v + 16).clamp(0, 255) as u8
-    };
-    let cb = |r: i32, g: i32, b: i32| -> u8 {
-        let v = (-6_593 * r - 22_190 * g + 28_784 * b + 32_768) >> 16;
-        (v + 128).clamp(0, 255) as u8
-    };
-    let cr = |r: i32, g: i32, b: i32| -> u8 {
-        let v = (28_784 * r - 26_142 * g - 2_641 * b + 32_768) >> 16;
-        (v + 128).clamp(0, 255) as u8
-    };
-
-    for y in 0..h {
-        for x in 0..w {
-            let i = (y * w + x) * 4;
-            y_plane[y * w + x] = luma(
-                i32::from(bgra[i + 2]),
-                i32::from(bgra[i + 1]),
-                i32::from(bgra[i]),
-            );
-        }
+    if out.is_empty() {
+        return out;
     }
-    for cy in 0..h / 2 {
-        for cx in 0..w / 2 {
-            let (mut r, mut g, mut b) = (0i32, 0i32, 0i32);
-            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                let i = ((cy * 2 + dy) * w + cx * 2 + dx) * 4;
-                b += i32::from(bgra[i]);
-                g += i32::from(bgra[i + 1]);
-                r += i32::from(bgra[i + 2]);
-            }
-            let (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
-            let o = cy * w + cx * 2;
-            uv_plane[o] = cb(r, g, b);
-            uv_plane[o + 1] = cr(r, g, b);
+    let (y_plane, uv_plane) = out.split_at_mut(w * h);
+    let row_bytes = w * 4;
+
+    // Two source rows at a time: they share one chroma row, and each 2x2 block
+    // is read once for both its luma samples and its chroma average. All
+    // arithmetic is the same 16.16 fixed-point as the original per-pixel code,
+    // so the output is bit-identical.
+    for ((pair, y_pair), uv_row) in bgra
+        .chunks_exact(2 * row_bytes)
+        .zip(y_plane.chunks_exact_mut(2 * w))
+        .zip(uv_plane.chunks_exact_mut(w))
+    {
+        let (src_top, src_bottom) = pair.split_at(row_bytes);
+        let (y_top, y_bottom) = y_pair.split_at_mut(w);
+        let quads = src_top.chunks_exact(8).zip(src_bottom.chunks_exact(8));
+        let luma_out = y_top.chunks_exact_mut(2).zip(y_bottom.chunks_exact_mut(2));
+        for (((top, bottom), (yt, yb)), uv) in quads.zip(luma_out).zip(uv_row.chunks_exact_mut(2)) {
+            // Fixed-size views (chunks are exactly 8 bytes): no bounds checks below.
+            let top: &[u8; 8] = top.try_into().expect("chunk of 8 bytes");
+            let bottom: &[u8; 8] = bottom.try_into().expect("chunk of 8 bytes");
+            let p00 = bgra_rgb(top, 0);
+            let p01 = bgra_rgb(top, 4);
+            let p10 = bgra_rgb(bottom, 0);
+            let p11 = bgra_rgb(bottom, 4);
+            yt[0] = luma_bt709(p00);
+            yt[1] = luma_bt709(p01);
+            yb[0] = luma_bt709(p10);
+            yb[1] = luma_bt709(p11);
+
+            let sum = |c: usize| p00[c] + p01[c] + p10[c] + p11[c];
+            let avg = [(sum(0) + 2) / 4, (sum(1) + 2) / 4, (sum(2) + 2) / 4];
+            uv[0] = chroma_cb(avg);
+            uv[1] = chroma_cr(avg);
         }
     }
     out
+}
+
+/// Reads the pixel at byte offset `i` of a BGRA slice as `[r, g, b]`.
+#[inline]
+fn bgra_rgb(px: &[u8], i: usize) -> [i32; 3] {
+    [i32::from(px[i + 2]), i32::from(px[i + 1]), i32::from(px[i])]
+}
+
+/// BT.709 limited-range luma, 16.16 fixed point.
+#[inline]
+fn luma_bt709([r, g, b]: [i32; 3]) -> u8 {
+    let v = (11_966 * r + 40_254 * g + 4_064 * b + 32_768) >> 16;
+    (v + 16).clamp(0, 255) as u8
+}
+
+/// BT.709 limited-range Cb, 16.16 fixed point.
+#[inline]
+fn chroma_cb([r, g, b]: [i32; 3]) -> u8 {
+    let v = (-6_593 * r - 22_190 * g + 28_784 * b + 32_768) >> 16;
+    (v + 128).clamp(0, 255) as u8
+}
+
+/// BT.709 limited-range Cr, 16.16 fixed point.
+#[inline]
+fn chroma_cr([r, g, b]: [i32; 3]) -> u8 {
+    let v = (28_784 * r - 26_142 * g - 2_641 * b + 32_768) >> 16;
+    (v + 128).clamp(0, 255) as u8
 }
 
 /// Returns true if an Annex-B stream contains a NAL unit of type `nal_type`.
@@ -727,6 +751,106 @@ mod tests {
             assert!(near(out[w * h], eu), "U {} vs {eu}", out[w * h]);
             assert!(near(out[w * h + 1], ev), "V {} vs {ev}", out[w * h + 1]);
         }
+    }
+
+    /// The original per-pixel implementation, kept as the reference for
+    /// `nv12_matches_reference`.
+    fn reference_bgra_to_nv12(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
+        let mut out = vec![0u8; w * h * 3 / 2];
+        let (y_plane, uv_plane) = out.split_at_mut(w * h);
+        let luma = |r: i32, g: i32, b: i32| -> u8 {
+            let v = (11_966 * r + 40_254 * g + 4_064 * b + 32_768) >> 16;
+            (v + 16).clamp(0, 255) as u8
+        };
+        let cb = |r: i32, g: i32, b: i32| -> u8 {
+            let v = (-6_593 * r - 22_190 * g + 28_784 * b + 32_768) >> 16;
+            (v + 128).clamp(0, 255) as u8
+        };
+        let cr = |r: i32, g: i32, b: i32| -> u8 {
+            let v = (28_784 * r - 26_142 * g - 2_641 * b + 32_768) >> 16;
+            (v + 128).clamp(0, 255) as u8
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                y_plane[y * w + x] = luma(
+                    i32::from(bgra[i + 2]),
+                    i32::from(bgra[i + 1]),
+                    i32::from(bgra[i]),
+                );
+            }
+        }
+        for cy in 0..h / 2 {
+            for cx in 0..w / 2 {
+                let (mut r, mut g, mut b) = (0i32, 0i32, 0i32);
+                for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                    let i = ((cy * 2 + dy) * w + cx * 2 + dx) * 4;
+                    b += i32::from(bgra[i]);
+                    g += i32::from(bgra[i + 1]);
+                    r += i32::from(bgra[i + 2]);
+                }
+                let (r, g, b) = ((r + 2) / 4, (g + 2) / 4, (b + 2) / 4);
+                let o = cy * w + cx * 2;
+                uv_plane[o] = cb(r, g, b);
+                uv_plane[o + 1] = cr(r, g, b);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn nv12_matches_reference() {
+        for (w, h, seed) in [
+            (2, 2, 1),
+            (16, 8, 2),
+            (34, 18, 3),
+            (642, 30, 4),
+            (1920, 1080, 5),
+        ] {
+            let src = noise_bgra(w, h, seed);
+            assert_eq!(
+                bgra_to_nv12(&src, w, h),
+                reference_bgra_to_nv12(&src, w, h),
+                "mismatch at {w}x{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn nv12_empty_frame_is_empty() {
+        assert!(bgra_to_nv12(&[], 0, 0).is_empty());
+    }
+
+    /// Deterministic pseudo-random BGRA image (opaque alpha) for benchmarks.
+    fn noise_bgra(w: usize, h: usize, mut seed: u32) -> Vec<u8> {
+        (0..w * h * 4)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
+            })
+            .collect()
+    }
+
+    /// Mean time of `bgra_to_nv12` at 1920x1080.
+    /// Run: `cargo test --release -p clipcore-encoder-win -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark: run in --release with --nocapture"]
+    fn bench_bgra_to_nv12_1080p() {
+        let (w, h) = (1920usize, 1080usize);
+        let src = noise_bgra(w, h, 0x9E37_79B9);
+        for _ in 0..5 {
+            std::hint::black_box(bgra_to_nv12(std::hint::black_box(&src), w, h));
+        }
+        let iterations = 60u32;
+        let start = std::time::Instant::now();
+        for _ in 0..iterations {
+            std::hint::black_box(bgra_to_nv12(std::hint::black_box(&src), w, h));
+        }
+        let per_frame = start.elapsed() / iterations;
+        eprintln!(
+            "bgra_to_nv12 {w}x{h}: {:.3} ms/frame ({iterations} iterations)",
+            per_frame.as_secs_f64() * 1000.0
+        );
     }
 
     #[test]
