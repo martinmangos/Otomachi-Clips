@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-encoder"
+description = "Abstract encoder trait and encoding pipeline."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

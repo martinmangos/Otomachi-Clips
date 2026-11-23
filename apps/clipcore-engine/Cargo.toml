@@ -1,0 +1,13 @@
+[package]
+name = "clipcore-engine"
+description = "Capture engine process: video capture, encoding, audio, replay buffer."
+
+[dependencies]
+clipcore-common = { path = "../../crates/clipcore-common" }
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+
+[lints]
+workspace = true

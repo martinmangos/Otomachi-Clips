@@ -1,0 +1,12 @@
+[package]
+name = "clipcore-encoder-win"
+description = "Windows encoder backends: Media Foundation, NVENC, AMF, Intel VPL."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+clipcore-encoder = { path = "../clipcore-encoder" }
+windows = { workspace = true }
+tracing = "0.1"
+
+[lints]
+workspace = true

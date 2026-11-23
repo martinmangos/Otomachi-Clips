@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-replay"
+description = "Circular compressed replay buffer with snapshot/export logic."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

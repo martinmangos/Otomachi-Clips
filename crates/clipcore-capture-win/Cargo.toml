@@ -1,0 +1,12 @@
+[package]
+name = "clipcore-capture-win"
+description = "Windows-specific Windows Graphics Capture implementation."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+clipcore-capture = { path = "../clipcore-capture" }
+windows = { workspace = true }
+tracing = "0.1"
+
+[lints]
+workspace = true

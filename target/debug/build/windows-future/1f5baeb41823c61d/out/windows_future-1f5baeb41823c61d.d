@@ -1,0 +1,10 @@
+/home/martinchu/Documentos/otoclips/target/debug/build/windows-future/1f5baeb41823c61d/out/windows_future-1f5baeb41823c61d.d: /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/lib.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/bindings.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/bindings_impl.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/get.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/waiter.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/../readme.md
+
+/home/martinchu/Documentos/otoclips/target/debug/build/windows-future/1f5baeb41823c61d/out/libwindows_future-1f5baeb41823c61d.rmeta: /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/lib.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/bindings.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/bindings_impl.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/get.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/waiter.rs /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/../readme.md
+
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/lib.rs:
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/bindings.rs:
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/bindings_impl.rs:
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/get.rs:
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/waiter.rs:
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-future-0.2.1/src/../readme.md:

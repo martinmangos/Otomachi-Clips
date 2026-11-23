@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-audio"
+description = "WASAPI audio capture (loopback, microphone)."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+windows = { workspace = true }
+tracing = "0.1"
+
+[lints]
+workspace = true

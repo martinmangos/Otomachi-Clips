@@ -1,0 +1,12 @@
+[package]
+name = "clipcore-storage"
+description = "SQLite metadata storage and file management."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = "2"
+tokio = { version = "1", features = ["fs"] }
+
+[lints]
+workspace = true

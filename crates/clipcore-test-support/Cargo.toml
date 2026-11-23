@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-test-support"
+description = "Test mocks, fixtures, and utilities."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

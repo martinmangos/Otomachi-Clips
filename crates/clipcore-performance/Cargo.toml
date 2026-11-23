@@ -1,0 +1,12 @@
+[package]
+name = "clipcore-performance"
+description = "Performance governor, metrics collection, and backpressure."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+
+[lints]
+workspace = true

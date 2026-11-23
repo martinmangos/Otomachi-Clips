@@ -1,0 +1,5 @@
+/home/martinchu/Documentos/otoclips/target/debug/build/stable_deref_trait/c3c36bd38eb7c10b/out/stable_deref_trait-c3c36bd38eb7c10b.d: /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/stable_deref_trait-1.2.1/src/lib.rs
+
+/home/martinchu/Documentos/otoclips/target/debug/build/stable_deref_trait/c3c36bd38eb7c10b/out/libstable_deref_trait-c3c36bd38eb7c10b.rmeta: /home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/stable_deref_trait-1.2.1/src/lib.rs
+
+/home/martinchu/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/stable_deref_trait-1.2.1/src/lib.rs:

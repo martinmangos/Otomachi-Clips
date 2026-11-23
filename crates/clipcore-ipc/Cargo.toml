@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-ipc"
+description = "Named Pipe IPC protocol definition and serialization."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

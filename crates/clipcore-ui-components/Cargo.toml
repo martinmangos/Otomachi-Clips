@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-ui-components"
+description = "Shared GPUI components for ClipCore desktop app."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+# gpui = { git = "https://github.com/zed-industries/zed", branch = "main" }
+tracing = "0.1"
+
+[lints]
+workspace = true

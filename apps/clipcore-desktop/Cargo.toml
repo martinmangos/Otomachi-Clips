@@ -1,0 +1,13 @@
+[package]
+name = "clipcore-desktop"
+description = "Desktop UI application (GPUI / Tauri 2) for ClipCore."
+
+[dependencies]
+clipcore-common = { path = "../../crates/clipcore-common" }
+clipcore-ipc = { path = "../../crates/clipcore-ipc" }
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+
+[lints]
+workspace = true

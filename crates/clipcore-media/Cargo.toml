@@ -1,0 +1,11 @@
+[package]
+name = "clipcore-media"
+description = "Muxing utilities and MP4 container handling."
+
+[dependencies]
+clipcore-common = { path = "../clipcore-common" }
+thiserror = "2"
+bytes = "1"
+
+[lints]
+workspace = true
