@@ -20,7 +20,7 @@
 | Captura WGC | ⬜ M1 pendiente |
 | Encoder Media Foundation | ⬜ M2 pendiente |
 | Audio WASAPI | ⬜ M3 pendiente |
-| Instalador / hotkey global | ⬜ M10 pendiente |
+| Instalador; hotkey global (hecho, ADR-013) | 🟡 M10 parcial |
 
 El motor arranca, mantiene un buffer circular, atiende peticiones por Named Pipe y guarda clips en disco con metadatos SQLite. La captura real (WGC) y la codificación H.264 (Media Foundation) son los siguientes hitos.
 
@@ -148,7 +148,7 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 - [ ] Implementar enumerador real de ventanas/monitores
 - [ ] Validar Media Foundation encoding (M2)
 - [ ] Implementar audio WASAPI (M3)
-- [ ] Hotkey global con `RegisterHotKey` (M10)
+- [x] Hotkey global con `RegisterHotKey` en el engine (M10, ADR-013)
 - [ ] Generar instalador MSI/NSIS (M10)
 
 ---
@@ -180,10 +180,9 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 
 ### M10 — Producto
 
-1. Hotkey global (`RegisterHotKey`) para guardar el replay.
-2. Instalador MSI/NSIS y autoarranque opcional.
-3. Persistencia de configuración (hoy se usa `EngineConfig::default()`).
-4. Muxer MP4 real (hoy los clips son `.clip`).
+1. Instalador MSI/NSIS y autoarranque opcional.
+2. Persistencia de configuración (hoy se usa `EngineConfig::default()`).
+3. Muxer MP4 real (hoy los clips son `.clip`).
 
 ---
 
@@ -231,7 +230,7 @@ Los tests de integración relevantes:
 - **Clips:** `%USERPROFILE%\Videos\ClipCore` (configurable con `--output-dir`).
 - **Base de datos:** `clips.db` dentro del directorio de clips.
 - **Formato de clip:** `.clip` es un contenedor binario temporal (`CLIPCORE` magic + packets), no MP4.
-- **Hotkey:** `Ctrl+Shift+F9` funciona solo con el dashboard enfocado.
+- **Hotkey:** `Ctrl+Shift+F9` es global y lo gestiona el engine (`RegisterHotKey`). `--hotkey <COMBO>` cambia la combinación y `--no-hotkey` la desactiva.
 - **`windows-future`:** el workaround `patch-windows-future-0.2.1` se eliminó; la versión 0.2.1 de crates.io compila correctamente en Windows.
 
 ---

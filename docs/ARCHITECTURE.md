@@ -171,6 +171,8 @@ CLI:
 --no-autostart        no iniciar captura al arrancar
 --source <SRC>        monitor:N | window:TITULO (default monitor:0)
 --simulated           ticker simulado (sin captura/codificacion reales)
+--hotkey <COMBO>      hotkey global de guardado (default: Ctrl+Shift+F9, EngineConfig::hotkey_save)
+--no-hotkey           desactiva el hotkey global de guardado
 ```
 
 ### Pipeline real (`pipeline.rs`)
@@ -282,7 +284,7 @@ created_at INTEGER
 - Settings: la lista de fuentes es seleccionable ("Usar esta fuente"); la activa aparece marcada y el dashboard muestra su resolución.
 - Cada comando IPC usa `one_shot` con un `sequence_id` atómico.
 - Polling de estado cada 1.5 s; biblioteca bajo demanda.
-- `Ctrl+Shift+F9` guarda un clip mientras el dashboard tiene el foco (hotkey global pendiente).
+- Hotkey global `Ctrl+Shift+F9` en el engine (`RegisterHotKey`, ADR-013): guarda un clip sin dashboard y con el juego enfocado. El dashboard no tiene atajo propio.
 - Variables de entorno: `CLIPCORE_PIPE`, `CLIPCORE_DB`.
 
 ## Configuración por defecto
@@ -316,7 +318,6 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - El pipeline sigue activo en `Ready` (consume CPU/GPU sin grabar al buffer).
 - Cambiar de fuente o de ajustes descarta el buffer; no hay transición suave entre fuentes.
 - Si la ventana elegida se cierra, WGC deja de entregar frames y el pipeline repite el último; no hay cambio automático a otra fuente ni aviso a la UI.
-- Hotkey solo dentro del WebView.
 - El motor no carga configuracion desde disco.
 - Sin instalador MSI/NSIS.
 
@@ -326,3 +327,4 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - `docs/adr/006-ui-tauri2.md` — Tauri 2 como framework de UI.
 - `docs/adr/007-ipc-named-pipes.md` — Named Pipes + Tokio como transporte IPC.
 - `docs/adr/010-mp4-muxer.md` — Muxer MP4 propio en Rust puro; `.mp4` como salida reproducible.
+- `docs/adr/013-global-hotkey.md` — Hotkey global de guardado en el engine (`RegisterHotKey`).
