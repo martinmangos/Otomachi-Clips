@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/clipcore-engine",
+    "apps/clipcore-desktop",
+    "crates/clipcore-common",
+    "crates/clipcore-ipc",
+    "crates/clipcore-capture",
+    "crates/clipcore-capture-win",
+    "crates/clipcore-encoder",
+    "crates/clipcore-encoder-win",
+    "crates/clipcore-audio",
+    "crates/clipcore-replay",
+    "crates/clipcore-media",
+    "crates/clipcore-storage",
+    "crates/clipcore-performance",
+    "crates/clipcore-ui-components",
+    "crates/clipcore-test-support",
+]
+
+[workspace.package]
+version = "0.1.0-alpha"
+edition = "2024"
+rust-version = "1.85" # minimum for edition 2024 + windows crate stability
+license = "MIT OR Apache-2.0"
+authors = ["ClipCore contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
