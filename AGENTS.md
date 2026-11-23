@@ -6,7 +6,7 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 163 tests unitarios + integración
+cargo test --workspace                  # 181 tests unitarios + integración
 cargo build --release -p clipcore-engine -p clipcore-desktop
 cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
 cargo run -p clipcore-desktop           # Dashboard Tauri 2
@@ -31,7 +31,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - **M1:** reemplazar `EngineService::record_tick()` por captura WGC real (`clipcore-capture-win`).
 - **M2:** sustituir paquetes simulados por H.264 de Media Foundation (`clipcore-encoder-win`).
 - **M3:** añadir WASAPI (`clipcore-audio`).
-- **M10:** instalador, configuración persistente y muxer MP4.
+- **M10:** instalador (hotkey global ADR-013, configuración TOML ADR-014 y muxer MP4 ADR-010 ya están).
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`clipcore-ipc`) y framing `[u32 BE][JSON]`.
@@ -42,15 +42,15 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (163 tests; incluye Named Pipes reales).
+- `cargo test --workspace` pasa (181 tests; incluye Named Pipes reales).
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
 
 ## Limitaciones conocidas
-- Pipeline real por defecto (WGC + H.264 por MFT *software*); `--simulated` usa el ticker. Clips en `.clip` v2 + `.h264`, no MP4.
-- `clipcore-audio` es un stub; encoder hardware async pendiente.
-- El motor usa `EngineConfig::default()`; no lee configuración de disco.
+- Pipeline real por defecto (WGC + H.264 por MFT hardware/NVENC con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
+- `clipcore-audio` captura WASAPI pero aún no está integrado en el engine ni en el MP4.
+- Sin fallback DXGI Desktop Duplication.
 
 ## Documentos detallados
 - `README.md` — inicio rápido.

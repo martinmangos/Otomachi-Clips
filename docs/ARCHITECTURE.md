@@ -173,6 +173,7 @@ CLI:
 --simulated           ticker simulado (sin captura/codificacion reales)
 --hotkey <COMBO>      hotkey global de guardado (default: Ctrl+Shift+F9, EngineConfig::hotkey_save)
 --no-hotkey           desactiva el hotkey global de guardado
+--config <PATH>       config.toml (default %APPDATA%\ClipCore\config.toml)
 ```
 
 ### Pipeline real (`pipeline.rs`)
@@ -287,6 +288,33 @@ created_at INTEGER
 - Hotkey global `Ctrl+Shift+F9` en el engine (`RegisterHotKey`, ADR-013): guarda un clip sin dashboard y con el juego enfocado. El dashboard no tiene atajo propio.
 - Variables de entorno: `CLIPCORE_PIPE`, `CLIPCORE_DB`.
 
+## Configuración persistente
+
+Archivo: `%APPDATA%\ClipCore\config.toml` (`--config <PATH>` lo sustituye). Prioridad: CLI > archivo > valores por defecto. Detalle en ADR-014.
+
+- Sin archivo: valores por defecto y nada se escribe; el archivo aparece en el primer cambio por IPC (`Reconfigure`, `SetSource`).
+- Guardado: tras una respuesta OK, con escritura atómica (`config.toml.tmp` + rename). Un fallo al guardar registra un WARN y no afecta a la petición.
+- Archivo corrupto o inválido (TOML, UTF-8, validación): se renombra a `config.toml.bak` y se usan valores por defecto.
+- Campos omitidos toman su valor por defecto. `performance_governor` no se persiste (estado de ejecución).
+- Campos: los de `EngineConfig` más `capture_source_id`, `audio_enabled` y `output_dir` (opcional).
+
+Ejemplo real tras `Reconfigure` 30/9000 y `SetSource window:desktop`:
+
+```toml
+# ClipCore engine configuration.
+# Written by clipcore-engine when settings change over IPC; comments are not kept.
+
+replay_duration_seconds = 60
+replay_mode = "Auto"
+encoding_resolution = "1920x1080"
+target_fps = 30
+target_bitrate_kbps = 9000
+quality_preset = "Balanced"
+hotkey_save = "Ctrl+Shift+F9"
+capture_source_id = "window:desktop"
+audio_enabled = true
+```
+
 ## Configuración por defecto
 
 | Campo | Valor |
@@ -318,7 +346,6 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - El pipeline sigue activo en `Ready` (consume CPU/GPU sin grabar al buffer).
 - Cambiar de fuente o de ajustes descarta el buffer; no hay transición suave entre fuentes.
 - Si la ventana elegida se cierra, WGC deja de entregar frames y el pipeline repite el último; no hay cambio automático a otra fuente ni aviso a la UI.
-- El motor no carga configuracion desde disco.
 - Sin instalador MSI/NSIS.
 
 ## Decisiones relacionadas
@@ -328,3 +355,4 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - `docs/adr/007-ipc-named-pipes.md` — Named Pipes + Tokio como transporte IPC.
 - `docs/adr/010-mp4-muxer.md` — Muxer MP4 propio en Rust puro; `.mp4` como salida reproducible.
 - `docs/adr/013-global-hotkey.md` — Hotkey global de guardado en el engine (`RegisterHotKey`).
+- `docs/adr/014-persistent-config.md` — Configuración persistente del engine en TOML.

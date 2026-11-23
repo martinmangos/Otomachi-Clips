@@ -16,7 +16,7 @@
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`, listado y borrado (API de storage). |
-| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado hecho (ADR-013). Pendiente: instalador MSI/NSIS, auto-update, telemetría local. |
+| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013) y configuración TOML persistente (ADR-014) hechos. Pendiente: instalador MSI/NSIS, auto-update, telemetría local. |
 
 ## Completado en la sesión de Windows (2026-11-23)
 
@@ -160,6 +160,16 @@ Bugs resueltos:
 - Eliminado el atajo interno del dashboard para que una pulsación no guarde dos veces. Sin cambios de protocolo IPC.
 - Tests nuevos (+10 en `clipcore-engine`): parser (válidos, mayúsculas y espacios, inválidos), debounce, registro real de `Ctrl+Alt+Shift+F24` con `WM_HOTKEY` simulado por `PostThreadMessageW`, y registro duplicado con error controlado.
 - Pendiente: validar a mano con un juego en pantalla completa exclusiva.
+## M10 — Configuración persistente (2026-11-23)
+
+- `clipcore-common::config`: `EngineConfig` se guarda y carga como TOML (`load_or_default`, `save`, `LoadOutcome`). `performance_governor` no se persiste. Campos aditivos: `capture_source_id`, `audio_enabled`, `output_dir`. La validación exige una fuente no vacía.
+- Carga: archivo ausente → valores por defecto (no se crea nada). Archivo inválido → se renombra a `config.toml.bak`, WARN y valores por defecto.
+- Guardado: tras `Reconfigure` o `SetSource` con respuesta OK (`EngineService::persist_config`). Escritura atómica (`.tmp` + rename). Un fallo registra WARN y no afecta a la petición.
+- Ruta: `%APPDATA%\ClipCore\config.toml` (`clipcore_storage::default_config_path`), CLI `--config`. Prioridad: CLI > archivo > valores por defecto. El dashboard muestra la ruta en Ajustes (`connection_info`; `CLIPCORE_CONFIG` si el motor usa `--config`).
+- Contrato IPC sin cambios (ADR-014).
+- Verificado con el binario real por Named Pipe: `Reconfigure` 30/9000 y `SetSource window:desktop` se persisten; `fps=0` se rechaza sin tocar el archivo; un TOML corrupto pasa a `.bak` y el motor arranca; tras reiniciar arranca con los valores guardados.
+- Tests nuevos (18): `clipcore-common` 13 (roundtrip, campos omitidos, corrupto → `.bak`, validación, guardado atómico, fallo al guardar que conserva el archivo), `clipcore-storage` 1, `clipcore-engine` 3 unitarios y `tests/config_persist.rs` 1 (E2E por Named Pipe: cambios → archivo → segundo arranque).
+- `cargo test --workspace`: **181 tests**, 0 fallos (3 ignorados ya existentes).
 
 ## Bloqueos / deuda conocida
 
@@ -171,7 +181,6 @@ Bugs resueltos:
 - Borrar un clip no elimina sus ficheros (`.mp4` / `.clip`).
 - El combo global solo se cambia con `--hotkey` (no hay UI ni TOML todavía).
 - El instalador (MSI/NSIS) no se ha generado todavía.
-- El engine no restaura configuración desde TOML; usa `EngineConfig::default()`.
 
 ## Próxima acción concreta
 
