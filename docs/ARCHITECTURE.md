@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-11-23
 
-**Estado:** M0/M4/M5/M8/M9 completos. M6 funcional con captura simulada. M1 (WGC), M2 (Media Foundation) y M3 (WASAPI) pendientes.
+**Estado:** M0/M1/M2/M4/M5/M8/M9 completos (M1/M2 con encoder software). M6 funcional. M3 (WASAPI) pendiente.
 
 ## Procesos
 
@@ -70,7 +70,7 @@ SaveReplay (IPC) ─────────────────────
 4. La UI consulta `GetEngineStatus` cada 1.5 s y muestra estado y ocupación del buffer.
 5. `SaveReplay` toma un snapshot de los últimos N segundos, escribe el archivo y registra los metadatos.
 
-En M1/M2 solo cambia el origen de los paquetes: `record_tick()` se sustituye por `Capture → Encoder → ReplayBuffer`. El contrato IPC no cambia.
+Con M1/M2 integrados (modo por defecto) el origen de los paquetes es `Capture → Encoder → ReplayBuffer`. El contrato IPC no cambia.
 
 ## Máquina de estados
 
@@ -153,7 +153,7 @@ Serialización JSON con Serde. `sequence_id` lo genera el cliente (contador ató
 - **Ticker:** 30 Hz fijo en la implementación simulada; el PTS se calcula con `target_fps`.
 - **Guardado:** `duration_seconds` se limita a `[1, replay_duration_seconds]`; se hace snapshot de `[ahora − N, ahora]`; se escribe el archivo y se inserta metadatos.
 - **Reconfiguración:** valida `fps ∈ [1, 240]` y `bitrate ≥ 1000 kbps`; si estaba capturando pasa por `Reconfiguring`.
-- **Fuentes:** placeholders (`monitor:0`, `window:desktop`, `application:clipcore`) con la forma final del protocolo hasta que llegue el enumerador WGC.
+- **Fuentes:** reales en modo pipeline; placeholders en `--simulated`.
 - **Persistencia:** `clips.db` dentro del directorio de salida.
 
 CLI:
@@ -162,25 +162,48 @@ CLI:
 --pipe <NAME>         default \\.\pipe\clipcore-engine
 --output-dir <PATH>   default %USERPROFILE%\Videos\ClipCore
 --no-autostart        no iniciar captura al arrancar
+--source <SRC>        monitor:N | window:TITULO (default monitor:0)
+--simulated           ticker simulado (sin captura/codificacion reales)
 ```
 
-## Formato `.clip` (temporal)
+### Pipeline real (`pipeline.rs`)
 
-Los clips actuales **no son MP4**. Es un contenedor binario propio, Little Endian:
+```text
+WgcCapture -> recorte a pares -> MfH264Encoder -> canal (mpsc 512) -> EngineService -> ReplayBuffer
+  (hilo dedicado `clipcore-pipeline`, runtime tokio current_thread propio)
+```
 
-| Campo | Tipo | Descripción |
+- El hilo arranca con el proceso y sigue vivo; `StartReplay`/`StopCapture` solo deciden si el servicio *guarda* paquetes (`is_recording()`). Se detiene y une en el shutdown (`PipelineHandle::stop`).
+- `FramePacer` limita al fps configurado (descarta sobrantes, sin rafagas tras una parada). Si la fuente esta inactiva (WGC solo entrega frames cuando cambia la pantalla) se repite el ultimo frame para mantener CFR y keyframes cada GOP (`gop = fps`).
+- Backpressure: canal acotado; si el consumidor va lento el hilo espera y el pool de WGC descarta frames.
+- Cambio de resolucion: se drena y recrea el encoder; el servicio vacia el buffer (clip con una sola resolucion).
+- Errores fatales -> `PipelineEvent::Fatal` -> `EngineService::fail()` (transicion a `Failed` si la maquina de estados lo permite). Los panics del hilo tambien se convierten en `Fatal`.
+- El bitrate/fps se leen de `EngineConfig` al arrancar; `Reconfigure` por IPC aun no reinicia el pipeline.
+- `GetSources` devuelve monitores/ventanas reales (`monitor:N`, `window:HWND`) en modo real; en `--simulated`, placeholders.
+
+## Formato `.clip` (version 2)
+
+Los clips **no son MP4** todavia. Contenedor binario propio, Little Endian:
+
+| Campo | Tipo | Descripcion |
 |-------|------|-------------|
 | Magic | 8 bytes | `CLIPCORE` |
-| Versión | `u32` | `1` |
-| `packet_count` | `u32` | número de paquetes |
+| Version | `u32` | `2` |
+| `packet_count` | `u32` | numero de paquetes |
+| `codec_config_len` | `u32` | bytes de configuracion del codec (0 si no hay) |
+| `codec_config` | `[u8; codec_config_len]` | SPS/PPS Annex-B (`MF_MT_MPEG_SEQUENCE_HEADER`) |
 | Por paquete | | |
-| `pts` | `u64` | timestamp en nanosegundos |
-| `duration_ns` | `u64` | duración del frame |
+| `pts` | `i64` | timestamp en nanosegundos (ADR-008) |
+| `duration_ns` | `u64` | duracion del frame |
 | `is_keyframe` | `u8` | `0`/`1` |
 | `data_len` | `u32` | bytes del paquete |
-| `data` | `[u8; data_len]` | bitstream comprimido |
+| `data` | `[u8; data_len]` | bitstream H.264 Annex-B (en modo simulado, datos de relleno) |
 
-Se sustituirá por un muxer MP4 real en M2/M10. El nombre y la extensión se mantienen estables para no romper la biblioteca.
+Cambios respecto a v1: version `2` y el bloque `[u32 len][codec_config]` justo tras el header. El primer paquete siempre es keyframe (el guardado recorta el snapshot hasta el primer keyframe, ADR-008).
+
+En modo real se escribe ademas `<mismo nombre>.h264` junto al `.clip`: `codec_config` + paquetes concatenados (Annex-B), reproducible con `ffplay clip.h264` o VLC. Borrar un clip desde la biblioteca aun no elimina el `.h264`.
+
+Se sustituira por un muxer MP4 real en M10.
 
 ## Almacenamiento
 
@@ -237,12 +260,14 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 
 ## Limitaciones actuales
 
-- Captura y codificación simuladas (2 KiB a 30 Hz).
-- `.clip` en lugar de MP4.
-- `clipcore-capture-win`, `clipcore-encoder-win` y `clipcore-audio` son stubs.
-- Fuentes de captura y resolución son placeholders.
+- Encoder H.264 **software** (MFT sincrono de Microsoft); el camino hardware async (NVENC/AMF/QuickSync) esta pendiente.
+- Conversion BGRA->NV12 en CPU; la captura WGC copia a RAM (sin zero-copy GPU).
+- `.clip` (+ `.h264`) en lugar de MP4.
+- `clipcore-audio` es un stub (sin audio).
+- Fuentes de tipo `application` no soportadas por WGC todavia.
+- El pipeline sigue activo en `Ready`; `Reconfigure` no reinicia el encoder.
 - Hotkey solo dentro del WebView.
-- El motor no carga configuración desde disco.
+- El motor no carga configuracion desde disco.
 - Sin instalador MSI/NSIS.
 
 ## Decisiones relacionadas

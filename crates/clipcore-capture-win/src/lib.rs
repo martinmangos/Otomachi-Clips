@@ -49,6 +49,29 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// Polling interval while waiting for a frame.
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
+/// RAII guard that requests 1 ms system timer resolution (`timeBeginPeriod`).
+///
+/// Without it, `tokio::time::sleep` and timeouts on Windows have ~15.6 ms
+/// granularity, which caps polling-based capture/pacing well below 60 fps.
+pub struct HighResTimer(());
+
+impl HighResTimer {
+    /// Requests 1 ms timer resolution until the guard is dropped.
+    #[must_use]
+    pub fn begin() -> Self {
+        // SAFETY: timeBeginPeriod has no pointer arguments; balanced in Drop.
+        let _ = unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+        Self(())
+    }
+}
+
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        // SAFETY: matches the timeBeginPeriod(1) call made in `begin`.
+        let _ = unsafe { windows::Win32::Media::timeEndPeriod(1) };
+    }
+}
+
 fn cap_err(context: &str, e: impl std::fmt::Display) -> ClipCoreError {
     ClipCoreError::Capture(format!("{context}: {e}"))
 }

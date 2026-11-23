@@ -23,6 +23,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["full"] }
 thiserror = "2"
 
+[target.'cfg(windows)'.dependencies]
+clipcore-capture-win = { path = "../../crates/clipcore-capture-win" }
+clipcore-encoder-win = { path = "../../crates/clipcore-encoder-win" }
+
 [dev-dependencies]
 tempfile = "3"
 

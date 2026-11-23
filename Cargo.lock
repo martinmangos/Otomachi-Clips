@@ -416,8 +416,10 @@ name = "clipcore-engine"
 version = "0.1.0-alpha"
 dependencies = [
  "clipcore-capture",
+ "clipcore-capture-win",
  "clipcore-common",
  "clipcore-encoder",
+ "clipcore-encoder-win",
  "clipcore-ipc",
  "clipcore-media",
  "clipcore-replay",

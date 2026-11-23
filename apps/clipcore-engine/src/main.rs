@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clipcore_common::EngineConfig;
+use clipcore_engine::pipeline::{PipelineConfig, parse_source, resolve_source, spawn_pipeline};
 use clipcore_engine::server;
 use clipcore_engine::service::EngineService;
 use clipcore_ipc::transport::DEFAULT_PIPE_NAME;
@@ -19,6 +20,10 @@ struct Args {
     pipe_name: String,
     output_dir: PathBuf,
     autostart: bool,
+    /// Capture source spec: `monitor:N` or `window:TITLE`.
+    source: String,
+    /// Use the simulated ticker instead of the real WGC + Media Foundation pipeline.
+    simulated: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -26,6 +31,8 @@ fn parse_args() -> Result<Args, String> {
         pipe_name: DEFAULT_PIPE_NAME.to_string(),
         output_dir: default_clip_dir(),
         autostart: true,
+        source: "monitor:0".to_string(),
+        simulated: false,
     };
 
     let mut iter = std::env::args().skip(1);
@@ -39,6 +46,10 @@ fn parse_args() -> Result<Args, String> {
                     PathBuf::from(iter.next().ok_or("--output-dir requires a value")?);
             }
             "--no-autostart" => args.autostart = false,
+            "--source" => {
+                args.source = iter.next().ok_or("--source requires a value")?;
+            }
+            "--simulated" => args.simulated = true,
             "--help" | "-h" => {
                 println!(
                     "clipcore-engine {}\n\n\
@@ -47,6 +58,8 @@ fn parse_args() -> Result<Args, String> {
                      --pipe <NAME>         Named Pipe name (default: {DEFAULT_PIPE_NAME})\n    \
                      --output-dir <PATH>   Clip library directory (default: %USERPROFILE%\\Videos\\ClipCore)\n    \
                      --no-autostart        Do not start replay capture on launch\n    \
+                     --source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)\n    \
+                     --simulated           Use the simulated packet ticker (no real capture/encode)\n    \
                      -h, --help            Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -79,23 +92,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "starting ClipCore engine"
     );
 
-    let mut service = EngineService::new(EngineConfig::default(), &args.output_dir)?;
+    let config = EngineConfig::default();
+    let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
+    let mut service = EngineService::new(config, &args.output_dir)?;
+    if !args.simulated {
+        service.set_real_pipeline(&args.source);
+    }
     if args.autostart {
         service.start_replay()?;
     }
 
     let service = Arc::new(Mutex::new(service));
 
-    // Simulated capture ticker (30 Hz). Replaced by WGC + Media Foundation in M1/M2.
-    let ticker_service = Arc::clone(&service);
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(33));
-        loop {
-            interval.tick().await;
-            let mut guard = ticker_service.lock().await;
-            guard.record_tick();
-        }
-    });
+    // Real pipeline (default) or simulated 30 Hz ticker (`--simulated`).
+    let mut pipeline = None;
+    if args.simulated {
+        let ticker_service = Arc::clone(&service);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(33));
+            loop {
+                interval.tick().await;
+                let mut guard = ticker_service.lock().await;
+                guard.record_tick();
+            }
+        });
+    } else {
+        let source = resolve_source(parse_source(&args.source)?)?;
+        info!(?source, fps, bitrate_kbps, "starting real capture pipeline");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+        pipeline = Some(spawn_pipeline(
+            PipelineConfig {
+                source,
+                fps,
+                bitrate_kbps,
+            },
+            tx,
+        ));
+        let consumer = Arc::clone(&service);
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                consumer.lock().await.handle_pipeline_event(event);
+            }
+        });
+    }
 
     let server_future = server::run_server(&args.pipe_name, Arc::clone(&service));
     tokio::pin!(server_future);
@@ -107,6 +146,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ = tokio::signal::ctrl_c() => {
             info!("shutdown requested");
         }
+    }
+
+    if let Some(mut handle) = pipeline {
+        let stats = handle.stats();
+        handle.stop();
+        info!(stats = ?stats.snapshot(), "pipeline stopped");
     }
 
     warn!("engine stopped");

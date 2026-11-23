@@ -14,7 +14,9 @@ use clipcore_common::{ClipCoreError, ClipMetadata, EngineConfig, EngineState, Tr
 use clipcore_ipc::{CaptureSourceInfo, EngineStatus, SourceKind};
 use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
 use clipcore_storage::StorageManager;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
+
+use crate::pipeline::PipelineEvent;
 
 /// Size of a simulated compressed frame (2 KiB). Real H.264 packets will vary.
 const SIMULATED_PACKET_BYTES: usize = 2048;
@@ -35,6 +37,14 @@ pub struct EngineService {
     storage: StorageManager,
     output_dir: PathBuf,
     frame_index: u64,
+    /// True when a real capture/encode pipeline feeds this service
+    /// (`handle_pipeline_event`) instead of `record_tick`.
+    real_pipeline: bool,
+    capture_source_id: String,
+    /// SPS/PPS of the current encoded stream (real pipeline only).
+    codec_config: Option<Vec<u8>>,
+    /// Resolution of the current encoded stream (real pipeline only).
+    stream_resolution: Option<(u32, u32)>,
 }
 
 impl EngineService {
@@ -67,7 +77,20 @@ impl EngineService {
             storage,
             output_dir,
             frame_index: 0,
+            real_pipeline: false,
+            capture_source_id: "monitor:0".to_string(),
+            codec_config: None,
+            stream_resolution: None,
         })
+    }
+
+    /// Marks this service as fed by the real capture pipeline for `source_id`.
+    ///
+    /// Enables real source enumeration, `.h264` export and the real stream
+    /// resolution in clip metadata.
+    pub fn set_real_pipeline(&mut self, source_id: &str) {
+        self.real_pipeline = true;
+        self.capture_source_id = source_id.to_string();
     }
 
     /// Current state.
@@ -120,15 +143,22 @@ impl EngineService {
             target_bitrate_kbps: self.config.target_bitrate_kbps,
             replay_duration_seconds: self.config.replay_duration_seconds,
             output_path: self.output_dir.to_string_lossy().into_owned(),
-            capture_source_id: "monitor:0".to_string(),
+            capture_source_id: self.capture_source_id.clone(),
         }
     }
 
     /// Capture sources exposed to the UI.
     ///
-    /// These are placeholders until the WGC/DXGI enumerator lands. The shape
-    /// of the response already matches the final protocol.
+    /// With the real pipeline on Windows these are the actual monitors and
+    /// windows; otherwise (simulated mode) placeholders with the same shape.
     pub fn sources(&self) -> Vec<CaptureSourceInfo> {
+        #[cfg(windows)]
+        if self.real_pipeline {
+            match crate::pipeline::real_sources() {
+                Ok(list) => return list,
+                Err(err) => warn!("source enumeration failed, using placeholders: {err}"),
+            }
+        }
         vec![
             CaptureSourceInfo {
                 id: "monitor:0".to_string(),
@@ -248,6 +278,66 @@ impl EngineService {
         self.config.performance_governor.update(usage);
     }
 
+    /// Apply an event produced by the real capture/encode pipeline.
+    ///
+    /// Packets are appended only while recording; `Fatal` moves the engine to
+    /// `Failed` (when the state machine allows it).
+    pub fn handle_pipeline_event(&mut self, event: PipelineEvent) {
+        match event {
+            PipelineEvent::Stream(info) => {
+                let resolution = (info.width, info.height);
+                if self.stream_resolution.is_some_and(|r| r != resolution) {
+                    warn!(
+                        ?resolution,
+                        "stream resolution changed; clearing replay buffer"
+                    );
+                    self.replay.clear();
+                }
+                info!(
+                    width = info.width,
+                    height = info.height,
+                    backend = %info.backend,
+                    codec_config_bytes = info.codec_config.as_ref().map_or(0, Vec::len),
+                    "encoded stream started"
+                );
+                self.stream_resolution = Some(resolution);
+                self.codec_config = info.codec_config;
+            }
+            PipelineEvent::Packet(packet) => {
+                if !self.is_recording() {
+                    return;
+                }
+                let packet = CompressedPacket::new(
+                    Instant::now(),
+                    packet.pts_ns,
+                    packet.duration,
+                    packet.data,
+                    packet.is_keyframe,
+                );
+                if let Err(err) = self.replay.append(packet) {
+                    warn!("replay buffer append failed: {err}");
+                    return;
+                }
+                let usage = if self.replay.capacity() == 0 {
+                    0.0
+                } else {
+                    (self.replay.len() as f64 / self.replay.capacity() as f64) * 100.0
+                };
+                self.config.performance_governor.update(usage);
+            }
+            PipelineEvent::Fatal(message) => self.fail(&message),
+        }
+    }
+
+    /// Move to `Failed` after a fatal error, respecting the state machine.
+    pub fn fail(&mut self, reason: &str) {
+        error!(reason, "fatal engine error");
+        match self.transition(EngineState::Failed) {
+            Ok(()) => {}
+            Err(err) => warn!("cannot enter Failed from {}: {err}", self.state.as_str()),
+        }
+    }
+
     /// Save the last `duration_seconds` of the buffer as a `.clip` file and
     /// register it in the library.
     pub async fn save_replay(
@@ -297,14 +387,31 @@ impl EngineService {
         let file_name = format!("{created_ns}_{safe_name}.clip");
         let file_path = self.output_dir.join(&file_name);
 
-        write_clip_file(&file_path, &export.packets)?;
+        // ADR-008: a clip must start at a keyframe.
+        let packets = trim_to_first_keyframe(export.packets);
+        if packets.is_empty() {
+            return Err(ClipCoreError::Replay(
+                "no keyframe in the requested range yet; try again in a moment".to_string(),
+            ));
+        }
+
+        let codec_config = self.codec_config.as_deref().unwrap_or(&[]);
+        write_clip_file(&file_path, &packets, codec_config)?;
+        if self.real_pipeline {
+            write_h264_file(&file_path.with_extension("h264"), codec_config, &packets)?;
+        }
+
+        let resolution = self.stream_resolution.map_or_else(
+            || self.config.encoding_resolution.clone(),
+            |(w, h)| format!("{w}x{h}"),
+        );
 
         let metadata = ClipMetadata {
             id: format!("{created_ns:x}"),
-            start_timestamp: export.packets.first().map_or(0, |p| p.timestamp.as_nanos()),
-            end_timestamp: export.packets.last().map_or(0, |p| p.timestamp.as_nanos()),
+            start_timestamp: packets.first().map_or(0, |p| p.timestamp.as_nanos()),
+            end_timestamp: packets.last().map_or(0, |p| p.timestamp.as_nanos()),
             file_path: file_path.to_string_lossy().into_owned(),
-            resolution: self.config.encoding_resolution.clone(),
+            resolution,
             fps: self.config.target_fps,
             bitrate_kbps: self.config.target_bitrate_kbps,
             quality_preset: self.config.quality_preset.clone(),
@@ -314,7 +421,7 @@ impl EngineService {
         self.storage.save_clip(metadata.clone()).await?;
         info!(
             clip = %metadata.id,
-            packets = export.packet_count,
+            packets = packets.len(),
             path = %file_path.display(),
             "replay saved"
         );
@@ -322,7 +429,7 @@ impl EngineService {
         Ok(SavedClip {
             id: metadata.id,
             path: file_path,
-            packet_count: export.packet_count,
+            packet_count: packets.len(),
         })
     }
 
@@ -388,14 +495,47 @@ fn sanitize_name(name: &str) -> String {
     }
 }
 
-fn write_clip_file(path: &Path, packets: &[CompressedPacket]) -> Result<(), ClipCoreError> {
-    let mut file = std::fs::File::create(path)
-        .map_err(|e| ClipCoreError::Storage(format!("failed to create {}: {e}", path.display())))?;
+/// `.clip` container magic.
+const CLIP_MAGIC: &[u8; 8] = b"CLIPCORE";
+/// Current `.clip` format version (see docs/ARCHITECTURE.md).
+const CLIP_VERSION: u32 = 2;
 
-    file.write_all(b"CLIPCORE").map_err(storage_err)?;
-    file.write_all(&1u32.to_le_bytes()).map_err(storage_err)?;
+/// Drops everything before the first keyframe (ADR-008).
+///
+/// Returns an empty vector if there is no keyframe.
+pub fn trim_to_first_keyframe(mut packets: Vec<CompressedPacket>) -> Vec<CompressedPacket> {
+    match packets.iter().position(|p| p.is_keyframe) {
+        Some(0) => packets,
+        Some(i) => packets.split_off(i),
+        None => Vec::new(),
+    }
+}
+
+/// Writes a `.clip` v2 file:
+///
+/// ```text
+/// "CLIPCORE" | u32 version=2 | u32 packet_count
+/// u32 codec_config_len | codec_config bytes
+/// per packet: i64 pts_ns | u64 duration_ns | u8 is_keyframe | u32 len | data
+/// ```
+/// All integers are little-endian.
+fn write_clip_file(
+    path: &Path,
+    packets: &[CompressedPacket],
+    codec_config: &[u8],
+) -> Result<(), ClipCoreError> {
+    let file = std::fs::File::create(path)
+        .map_err(|e| ClipCoreError::Storage(format!("failed to create {}: {e}", path.display())))?;
+    let mut file = std::io::BufWriter::new(file);
+
+    file.write_all(CLIP_MAGIC).map_err(storage_err)?;
+    file.write_all(&CLIP_VERSION.to_le_bytes())
+        .map_err(storage_err)?;
     file.write_all(&(packets.len() as u32).to_le_bytes())
         .map_err(storage_err)?;
+    file.write_all(&(codec_config.len() as u32).to_le_bytes())
+        .map_err(storage_err)?;
+    file.write_all(codec_config).map_err(storage_err)?;
 
     for packet in packets {
         file.write_all(&packet.pts.to_le_bytes())
@@ -409,6 +549,24 @@ fn write_clip_file(path: &Path, packets: &[CompressedPacket]) -> Result<(), Clip
         file.write_all(&packet.data).map_err(storage_err)?;
     }
 
+    file.flush().map_err(storage_err)?;
+    Ok(())
+}
+
+/// Writes a raw Annex-B elementary stream (codec config + packets), playable
+/// with `ffplay` / VLC.
+fn write_h264_file(
+    path: &Path,
+    codec_config: &[u8],
+    packets: &[CompressedPacket],
+) -> Result<(), ClipCoreError> {
+    let file = std::fs::File::create(path)
+        .map_err(|e| ClipCoreError::Storage(format!("failed to create {}: {e}", path.display())))?;
+    let mut file = std::io::BufWriter::new(file);
+    file.write_all(codec_config).map_err(storage_err)?;
+    for packet in packets {
+        file.write_all(&packet.data).map_err(storage_err)?;
+    }
     file.flush().map_err(storage_err)?;
     Ok(())
 }
@@ -481,5 +639,107 @@ mod tests {
         assert_eq!(sanitize_name("my clip/../x"), "my_clip____x");
         assert_eq!(sanitize_name("***"), "clip");
         assert_eq!(sanitize_name(""), "clip");
+    }
+
+    fn pkt(pts: i64, key: bool, data: Vec<u8>) -> CompressedPacket {
+        CompressedPacket::new(Instant::now(), pts, Duration::from_millis(33), data, key)
+    }
+
+    #[test]
+    fn trim_drops_leading_non_keyframes() {
+        let v = vec![
+            pkt(0, false, vec![1]),
+            pkt(1, false, vec![2]),
+            pkt(2, true, vec![3]),
+            pkt(3, false, vec![4]),
+        ];
+        let t = trim_to_first_keyframe(v);
+        assert_eq!(t.len(), 2);
+        assert!(t[0].is_keyframe);
+        assert_eq!(t[0].pts, 2);
+        assert!(trim_to_first_keyframe(vec![pkt(0, false, vec![1])]).is_empty());
+        assert_eq!(trim_to_first_keyframe(vec![pkt(0, true, vec![1])]).len(), 1);
+    }
+
+    #[test]
+    fn clip_file_v2_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.clip");
+        let packets = vec![pkt(100, true, vec![9, 8, 7]), pkt(200, false, vec![6])];
+        write_clip_file(&path, &packets, &[0, 0, 0, 1, 0x67]).unwrap();
+        let b = std::fs::read(&path).unwrap();
+
+        assert_eq!(&b[..8], b"CLIPCORE");
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(b[12..16].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(b[16..20].try_into().unwrap()), 5);
+        assert_eq!(&b[20..25], &[0, 0, 0, 1, 0x67]);
+        // first packet record
+        assert_eq!(i64::from_le_bytes(b[25..33].try_into().unwrap()), 100);
+        assert_eq!(
+            u64::from_le_bytes(b[33..41].try_into().unwrap()),
+            33_000_000
+        );
+        assert_eq!(b[41], 1);
+        assert_eq!(u32::from_le_bytes(b[42..46].try_into().unwrap()), 3);
+        assert_eq!(&b[46..49], &[9, 8, 7]);
+        // second record: 8 + 8 + 1 + 4 + 1 bytes
+        assert_eq!(b.len(), 49 + 22);
+    }
+
+    #[test]
+    fn h264_file_is_config_plus_packets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.h264");
+        let packets = vec![pkt(0, true, vec![1, 2]), pkt(1, false, vec![3])];
+        write_h264_file(&path, &[0xAA], &packets).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), vec![0xAA, 1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn pipeline_events_feed_buffer_and_fail_state() {
+        use clipcore_encoder::EncodedPacket;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::default();
+        config.replay_duration_seconds = 5;
+        config.target_fps = 30;
+        let mut service = EngineService::new(config, dir.path()).unwrap();
+        service.set_real_pipeline("monitor:0");
+
+        let packet = |pts: i64, key: bool| {
+            PipelineEvent::Packet(EncodedPacket {
+                pts_ns: pts,
+                duration: Duration::from_millis(33),
+                data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
+                is_keyframe: key,
+            })
+        };
+
+        // Not recording: ignored.
+        service.handle_pipeline_event(packet(0, true));
+        assert_eq!(service.status().buffer_usage_percent, 0.0);
+
+        service.start_replay().unwrap();
+        service.handle_pipeline_event(PipelineEvent::Stream(crate::pipeline::StreamInfo {
+            width: 640,
+            height: 360,
+            codec_config: Some(vec![0, 0, 0, 1, 0x67, 0x42]),
+            backend: "test".into(),
+        }));
+        service.handle_pipeline_event(packet(0, false));
+        service.handle_pipeline_event(packet(33_000_000, true));
+        service.handle_pipeline_event(packet(66_000_000, false));
+
+        let saved = service.save_replay("real", 5).await.unwrap();
+        // The leading non-keyframe is trimmed away.
+        assert_eq!(saved.packet_count, 2);
+        let h264 = std::fs::read(saved.path.with_extension("h264")).unwrap();
+        assert!(h264.starts_with(&[0, 0, 0, 1, 0x67, 0x42]));
+        let clips = service.storage().list_clips().await.unwrap();
+        assert_eq!(clips[0].resolution, "640x360");
+
+        service.handle_pipeline_event(PipelineEvent::Fatal("boom".into()));
+        assert_eq!(service.state(), EngineState::Failed);
     }
 }

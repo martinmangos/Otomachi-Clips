@@ -1,0 +1,647 @@
+//! Real capture → encode pipeline (M1 + M2).
+//!
+//! `WgcCapture` → even-size crop → `MfH264Encoder` → [`PipelineEvent`]s sent to
+//! the [`EngineService`](crate::service::EngineService).
+//!
+//! # Threading and lifecycle
+//!
+//! The pipeline runs on **one dedicated `std::thread`** (it owns its own
+//! current-thread tokio runtime to drive the async `Capture` trait), so it never
+//! blocks the main tokio runtime. The thread is started once at engine launch
+//! and keeps running while the process lives: `StartReplay`/`StopCapture` only
+//! gate whether the service *stores* packets (`is_recording()`). This is the
+//! simplest correct option; the cost is that capture+encode keep using
+//! CPU/GPU while the engine is in `Ready`. Stopping/joining happens in
+//! [`PipelineHandle::stop`] (called on shutdown and on drop).
+//!
+//! # Pacing and back-pressure
+//!
+//! * [`FramePacer`] limits the rate to the configured fps (surplus frames are
+//!   dropped) and never emits bursts after a stall.
+//! * If the source is idle (WGC only delivers frames when the screen changes)
+//!   the last frame is re-encoded so the stream stays constant-frame-rate and
+//!   keyframes keep arriving every GOP.
+//! * Packets go through a bounded channel; if the consumer is slow the thread
+//!   waits, and the WGC frame pool drops frames instead of accumulating them.
+//! * Resolution change → the encoder is drained and recreated and a new
+//!   [`PipelineEvent::Stream`] is sent (the service clears its buffer).
+//! * Fatal errors are reported as [`PipelineEvent::Fatal`] (no panics).
+
+use std::time::Duration;
+
+use clipcore_common::{CaptureSource, ClipCoreError};
+use clipcore_encoder::EncodedPacket;
+
+/// Description of the encoded stream that follows.
+#[derive(Debug, Clone)]
+pub struct StreamInfo {
+    pub width: u32,
+    pub height: u32,
+    /// SPS/PPS (Annex-B) if the encoder exposes it.
+    pub codec_config: Option<Vec<u8>>,
+    /// Encoder backend name (e.g. "H264 Encoder MFT").
+    pub backend: String,
+}
+
+/// Messages from the pipeline thread to the engine.
+#[derive(Debug)]
+pub enum PipelineEvent {
+    /// A (new) encoded stream starts. Sent before its first packet.
+    Stream(StreamInfo),
+    /// One encoded access unit.
+    Packet(EncodedPacket),
+    /// Unrecoverable error; the pipeline thread exits afterwards.
+    Fatal(String),
+}
+
+/// Parses `monitor:N` or `window:TITLE`.
+///
+/// # Errors
+/// `ClipCoreError::Config`-like input problems are reported as `Capture`.
+pub fn parse_source(spec: &str) -> Result<CaptureSource, ClipCoreError> {
+    let (kind, rest) = spec.split_once(':').ok_or_else(|| {
+        ClipCoreError::Capture(format!(
+            "invalid source '{spec}', expected monitor:N or window:TITLE"
+        ))
+    })?;
+    match kind {
+        "monitor" => {
+            let id: u32 = rest.trim().parse().map_err(|_| {
+                ClipCoreError::Capture(format!("invalid monitor index '{rest}' in '{spec}'"))
+            })?;
+            Ok(CaptureSource::Monitor {
+                id,
+                name: format!("Monitor {id}"),
+            })
+        }
+        "window" if !rest.is_empty() => Ok(CaptureSource::Window {
+            name: rest.to_string(),
+        }),
+        _ => Err(ClipCoreError::Capture(format!(
+            "invalid source '{spec}', expected monitor:N or window:TITLE"
+        ))),
+    }
+}
+
+/// Crops tightly packed BGRA to even dimensions (H.264/NV12 requirement) by
+/// dropping the last odd column/row. Returns `(data, width, height)`; the data
+/// is returned untouched (no copy) when the size is already even. A result with
+/// a zero dimension has empty data.
+#[must_use]
+pub fn crop_bgra_to_even(data: Vec<u8>, width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width & !1, height & !1);
+    if (w, h) == (width, height) {
+        return (data, width, height);
+    }
+    if w == 0 || h == 0 {
+        return (Vec::new(), w, h);
+    }
+    let (src_row, dst_row) = (width as usize * 4, w as usize * 4);
+    let mut out = Vec::with_capacity(dst_row * h as usize);
+    for y in 0..h as usize {
+        out.extend_from_slice(&data[y * src_row..y * src_row + dst_row]);
+    }
+    (out, w, h)
+}
+
+/// Limits a frame stream to a target rate without drift or bursts.
+#[derive(Debug, Clone)]
+pub struct FramePacer {
+    interval_ns: i64,
+    next_due_ns: Option<i64>,
+}
+
+impl FramePacer {
+    /// Creates a pacer for `fps` frames per second (0 is treated as 1).
+    #[must_use]
+    pub fn new(fps: u32) -> Self {
+        Self {
+            interval_ns: 1_000_000_000 / i64::from(fps.max(1)),
+            next_due_ns: None,
+        }
+    }
+
+    /// Interval between accepted frames in nanoseconds.
+    #[must_use]
+    pub const fn interval_ns(&self) -> i64 {
+        self.interval_ns
+    }
+
+    /// Timestamp at which the next frame is due, once the first was accepted.
+    #[must_use]
+    pub const fn next_due_ns(&self) -> Option<i64> {
+        self.next_due_ns
+    }
+
+    /// Returns true if a frame with timestamp `pts_ns` should be encoded.
+    /// A frame is accepted when it is at most half an interval early.
+    pub fn accept(&mut self, pts_ns: i64) -> bool {
+        let Some(due) = self.next_due_ns else {
+            self.next_due_ns = Some(pts_ns + self.interval_ns);
+            return true;
+        };
+        if pts_ns + self.interval_ns / 2 < due {
+            return false;
+        }
+        let next = due + self.interval_ns;
+        // If we fell more than one interval behind, resync instead of bursting.
+        self.next_due_ns = Some(if pts_ns >= next {
+            pts_ns + self.interval_ns
+        } else {
+            next
+        });
+        true
+    }
+}
+
+/// Counters updated by the pipeline thread.
+#[derive(Debug, Default)]
+pub struct PipelineStats {
+    /// Frames delivered by the capture source.
+    pub frames_captured: std::sync::atomic::AtomicU64,
+    /// Frames discarded by the pacer (above target fps).
+    pub frames_dropped: std::sync::atomic::AtomicU64,
+    /// Frames fed to the encoder (including repeats).
+    pub frames_encoded: std::sync::atomic::AtomicU64,
+    /// Of `frames_encoded`, how many were repeats of the last frame (idle source).
+    pub frames_repeated: std::sync::atomic::AtomicU64,
+    /// Encode calls slower than two frame intervals.
+    pub slow_encodes: std::sync::atomic::AtomicU64,
+    /// Packets produced by the encoder.
+    pub packets: std::sync::atomic::AtomicU64,
+    /// Bytes produced by the encoder.
+    pub bytes: std::sync::atomic::AtomicU64,
+}
+
+/// Plain snapshot of [`PipelineStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatsSnapshot {
+    pub frames_captured: u64,
+    pub frames_dropped: u64,
+    pub frames_encoded: u64,
+    pub frames_repeated: u64,
+    pub slow_encodes: u64,
+    pub packets: u64,
+    pub bytes: u64,
+}
+
+impl PipelineStats {
+    /// Reads all counters.
+    #[must_use]
+    pub fn snapshot(&self) -> StatsSnapshot {
+        use std::sync::atomic::Ordering::Relaxed;
+        StatsSnapshot {
+            frames_captured: self.frames_captured.load(Relaxed),
+            frames_dropped: self.frames_dropped.load(Relaxed),
+            frames_encoded: self.frames_encoded.load(Relaxed),
+            frames_repeated: self.frames_repeated.load(Relaxed),
+            slow_encodes: self.slow_encodes.load(Relaxed),
+            packets: self.packets.load(Relaxed),
+            bytes: self.bytes.load(Relaxed),
+        }
+    }
+}
+
+/// Pipeline parameters.
+#[derive(Debug, Clone)]
+pub struct PipelineConfig {
+    pub source: CaptureSource,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+}
+
+/// Longest the thread waits for a fresh frame before repeating the last one.
+#[must_use]
+pub fn repeat_timeout(fps: u32) -> Duration {
+    let interval = Duration::from_nanos(1_000_000_000 / u64::from(fps.max(1)));
+    (interval * 3 / 2).max(Duration::from_millis(5))
+}
+
+#[cfg(windows)]
+pub use win::{PipelineHandle, real_sources, resolve_source, spawn_pipeline};
+
+#[cfg(windows)]
+mod win {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use clipcore_capture::{Capture, CapturedFrame};
+    use clipcore_capture_win::{HighResTimer, WgcCapture, enumerate_monitors, enumerate_windows};
+    use clipcore_common::{CaptureSource, ClipCoreError};
+    use clipcore_encoder_win::{EncoderSettings, MfH264Encoder};
+    use clipcore_ipc::{CaptureSourceInfo, SourceKind};
+    use tokio::sync::mpsc::Sender;
+    use tracing::{error, info, warn};
+
+    use super::{
+        FramePacer, PipelineConfig, PipelineEvent, PipelineStats, StreamInfo, crop_bgra_to_even,
+        repeat_timeout,
+    };
+
+    /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `window:HWND`).
+    ///
+    /// # Errors
+    /// Propagates enumeration failures.
+    pub fn real_sources() -> Result<Vec<CaptureSourceInfo>, ClipCoreError> {
+        let mut out = Vec::new();
+        for m in enumerate_monitors()? {
+            out.push(CaptureSourceInfo {
+                id: format!("monitor:{}", m.id),
+                name: format!(
+                    "{}{} ({})",
+                    if m.primary { "Primary " } else { "" },
+                    m.name,
+                    m.id
+                ),
+                kind: SourceKind::Monitor,
+                resolution: Some((m.width, m.height)),
+            });
+        }
+        for w in enumerate_windows()? {
+            out.push(CaptureSourceInfo {
+                id: format!("window:{}", w.hwnd),
+                name: w.title,
+                kind: SourceKind::Window,
+                resolution: None,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Resolves `window:<HWND>` (as listed by `GetSources`) to the window title
+    /// that `WgcCapture` looks up. Other sources are returned unchanged.
+    ///
+    /// # Errors
+    /// Propagates window enumeration failures.
+    pub fn resolve_source(source: CaptureSource) -> Result<CaptureSource, ClipCoreError> {
+        if let CaptureSource::Window { name } = &source {
+            if let Ok(hwnd) = name.parse::<isize>() {
+                if let Some(w) = enumerate_windows()?.into_iter().find(|w| w.hwnd == hwnd) {
+                    return Ok(CaptureSource::Window { name: w.title });
+                }
+            }
+        }
+        Ok(source)
+    }
+
+    /// Handle to the running pipeline thread.
+    pub struct PipelineHandle {
+        stop: Arc<AtomicBool>,
+        stats: Arc<PipelineStats>,
+        join: Option<JoinHandle<()>>,
+    }
+
+    impl PipelineHandle {
+        /// Live counters.
+        #[must_use]
+        pub fn stats(&self) -> Arc<PipelineStats> {
+            Arc::clone(&self.stats)
+        }
+
+        /// Signals the thread to stop and joins it (idempotent).
+        pub fn stop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(join) = self.join.take() {
+                if join.join().is_err() {
+                    error!("pipeline thread panicked");
+                }
+            }
+        }
+    }
+
+    impl Drop for PipelineHandle {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    /// Starts the pipeline thread. Failures during startup or later are
+    /// reported through `tx` as [`PipelineEvent::Fatal`].
+    #[must_use]
+    pub fn spawn_pipeline(config: PipelineConfig, tx: Sender<PipelineEvent>) -> PipelineHandle {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stats = Arc::new(PipelineStats::default());
+        let (t_stop, t_stats) = (Arc::clone(&stop), Arc::clone(&stats));
+        let join = std::thread::Builder::new()
+            .name("clipcore-pipeline".into())
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&config, &tx, &t_stop, &t_stats)
+                }));
+                let failure = match outcome {
+                    Ok(Ok(())) => None,
+                    Ok(Err(err)) => Some(err.to_string()),
+                    Err(_) => Some("pipeline thread panicked".to_string()),
+                };
+                if let Some(message) = failure {
+                    error!("pipeline failed: {message}");
+                    let _ = send(&tx, PipelineEvent::Fatal(message), &t_stop);
+                }
+            })
+            .map_err(|e| error!("failed to spawn pipeline thread: {e}"))
+            .ok();
+        PipelineHandle { stop, stats, join }
+    }
+
+    /// Sends an event, waiting while the channel is full but giving up when
+    /// stopping or when the receiver is gone. Returns false if not delivered.
+    fn send(tx: &Sender<PipelineEvent>, event: PipelineEvent, stop: &AtomicBool) -> bool {
+        use tokio::sync::mpsc::error::TrySendError;
+        let mut event = event;
+        loop {
+            match tx.try_send(event) {
+                Ok(()) => return true,
+                Err(TrySendError::Closed(_)) => return false,
+                Err(TrySendError::Full(e)) => {
+                    if stop.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    event = e;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+
+    struct Held {
+        frame: CapturedFrame,
+        width: u32,
+        height: u32,
+    }
+
+    fn is_idle_timeout(err: &ClipCoreError) -> bool {
+        matches!(err, ClipCoreError::Capture(m) if m.contains("timed out"))
+    }
+
+    fn drain_and_send(
+        enc: &mut MfH264Encoder,
+        tx: &Sender<PipelineEvent>,
+        stop: &AtomicBool,
+        stats: &PipelineStats,
+    ) {
+        match enc.drain_sync() {
+            Ok(packets) => {
+                for p in packets {
+                    stats.packets.fetch_add(1, Ordering::Relaxed);
+                    stats
+                        .bytes
+                        .fetch_add(p.data.len() as u64, Ordering::Relaxed);
+                    if !send(tx, PipelineEvent::Packet(p), stop) {
+                        break;
+                    }
+                }
+            }
+            Err(e) => warn!("encoder drain failed: {e}"),
+        }
+    }
+
+    fn run(
+        config: &PipelineConfig,
+        tx: &Sender<PipelineEvent>,
+        stop: &AtomicBool,
+        stats: &PipelineStats,
+    ) -> Result<(), ClipCoreError> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|e| ClipCoreError::Fatal(format!("pipeline runtime: {e}")))?;
+
+        // 1 ms timer resolution so polling/timeouts can sustain high fps.
+        let _timer = HighResTimer::begin();
+        let mut capture = WgcCapture::new(config.source.clone());
+        rt.block_on(capture.start())?;
+        info!(source = ?config.source, fps = config.fps, "pipeline started");
+
+        let mut pacer = FramePacer::new(config.fps);
+        let interval_ns = pacer.interval_ns();
+        let initial_wait = repeat_timeout(config.fps);
+        let mut encoder: Option<MfH264Encoder> = None;
+        let mut held: Option<Held> = None;
+        let mut t0: Option<Instant> = None;
+        let mut last_pts: Option<i64> = None;
+
+        let result = (|| -> Result<(), ClipCoreError> {
+            while !stop.load(Ordering::SeqCst) {
+                // Wait until the next frame is due; if nothing new arrives by
+                // then, the last frame is repeated (idle source).
+                let wait = match (t0, pacer.next_due_ns()) {
+                    (Some(base), Some(due)) => (base + Duration::from_nanos(due.max(0) as u64))
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                    _ => initial_wait,
+                };
+                let fresh = match rt
+                    .block_on(async { tokio::time::timeout(wait, capture.next_frame()).await })
+                {
+                    Ok(Ok(Some(f))) => Some(f),
+                    Ok(Ok(None)) => {
+                        return Err(ClipCoreError::Capture("capture source ended".into()));
+                    }
+                    Ok(Err(e)) if is_idle_timeout(&e) => None,
+                    Ok(Err(e)) => return Err(e),
+                    Err(_elapsed) => None,
+                };
+
+                let mut pts = if let Some(f) = fresh {
+                    stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+                    let base = *t0.get_or_insert(f.meta.timestamp);
+                    let pts = ns_since(base, f.meta.timestamp);
+                    if !pacer.accept(pts) {
+                        stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    let (w, h) = capture
+                        .frame_size()
+                        .ok_or_else(|| ClipCoreError::Capture("missing frame size".into()))?;
+                    let CapturedFrame { meta, data } = f;
+                    let (data, cw, ch) = crop_bgra_to_even(data, w, h);
+                    if data.is_empty() {
+                        return Err(ClipCoreError::Capture(format!(
+                            "frame too small after even crop: {w}x{h}"
+                        )));
+                    }
+                    held = Some(Held {
+                        frame: CapturedFrame { meta, data },
+                        width: cw,
+                        height: ch,
+                    });
+                    pts
+                } else {
+                    // Idle source: repeat the last frame to keep CFR + keyframes.
+                    let (Some(base), Some(_)) = (t0, held.as_ref()) else {
+                        continue;
+                    };
+                    let pts = ns_since(base, Instant::now());
+                    if !pacer.accept(pts) {
+                        continue;
+                    }
+                    stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
+                    pts
+                };
+
+                if let Some(prev) = last_pts {
+                    pts = pts.max(prev + 1);
+                }
+                let duration_ns = last_pts.map_or(interval_ns, |p| pts - p).max(1);
+                last_pts = Some(pts);
+
+                let Some(h) = held.as_mut() else { continue };
+                h.frame.meta.pts = pts;
+                h.frame.meta.duration = Duration::from_nanos(duration_ns as u64);
+
+                let current = encoder.as_ref().map(|e| {
+                    let s = e.settings();
+                    (s.width, s.height)
+                });
+                if current != Some((h.width, h.height)) {
+                    if let Some(mut old) = encoder.take() {
+                        info!(
+                            from = ?current, to = ?(h.width, h.height),
+                            "resolution changed; recreating encoder"
+                        );
+                        drain_and_send(&mut old, tx, stop, stats);
+                    }
+                    let enc = MfH264Encoder::new(EncoderSettings {
+                        width: h.width,
+                        height: h.height,
+                        fps: config.fps,
+                        bitrate_kbps: config.bitrate_kbps,
+                        gop_frames: config.fps,
+                    })?;
+                    let info = StreamInfo {
+                        width: h.width,
+                        height: h.height,
+                        codec_config: clipcore_encoder::VideoEncoder::codec_config(&enc)
+                            .map(<[u8]>::to_vec),
+                        backend: enc.backend_name().to_string(),
+                    };
+                    if !send(tx, PipelineEvent::Stream(info), stop) {
+                        return Ok(());
+                    }
+                    encoder = Some(enc);
+                }
+                let Some(enc) = encoder.as_mut() else {
+                    continue;
+                };
+
+                let started = Instant::now();
+                let packets = enc.encode_sync(&h.frame)?;
+                stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
+                if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
+                    stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
+                }
+                for p in packets {
+                    stats.packets.fetch_add(1, Ordering::Relaxed);
+                    stats
+                        .bytes
+                        .fetch_add(p.data.len() as u64, Ordering::Relaxed);
+                    if !send(tx, PipelineEvent::Packet(p), stop) {
+                        return Ok(());
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        if let Some(mut enc) = encoder.take() {
+            drain_and_send(&mut enc, tx, stop, stats);
+        }
+        if let Err(e) = rt.block_on(capture.stop()) {
+            warn!("capture stop failed: {e}");
+        }
+        info!("pipeline stopped");
+        result
+    }
+
+    fn ns_since(base: Instant, now: Instant) -> i64 {
+        i64::try_from(now.saturating_duration_since(base).as_nanos()).unwrap_or(i64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_source_variants() {
+        assert_eq!(
+            parse_source("monitor:2").unwrap(),
+            CaptureSource::Monitor {
+                id: 2,
+                name: "Monitor 2".into()
+            }
+        );
+        assert_eq!(
+            parse_source("window:Notepad: a").unwrap(),
+            CaptureSource::Window {
+                name: "Notepad: a".into()
+            }
+        );
+        assert!(parse_source("monitor:x").is_err());
+        assert!(parse_source("window:").is_err());
+        assert!(parse_source("foo").is_err());
+        assert!(parse_source("app:1").is_err());
+    }
+
+    #[test]
+    fn crop_even_is_noop_and_crop_odd_drops_edge() {
+        let even: Vec<u8> = (0..4 * 2 * 2).map(|i| i as u8).collect();
+        let (d, w, h) = crop_bgra_to_even(even.clone(), 2, 2);
+        assert_eq!((w, h, d), (2, 2, even));
+
+        // 3x3 -> 2x2; pixel value encodes (x,y) in the first byte.
+        let mut src = Vec::new();
+        for y in 0..3u8 {
+            for x in 0..3u8 {
+                src.extend_from_slice(&[y * 10 + x, 0, 0, 255]);
+            }
+        }
+        let (d, w, h) = crop_bgra_to_even(src, 3, 3);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(d.len(), 2 * 2 * 4);
+        let firsts: Vec<u8> = d.chunks(4).map(|p| p[0]).collect();
+        assert_eq!(firsts, vec![0, 1, 10, 11]);
+
+        let (d, w, h) = crop_bgra_to_even(vec![0; 4], 1, 1);
+        assert_eq!((w, h), (0, 0));
+        assert!(d.is_empty());
+    }
+
+    #[test]
+    fn pacer_limits_rate_without_drift() {
+        // 144 Hz source -> 60 fps target over 1 s.
+        let mut pacer = FramePacer::new(60);
+        let src_interval = 1_000_000_000 / 144;
+        let accepted = (0..144).filter(|i| pacer.accept(i * src_interval)).count();
+        assert!((58..=62).contains(&accepted), "accepted {accepted}");
+
+        // Source at or below target passes everything.
+        let mut pacer = FramePacer::new(60);
+        let step = 1_000_000_000 / 60;
+        assert!((0..60).all(|i| pacer.accept(i * step)));
+    }
+
+    #[test]
+    fn pacer_resyncs_after_stall_without_burst() {
+        let mut pacer = FramePacer::new(30);
+        let step = 1_000_000_000 / 30;
+        assert!(pacer.accept(0));
+        // 1 s stall, then frames arrive at 120 Hz.
+        let base = 1_000_000_000;
+        let accepted = (0..12)
+            .filter(|i| pacer.accept(base + i * 1_000_000_000 / 120))
+            .count();
+        assert!(accepted <= 4, "burst of {accepted}");
+        assert!(accepted >= 2);
+        let _ = step;
+    }
+
+    #[test]
+    fn repeat_timeout_scales_with_fps() {
+        let t = repeat_timeout(60);
+        assert!(t >= Duration::from_micros(24_900) && t <= Duration::from_micros(25_100));
+        assert!(repeat_timeout(240) >= Duration::from_millis(5));
+    }
+}

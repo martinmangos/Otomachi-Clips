@@ -2,7 +2,7 @@
 
 Aplicación nativa de escritorio para Windows que captura gameplay de forma continua y guarda los últimos N segundos con un solo atajo (replay retroactivo).
 
-> **Estado:** alpha temprana. El motor usa captura/encode simulados; la UI y el protocolo IPC ya son funcionales. La captura real con Windows Graphics Capture y la codificación con Media Foundation son los siguientes hitos (M1/M2).
+> **Estado:** alpha. Captura real (WGC) y codificacion H.264 (Media Foundation, software) integradas en el motor; la UI y el protocolo IPC son funcionales. Falta audio, aceleracion por hardware y muxer MP4.
 
 ---
 
@@ -45,6 +45,8 @@ El motor arranca la captura automáticamente. El dashboard se conecta por el pip
 --pipe <NAME>         Named Pipe name (default: \\.\pipe\clipcore-engine)
 --output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\ClipCore)
 --no-autostart        Do not start replay capture on launch
+--source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)
+--simulated           Use the simulated packet ticker (no real capture/encode)
 ```
 
 Variables de entorno del dashboard:
@@ -57,16 +59,17 @@ Variables de entorno del dashboard:
 - Buffer circular con índice temporal, evicción FIFO/edad y snapshots (`clipcore-replay`).
 - Protocolo IPC tipado con framing y errores (`clipcore-ipc`).
 - Transporte real sobre Named Pipes de Windows con servidor y cliente async (`clipcore-ipc::transport`).
-- Motor con máquina de estados, ticker de captura simulada, guardado de clips y SQLite (`clipcore-engine`).
+- Motor con máquina de estados, pipeline real WGC + H.264 (o ticker simulado con `--simulated`), guardado de clips y SQLite (`clipcore-engine`).
 - Dashboard Tauri 2 con estado en vivo, buffer, guardado, biblioteca, ajustes y fuentes (`clipcore-desktop`).
 - 73 tests pasando en Windows.
 
 ## Limitaciones actuales
 
-- La captura y la codificación son **simuladas** (paquetes de 2 KiB a 30 Hz).
-- Los clips se guardan como `.clip` (contenedor binario propio), no MP4, hasta integrar el muxer.
+- Captura real con WGC y codificacion H.264 por Media Foundation (**encoder software**; sin aceleracion por hardware todavia). `--simulated` mantiene el ticker simulado.
+- Los clips se guardan como `.clip` v2 (contenedor binario propio) mas un `.h264` Annex-B reproducible con `ffplay`/VLC; no hay MP4 hasta integrar el muxer.
+- Sin audio: `clipcore-audio` es un stub.
 - El atajo `Ctrl+Shift+F9` funciona dentro del dashboard; el hotkey global de Windows llega con M10.
-- Los backends `clipcore-capture-win`, `clipcore-encoder-win` y `clipcore-audio` son stubs.
+- `Reconfigure` por IPC cambia los valores mostrados pero no reinicia el encoder en marcha.
 
 ## Estructura
 
@@ -84,8 +87,8 @@ crates/
   clipcore-storage/    SQLite + rutas por defecto
   clipcore-performance/Governor (re-export)
   clipcore-ui-components/Temas y colores
-  clipcore-capture-win/ WGC (stub, M1)
-  clipcore-encoder-win/ Media Foundation (stub, M2)
+  clipcore-capture-win/ Windows Graphics Capture (M1)
+  clipcore-encoder-win/ Media Foundation H.264 (M2)
   clipcore-audio/      WASAPI (stub, M3)
 docs/                  Arquitectura, ADRs, estado
 ```
