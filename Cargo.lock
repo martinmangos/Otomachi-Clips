@@ -344,6 +344,11 @@ dependencies = [
 [[package]]
 name = "clipcore-audio"
 version = "0.1.0-alpha"
+dependencies = [
+ "clipcore-common",
+ "tracing",
+ "windows",
+]
 
 [[package]]
 name = "clipcore-capture"
