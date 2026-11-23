@@ -16,7 +16,7 @@ clipcore-common = { path = "../../crates/clipcore-common" }
 clipcore-ipc = { path = "../../crates/clipcore-ipc" }
 clipcore-storage = { path = "../../crates/clipcore-storage" }
 serde = { version = "1", features = ["derive"] }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]

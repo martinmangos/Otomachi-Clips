@@ -12,10 +12,10 @@
 | M3 — Audio WASAPI | 🟡 Captura hecha | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). Pendiente: AAC, muxado, integración en el engine, audio por proceso. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
-| M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Pendiente: reproductor de clips. |
+| M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Reproductor de clips en la biblioteca. Pendiente: miniaturas. |
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
-| M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`, listado y borrado (API de storage). |
+| M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`/`.mp4`, listado, borrado completo (fila + ficheros, restringido a la carpeta de clips) y consulta por id. |
 | M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013) y configuración TOML persistente (ADR-014) hechos. Pendiente: instalador MSI/NSIS, auto-update, telemetría local. |
 
 ## Completado en la sesión de Windows (2026-11-23)
@@ -78,7 +78,7 @@ cargo test --workspace
 | clipcore-engine (unit + service + pipeline) | 15 |
 | clipcore-engine (ipc_server E2E) | 1 |
 | clipcore-engine (pipeline_real, captura real) | 1 |
-| clipcore-storage | 1 |
+| clipcore-storage | 10 |
 | clipcore-capture | 1 |
 | clipcore-encoder | 2 |
 | clipcore-encoder-win | 5 |
@@ -170,6 +170,21 @@ Bugs resueltos:
 - Verificado con el binario real por Named Pipe: `Reconfigure` 30/9000 y `SetSource window:desktop` se persisten; `fps=0` se rechaza sin tocar el archivo; un TOML corrupto pasa a `.bak` y el motor arranca; tras reiniciar arranca con los valores guardados.
 - Tests nuevos (18): `clipcore-common` 13 (roundtrip, campos omitidos, corrupto → `.bak`, validación, guardado atómico, fallo al guardar que conserva el archivo), `clipcore-storage` 1, `clipcore-engine` 3 unitarios y `tests/config_persist.rs` 1 (E2E por Named Pipe: cambios → archivo → segundo arranque).
 - `cargo test --workspace`: **181 tests**, 0 fallos (3 ignorados ya existentes).
+## M6/M9 — Reproductor y borrado completo (2026-11-23)
+
+- **Storage** (`clipcore-storage`):
+  - `StorageManager::delete_clip_and_files(id)` → `RemovedClipFiles { removed, skipped_outside }`. Borra la fila y los ficheros `file_path` + hermanos `.mp4` / `.clip` / `.h264` con el mismo nombre base. Ficheros inexistentes no son error. Solo toca ficheros que resuelven dentro de la carpeta de clips (el directorio de `clips.db`); lo que sale de ahí se respeta y se reporta. Si un fichero no se puede borrar, devuelve error y conserva la fila.
+  - `get_clip(id)`, `resolve_clip_file(path)` y `clip_dir()`.
+  - `delete_clip(id)` se mantiene como borrado de fila (bajo nivel).
+- **Desktop**:
+  - Comandos `delete_clip { id }` y `clip_file_info { id }`.
+  - Reproductor modal con `<video controls>` por el asset protocol (`convertFileSrc`). Muestra duración, resolución, FPS (configurado), tamaño y fecha. Los `.clip` antiguos muestran "formato antiguo, no reproducible".
+  - Borrado con diálogo de confirmación propio en HTML. Desde el reproductor se libera el `<video>` antes de borrar.
+  - `tauri.conf.json`: `app.security.assetProtocol` habilitado con scope `$VIDEO/ClipCore/**`; `setup` añade el directorio de la BD. Feature `protocol-asset` en `tauri`.
+  - Miniaturas: no implementadas (opcional; evitado para no abrir un decodificador por clip).
+- **Tests:** `clipcore-storage` 1 → 10 (+9: borrado completo, `.clip` suelto, ficheros ausentes, rutas fuera de la carpeta incluida la relativa `..`, la BD y extensiones ajenas nunca se tocan, id desconocido, `get_clip`, `resolve_clip_file`, `clip_dir`).
+- **Verificado en la app real** (build debug, BD y carpeta temporales, WebView2 con depuración remota): el clip MP4 carga con `readyState` 4, duración 4.6 s, 1920×1080, sin error; seek a 1.5 s funciona (rangos HTTP del protocolo); borrar desde el reproductor elimina el `.mp4` y su `.clip` hermano y deja intactos los demás ficheros; el `.clip` antiguo muestra el mensaje sin vídeo; Escape cierra; cancelar no borra; sin excepciones JS.
+- `cargo test --workspace`: **172 tests**, 0 fallos (163 previos + 9).
 
 ## Bloqueos / deuda conocida
 
@@ -178,8 +193,7 @@ Bugs resueltos:
 - El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy); no hay audio.
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Audio: sin AAC, sin muxado y sin integrar en el engine; `clipcore-audio` no tiene reconexión si el dispositivo desaparece. El camino hardware async del encoder está sin implementar.
-- Borrar un clip no elimina sus ficheros (`.mp4` / `.clip`).
-- El combo global solo se cambia con `--hotkey` (no hay UI ni TOML todavía).
+- Reproductor: sin miniaturas; los FPS mostrados son los configurados, no los medidos del MP4.
 - El instalador (MSI/NSIS) no se ha generado todavía.
 
 ## Próxima acción concreta

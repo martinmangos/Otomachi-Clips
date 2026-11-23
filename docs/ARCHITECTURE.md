@@ -244,7 +244,16 @@ Contenedor binario propio, Little Endian:
 
 Cambios respecto a v1: version `2` y el bloque `[u32 len][codec_config]` justo tras el header. El primer paquete siempre es keyframe (el guardado recorta el snapshot hasta el primer keyframe, ADR-008).
 
-Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha retirado: el `.mp4` lo sustituye (ADR-010). Borrar un clip desde la biblioteca aún no elimina sus ficheros.
+Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha retirado: el `.mp4` lo sustituye (ADR-010). Los clips `.h264` antiguos siguen siendo borrables (ver "Borrado" más abajo).
+
+## Borrado de clips
+
+`StorageManager::delete_clip_and_files(id)` (`clipcore-storage`) borra el clip completo:
+
+- Ficheros: el `file_path` del clip y sus hermanos con el mismo nombre base y extensión `.mp4`, `.clip` o `.h264`. Los que no existen no son error.
+- Fila: se borra `clips` al final; si un fichero existe pero no se puede borrar (p. ej. abierto), se devuelve error y la fila se conserva para reintentar.
+- Límite de seguridad: solo se borran ficheros que resuelven dentro del **directorio de clips**, que es el directorio que contiene `clips.db`. Rutas absolutas o relativas (`..`) que salgan de ese directorio se respetan: no se borran y aparecen en `RemovedClipFiles::skipped_outside`. La base de datos nunca es candidata (no tiene extensión de clip).
+- `delete_clip(id)` sigue existiendo y borra solo la fila (API de bajo nivel).
 
 ## Timestamps (pipeline real)
 
@@ -282,6 +291,11 @@ created_at INTEGER
   - `get_config`, `get_sources`, `reconfigure`
   - `set_source`, `get_active_source`, `open_clips_dir`
   - `list_clips`, `connection_info`, `reveal_clip`
+  - `delete_clip { id }` → `{ removed_files, skipped_files }`. Borrado completo (ver "Borrado de clips"); funciona con el motor apagado porque solo toca SQLite y la carpeta de clips.
+  - `clip_file_info { id }` → `{ size_bytes }`. Solo lee ficheros dentro de la carpeta de clips.
+- Biblioteca: clic en un clip abre el reproductor (modal). Un `<video controls>` reproduce el `.mp4` por el protocolo de assets de Tauri (`convertFileSrc`). Muestra duración (del vídeo), resolución (del vídeo), FPS (valor configurado, no medido), tamaño y fecha. Los clips `.clip` antiguos muestran "formato antiguo, no reproducible". Desde el modal se puede mostrar en carpeta o borrar.
+- Borrado con confirmación propia en HTML (no `confirm()`). Antes de borrar se libera el `<video>` para soltar el fichero, que Windows bloquea mientras está abierto.
+- Asset protocol (`tauri.conf.json` → `app.security.assetProtocol`): habilitado, con scope estático `$VIDEO/ClipCore/**`. Además, `setup` concede acceso recursivo al directorio que contiene la BD (`CLIPCORE_DB` o el `--output-dir` del motor), así que funciona con carpetas no por defecto. Requiere la feature `protocol-asset` de `tauri`. El protocolo sirve peticiones `Range`, necesarias para hacer seek.
 - Settings: la lista de fuentes es seleccionable ("Usar esta fuente"); la activa aparece marcada y el dashboard muestra su resolución.
 - Cada comando IPC usa `one_shot` con un `sequence_id` atómico.
 - Polling de estado cada 1.5 s; biblioteca bajo demanda.

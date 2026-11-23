@@ -1,4 +1,5 @@
 const invoke = window.__TAURI__?.core?.invoke;
+const convertFileSrc = window.__TAURI__?.core?.convertFileSrc;
 
 const $ = (id) => document.getElementById(id);
 
@@ -9,11 +10,15 @@ const state = {
   activeSource: null,
   switchingSource: false,
   clips: [],
+  player: null,
   view: "dashboard",
   online: false,
   polling: false,
   loadedOnce: false,
 };
+
+/* Resolves the pending confirmation dialog, if any. */
+let pendingConfirm = null;
 
 const viewCopy = {
   dashboard: ["Dashboard", "Retroactive capture — save the last minute of gameplay."],
@@ -233,6 +238,8 @@ function renderClipContainer(container, clips, emptyMessage) {
   for (const clip of clips) {
     const row = document.createElement("div");
     row.className = "clip-row";
+    row.dataset.play = clip.id;
+    row.title = "Reproducir";
     row.innerHTML = `
       <div class="clip-thumb">▶</div>
       <div class="clip-main">
@@ -241,6 +248,7 @@ function renderClipContainer(container, clips, emptyMessage) {
       </div>
       <div class="clip-actions">
         <button class="btn ghost small" data-reveal="${esc(clip.file_path)}">Show</button>
+        <button class="btn ghost small danger" data-delete="${esc(clip.id)}">Borrar</button>
       </div>
     `;
     container.appendChild(row);
@@ -389,6 +397,138 @@ async function openClipsDir() {
   }
 }
 
+/* ── Player ──────────────────────────────────────────────── */
+
+function fmtBytes(bytes) {
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let value = Number(bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+/* Truncates like the native video controls, so both show the same duration. */
+function fmtClock(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = String(total % 60).padStart(2, "0");
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${secs}` : `${minutes}:${secs}`;
+}
+
+/* Duration from the metadata row (nanoseconds). Used until the video reports its own. */
+function clipSpanSeconds(clip) {
+  return (Number(clip.end_timestamp) - Number(clip.start_timestamp)) / 1e9;
+}
+
+function setPlayerMessage(text) {
+  const node = $("player-message");
+  node.textContent = text || "";
+  node.hidden = !text;
+}
+
+/* Stops playback and drops the video's file handle so the clip can be deleted. */
+function releasePlayerVideo() {
+  const video = $("player-video");
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  delete video.dataset.clipId;
+}
+
+function openPlayer(id) {
+  const clip = state.clips.find((item) => item.id === id);
+  if (!clip) return;
+
+  releasePlayerVideo();
+  state.player = clip;
+  $("player-title").textContent = basename(clip.file_path);
+  $("fact-duration").textContent = fmtClock(clipSpanSeconds(clip));
+  $("fact-resolution").textContent = clip.resolution || "—";
+  $("fact-fps").textContent = clip.fps ? `${clip.fps} (configurado)` : "—";
+  $("fact-size").textContent = "…";
+  $("fact-created").textContent = fmtDate(clip.created_at);
+  $("player-modal").hidden = false;
+
+  const video = $("player-video");
+  if (!clip.file_path.toLowerCase().endsWith(".mp4")) {
+    video.hidden = true;
+    setPlayerMessage("Formato antiguo (.clip): este clip no es reproducible. Solo los clips MP4 del motor real se pueden reproducir.");
+  } else if (!convertFileSrc) {
+    video.hidden = true;
+    setPlayerMessage("Reproductor no disponible: abre la aplicación de escritorio.");
+  } else {
+    video.hidden = false;
+    setPlayerMessage("");
+    video.dataset.clipId = clip.id;
+    video.src = convertFileSrc(clip.file_path);
+  }
+
+  loadClipSize(clip.id);
+}
+
+function closePlayer() {
+  releasePlayerVideo();
+  $("player-modal").hidden = true;
+  state.player = null;
+}
+
+async function loadClipSize(id) {
+  try {
+    const info = await api("clip_file_info", { id });
+    if (state.player?.id === id) $("fact-size").textContent = fmtBytes(info.size_bytes);
+  } catch {
+    if (state.player?.id === id) $("fact-size").textContent = "no disponible";
+  }
+}
+
+/* ── Confirmation dialog (in-app; window.confirm is not used) ── */
+
+function askConfirm(message) {
+  if (pendingConfirm) pendingConfirm(false);
+  $("confirm-message").textContent = message;
+  $("confirm-dialog").hidden = false;
+  $("confirm-ok").focus();
+  return new Promise((resolve) => {
+    pendingConfirm = resolve;
+  });
+}
+
+function settleConfirm(answer) {
+  const resolve = pendingConfirm;
+  pendingConfirm = null;
+  $("confirm-dialog").hidden = true;
+  resolve?.(answer);
+}
+
+/* Deletes the row and the clip's files. Works with the engine offline: it only touches the database and the clip folder. */
+async function deleteClip(id) {
+  const clip = state.clips.find((item) => item.id === id);
+  if (!clip) return;
+
+  const confirmed = await askConfirm(
+    `Se borrará "${basename(clip.file_path)}" de la biblioteca y sus ficheros del disco. No se puede deshacer.`,
+  );
+  if (!confirmed) return;
+
+  // Release the video before deleting: an open file cannot be removed on Windows.
+  if (state.player?.id === id) closePlayer();
+
+  try {
+    const result = await api("delete_clip", { id });
+    const kept = result.skipped_files.length;
+    const note = kept ? ` · ${kept} fichero(s) fuera de la carpeta de clips no se tocaron` : "";
+    toast(`Clip borrado (${result.removed_files} fichero(s))${note}`, "ok");
+  } catch (error) {
+    toast(String(error), "err");
+  }
+  await refreshClips();
+}
+
 function setSourceButtonsDisabled(disabled) {
   document.querySelectorAll("[data-use-source]").forEach((button) => {
     button.disabled = disabled;
@@ -457,12 +597,65 @@ $("btn-refresh-library").addEventListener("click", refreshClips);
 $("btn-open-folder").addEventListener("click", openClipsDir);
 $("settings-form").addEventListener("submit", applySettings);
 
+$("player-reveal").addEventListener("click", () => {
+  if (state.player) revealClip(state.player.file_path);
+});
+$("player-delete").addEventListener("click", () => {
+  if (state.player) deleteClip(state.player.id);
+});
+$("player-video").addEventListener("loadedmetadata", () => {
+  const video = $("player-video");
+  if (video.dataset.clipId !== state.player?.id) return;
+  $("fact-duration").textContent = fmtClock(video.duration);
+  if (video.videoWidth && video.videoHeight) {
+    $("fact-resolution").textContent = `${video.videoWidth}×${video.videoHeight}`;
+  }
+});
+$("player-video").addEventListener("error", () => {
+  const video = $("player-video");
+  if (!video.getAttribute("src") || video.dataset.clipId !== state.player?.id) return;
+  video.hidden = true;
+  setPlayerMessage("No se pudo reproducir este clip. El fichero puede estar incompleto o dañado.");
+});
+document.querySelectorAll("[data-close-player]").forEach((node) => {
+  node.addEventListener("click", closePlayer);
+});
+$("confirm-ok").addEventListener("click", () => settleConfirm(true));
+$("confirm-cancel").addEventListener("click", () => settleConfirm(false));
+document.querySelectorAll("[data-confirm-cancel]").forEach((node) => {
+  node.addEventListener("click", () => settleConfirm(false));
+});
+
 document.addEventListener("click", (event) => {
   const reveal = event.target.closest("[data-reveal]");
-  if (reveal) revealClip(reveal.dataset.reveal);
+  if (reveal) {
+    revealClip(reveal.dataset.reveal);
+    return;
+  }
+
+  const remove = event.target.closest("[data-delete]");
+  if (remove) {
+    deleteClip(remove.dataset.delete);
+    return;
+  }
 
   const use = event.target.closest("[data-use-source]");
-  if (use) useSource(use.dataset.useSource);
+  if (use) {
+    useSource(use.dataset.useSource);
+    return;
+  }
+
+  const play = event.target.closest("[data-play]");
+  if (play) openPlayer(play.dataset.play);
+});
+
+// Ctrl+Shift+F9 is a global hotkey handled by the engine (ADR-013); only
+// Escape is handled here, to close the confirm dialog or the player.
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    if (pendingConfirm) settleConfirm(false);
+    else if (state.player) closePlayer();
+  }
 });
 
 refreshConnectionInfo();
