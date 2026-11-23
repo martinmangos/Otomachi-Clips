@@ -222,19 +222,30 @@ impl<W: Write + Seek> Mp4Writer<W> {
     /// Decode-time deltas per sample. Uses pts differences, so the timeline
     /// matches the capture timing; the last sample (and any zero delta) uses
     /// its packet duration.
+    ///
+    /// Every delta is at least 1 tick: samples whose rounded dts would not
+    /// advance (equal pts, or pts closer than one 90 kHz tick) are pushed one
+    /// tick forward so the stored dts stay strictly increasing.
     fn sample_deltas(&self) -> Vec<u32> {
-        self.samples
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let delta = match self.samples.get(i + 1) {
-                    Some(next) => next.dts - s.dts,
-                    None => s.duration,
-                };
-                let delta = if delta > 0 { delta } else { s.duration };
-                u32::try_from(delta.max(1)).unwrap_or(u32::MAX)
-            })
-            .collect()
+        let mut deltas = Vec::with_capacity(self.samples.len());
+        // Strictly increasing dts actually stored in the file.
+        let mut cur = 0i64;
+        for (i, s) in self.samples.iter().enumerate() {
+            let delta = match self.samples.get(i + 1) {
+                Some(next) => {
+                    // Next stored dts: its nominal dts, but always after `cur`.
+                    let next_dts = next.dts.max(cur + 1);
+                    // Nominal gaps keep the timeline aligned with pts; only
+                    // collisions are nudged.
+                    let d = next_dts - cur;
+                    if d > 0 { d } else { 1 }
+                }
+                None => s.duration.max(1),
+            };
+            cur += delta;
+            deltas.push(u32::try_from(delta).unwrap_or(u32::MAX));
+        }
+        deltas
     }
 
     fn build_moov(&self, deltas: &[u32], total_ticks: u64) -> Result<Vec<u8>, ClipCoreError> {
@@ -748,6 +759,52 @@ mod tests {
         assert_eq!((u32_at(stts, 8), u32_at(stts, 12)), (1, 3000));
         assert_eq!((u32_at(stts, 16), u32_at(stts, 20)), (1, 6000));
         assert_eq!((u32_at(stts, 24), u32_at(stts, 28)), (1, 3000));
+    }
+
+    #[test]
+    fn colliding_pts_still_give_strictly_positive_stts_deltas() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        // Equal pts, then pts less than one 90 kHz tick (11.1 us) apart.
+        let pts = [0i64, 0, 3_000, 33_333_333, 33_333_333, 66_666_666];
+        for (i, p) in pts.iter().enumerate() {
+            w.write_sample(
+                &sample_au(i, i == 0),
+                *p,
+                Duration::from_nanos(FRAME_NS as u64),
+                i == 0,
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        let stts = child(
+            child(
+                child(
+                    child(child(child(&bytes, b"moov"), b"trak"), b"mdia"),
+                    b"minf",
+                ),
+                b"stbl",
+            ),
+            b"stts",
+        );
+        let runs = u32_at(stts, 4) as usize;
+        let mut deltas = Vec::new();
+        for r in 0..runs {
+            let (count, delta) = (u32_at(stts, 8 + r * 8), u32_at(stts, 12 + r * 8));
+            deltas.extend(std::iter::repeat_n(delta, count as usize));
+        }
+        assert_eq!(deltas.len(), pts.len());
+        assert!(deltas.iter().all(|&d| d >= 1), "deltas: {deltas:?}");
+        // Every later sample keeps its nominal dts when it is already ahead.
+        let dts: Vec<u32> = deltas
+            .iter()
+            .scan(0, |acc, d| {
+                let cur = *acc;
+                *acc += d;
+                Some(cur)
+            })
+            .collect();
+        assert!(dts.windows(2).all(|w| w[0] < w[1]), "dts: {dts:?}");
+        assert_eq!(dts[3], 3000);
     }
 
     #[test]

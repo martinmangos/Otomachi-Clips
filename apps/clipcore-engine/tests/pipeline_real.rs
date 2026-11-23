@@ -109,4 +109,21 @@ async fn real_pipeline_saves_playable_mp4() {
     assert!(has_bytes(&mp4, b"avcC"), "avcC (SPS/PPS) box not found");
     assert!(has_bytes(&mp4, b"moov"), "moov box not found");
     eprintln!("saved {} ({} bytes mp4)", saved.path.display(), mp4.len());
+
+    // Timestamps must be CFR/monotonic: ffmpeg (when installed) decodes the
+    // clip to a null muxer without a single error/warning (e.g. the
+    // "non monotonically increasing dts" ones).
+    match std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&saved.path)
+        .args(["-f", "null", "-"])
+        .output()
+    {
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "ffmpeg failed: {stderr}");
+            assert!(stderr.trim().is_empty(), "ffmpeg reported: {stderr}");
+        }
+        Err(e) => eprintln!("SKIP ffmpeg validation: {e}"),
+    }
 }

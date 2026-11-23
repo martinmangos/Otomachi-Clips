@@ -42,6 +42,7 @@ Además, la base de tiempo de `CompressedPacket::pts` es ambigua: el doc dice "e
    ```
 
 3. **Base de tiempo única: nanosegundos** en todo el pipeline (`FrameMeta::pts`, `EncodedPacket::pts_ns`, `CompressedPacket::pts`). La conversión a las unidades de 100 ns de Media Foundation (`hnsSampleTime`) se hace solo dentro de `clipcore-encoder-win` y del muxer.
+   **Nota (2026-11-23, fix CFR):** la unidad (ns) no cambia, pero la semántica del PTS del pipeline real sí se precisa: es **CFR**, es decir `pts_ns = slot * 1e9 / fps` con `slot` entero estrictamente creciente (no el instante real de captura). El jitter de WGC ya no llega al encoder ni al `stts`. Ver "Timestamps" en `docs/ARCHITECTURE.md`.
 4. El clip exportado debe empezar en keyframe. El guardado recorta el snapshot hasta el primer keyframe; el encoder fuerza un IDR cada `target_fps` frames (GOP de 1 s).
 
 ## Consecuencias

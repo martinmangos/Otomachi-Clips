@@ -137,7 +137,23 @@ También validado:
 - Validación real: `mp4_real_h264` (encoder MF, 640x360, 60 frames) → `ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of compact` = `stream|codec_name=h264|width=640|height=360|nb_frames=60`; `ffmpeg -v error -i x.mp4 -f null -` sin errores.
 - Captura real WGC 1920x1080 → `.mp4` del engine: `ffprobe` = h264, Main, 1920x1080; `ffmpeg` sin errores.
 
+## Fix: timestamps CFR y dts monótonos (2026-11-23)
+
+`cargo test --workspace` → **163 tests**, 0 fallos, sin warnings (157 + 6 nuevos).
+
+Bugs resueltos:
+
+- **dts no monótonos en el MP4 real** (39 avisos de ffmpeg, `avg_frame_rate=630000/10529`): PTS con jitter de captura. Ahora el pipeline asigna PTS CFR (`CfrClock`) y el MP4 sale con `avg_frame_rate=60/1` y 0 avisos. Detalle en `ARCHITECTURE.md` ("Timestamps"); nota en ADR-008.
+- `Mp4Writer`: los deltas de `stts` son siempre ≥ 1 y los dts almacenados estrictamente crecientes aunque dos PTS colisionen (test nuevo).
+- `pipeline_real.rs` valida con `ffmpeg -v error` (si está en PATH) que no hay ninguna salida de error.
+- Pipeline: `WgcCapture::recycle_buffer()` devuelve el buffer del frame anterior ya codificado (menos alocaciones de ~8 MB por frame).
+- `Timestamp::from_instant` sumaba el tiempo transcurrido en vez de restarlo (los instantes pasados quedaban en el futuro); corregido, con tests.
+- `ReplayBuffer` (FIFO), con el buffer lleno: `evict()` borraba el paquete más **nuevo** (`head-1`) y `append` sobrescribía el más antiguo, dejando un hueco por cada append. Los snapshots perdían ~la mitad de los paquetes y el clip salía con muy pocas muestras. Corregido (se evicta `head`); test de wraparound sin huecos. Esta es la explicación de los clips con pocas muestras (18 paquetes → 4).
+- Además, es comportamiento esperado que un clip se recorte hasta el primer IDR (GOP de 1 s): si la captura empezó a mitad de GOP, los paquetes anteriores se descartan (ADR-008).
+
 ## Bloqueos / deuda conocida
+
+- `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
 
 - El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy); no hay audio.
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.

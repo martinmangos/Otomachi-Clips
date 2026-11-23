@@ -53,8 +53,14 @@ impl Timestamp {
     /// so it is approximate but sufficient for ordering comparisons.
     pub fn from_instant(instant: Instant) -> Self {
         let now = Timestamp::now();
-        let elapsed = instant.elapsed().as_nanos() as u64;
-        Self(now.0 + elapsed)
+        match Instant::now().checked_duration_since(instant) {
+            // `instant` is in the past: it happened `elapsed` ago.
+            Some(elapsed) => Self(now.0.saturating_sub(elapsed.as_nanos() as u64)),
+            // `instant` is in the future: it happens in `ahead` from now.
+            None => Self(now.0.saturating_add(
+                instant.saturating_duration_since(Instant::now()).as_nanos() as u64,
+            )),
+        }
     }
 
     pub fn as_nanos(&self) -> u64 {
@@ -253,13 +259,9 @@ impl ReplayBuffer {
     fn evict(&mut self) {
         match self.eviction_policy {
             EvictionPolicy::Fifo => {
-                // Remove the oldest packet (at tail position = head - 1, wrapping)
-                let tail = if self.head == 0 {
-                    self.capacity - 1
-                } else {
-                    self.head - 1
-                };
-                if let Some(packet) = self.buffer[tail].take() {
+                // When full, `head` (the next write position) holds the
+                // oldest packet; `head - 1` is the newest and must be kept.
+                if let Some(packet) = self.buffer[self.head].take() {
                     self.total_bytes -= packet.data.len();
                 }
             }
@@ -433,6 +435,42 @@ mod tests {
         buf.append(make_packet(400, 33, true)).unwrap();
         assert_eq!(buf.len(), 3);
         assert_eq!(buf.get(0).unwrap().pts, 200); // 100 was evicted
+    }
+
+    #[test]
+    fn fifo_wraparound_keeps_newest_packets_without_holes() {
+        let mut buf = ReplayBuffer::new(4, EvictionPolicy::Fifo).unwrap();
+        for i in 0..11 {
+            buf.append(make_packet(i * 100, 33, i % 4 == 0)).unwrap();
+            let expected: Vec<i64> = ((i - 3).max(0)..=i).map(|n| n * 100).collect();
+            let got: Vec<i64> = (0..buf.len())
+                .map(|k| buf.get(k).expect("no holes").pts)
+                .collect();
+            assert_eq!(got, expected, "after appending {i}");
+        }
+        assert_eq!(buf.len(), 4);
+        assert_eq!(buf.total_bytes(), 4 * 100);
+    }
+
+    #[test]
+    fn from_instant_subtracts_elapsed_for_past_instants() {
+        let past = Instant::now() - Duration::from_secs(2);
+        let before = Timestamp::now();
+        let ts = Timestamp::from_instant(past);
+        // About 2 s before "now" (generous tolerance for slow CI).
+        let age = before.as_nanos().saturating_sub(ts.as_nanos());
+        assert!(
+            (1_900_000_000..=2_500_000_000).contains(&age),
+            "age {age} ns"
+        );
+        assert!(ts < before);
+    }
+
+    #[test]
+    fn from_instant_adds_for_future_instants() {
+        let future = Instant::now() + Duration::from_secs(1);
+        let before = Timestamp::now();
+        assert!(Timestamp::from_instant(future) > before);
     }
 
     #[test]

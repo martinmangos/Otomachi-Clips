@@ -159,6 +159,50 @@ impl FramePacer {
     }
 }
 
+/// Snaps real capture times onto a constant-frame-rate grid.
+///
+/// Every encoded frame gets `pts = slot * 1e9 / fps` (ns) where `slot` is the
+/// nearest grid position to its real timestamp, forced to be strictly greater
+/// than the previous slot. The stream is therefore CFR: constant 1/fps deltas,
+/// with a gap of whole frames only after a real stall. Capture jitter never
+/// reaches the encoder or the MP4 `stts` (see ARCHITECTURE.md, "Timestamps").
+#[derive(Debug, Clone)]
+pub struct CfrClock {
+    fps: u32,
+    last_slot: Option<i64>,
+}
+
+impl CfrClock {
+    /// Creates a clock for `fps` frames per second (0 is treated as 1).
+    #[must_use]
+    pub fn new(fps: u32) -> Self {
+        Self {
+            fps: fps.max(1),
+            last_slot: None,
+        }
+    }
+
+    /// Exact (rounded) time of grid slot `slot`, in nanoseconds.
+    #[must_use]
+    pub fn slot_ns(&self, slot: i64) -> i64 {
+        let num = i128::from(slot) * 1_000_000_000;
+        let fps = i128::from(self.fps);
+        i64::try_from((num + fps / 2) / fps).unwrap_or(i64::MAX)
+    }
+
+    /// Assigns the next grid timestamp to a frame captured at `raw_ns`.
+    /// Returns `(pts_ns, duration_ns)`; the duration is one frame interval.
+    pub fn assign(&mut self, raw_ns: i64) -> (i64, i64) {
+        let fps = i128::from(self.fps);
+        let nearest = (i128::from(raw_ns.max(0)) * fps + 500_000_000) / 1_000_000_000;
+        let nearest = i64::try_from(nearest).unwrap_or(i64::MAX);
+        let slot = self.last_slot.map_or(nearest, |l| nearest.max(l + 1));
+        let duration = self.slot_ns(slot + 1) - self.slot_ns(slot);
+        self.last_slot = Some(slot);
+        (self.slot_ns(slot), duration)
+    }
+}
+
 /// Counters updated by the pipeline thread.
 #[derive(Debug, Default)]
 pub struct PipelineStats {
@@ -285,8 +329,8 @@ mod win {
     use tracing::{error, info, warn};
 
     use super::{
-        CaptureRunner, FramePacer, PipelineConfig, PipelineEvent, PipelineStats, StreamInfo,
-        TaggedEvent, crop_bgra_to_even, parse_source, repeat_timeout,
+        CaptureRunner, CfrClock, FramePacer, PipelineConfig, PipelineEvent, PipelineStats,
+        StreamInfo, TaggedEvent, crop_bgra_to_even, parse_source, repeat_timeout,
     };
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `window:HWND`).
@@ -575,7 +619,7 @@ mod win {
         let mut encoder: Option<MfH264Encoder> = None;
         let mut held: Option<Held> = None;
         let mut t0: Option<Instant> = None;
-        let mut last_pts: Option<i64> = None;
+        let mut clock = CfrClock::new(config.fps);
 
         let result = (|| -> Result<(), ClipCoreError> {
             while !stop.load(Ordering::SeqCst) {
@@ -599,7 +643,7 @@ mod win {
                     Err(_elapsed) => None,
                 };
 
-                let mut pts = if let Some(f) = fresh {
+                let raw_pts = if let Some(f) = fresh {
                     stats.frames_captured.fetch_add(1, Ordering::Relaxed);
                     let base = *t0.get_or_insert(f.meta.timestamp);
                     let pts = ns_since(base, f.meta.timestamp);
@@ -617,11 +661,16 @@ mod win {
                             "frame too small after even crop: {w}x{h}"
                         )));
                     }
-                    held = Some(Held {
+                    let old = held.replace(Held {
                         frame: CapturedFrame { meta, data },
                         width: cw,
                         height: ch,
                     });
+                    // The previous frame is fully encoded: hand its pixel
+                    // buffer back to the capture so it is reused.
+                    if let Some(old) = old {
+                        capture.recycle_buffer(old.frame.data);
+                    }
                     pts
                 } else {
                     // Idle source: repeat the last frame to keep CFR + keyframes.
@@ -636,15 +685,12 @@ mod win {
                     pts
                 };
 
-                if let Some(prev) = last_pts {
-                    pts = pts.max(prev + 1);
-                }
-                let duration_ns = last_pts.map_or(interval_ns, |p| pts - p).max(1);
-                last_pts = Some(pts);
+                // CFR: snap the real time to the fps grid (strictly increasing).
+                let (pts, duration_ns) = clock.assign(raw_pts);
 
                 let Some(h) = held.as_mut() else { continue };
                 h.frame.meta.pts = pts;
-                h.frame.meta.duration = Duration::from_nanos(duration_ns as u64);
+                h.frame.meta.duration = Duration::from_nanos(duration_ns.max(1) as u64);
 
                 let current = encoder.as_ref().map(|e| {
                     let s = e.settings();
@@ -791,6 +837,43 @@ mod tests {
         assert!(accepted <= 4, "burst of {accepted}");
         assert!(accepted >= 2);
         let _ = step;
+    }
+
+    #[test]
+    fn cfr_clock_removes_jitter_and_is_strictly_increasing() {
+        let mut clock = CfrClock::new(60);
+        // Jittery real timestamps around a 16.67 ms cadence (±5 ms).
+        let jitter = [0i64, 4, -5, 3, -2, 5, -4, 1, 0, -3, 2, 5];
+        let mut prev: Option<i64> = None;
+        for (i, j) in jitter.iter().enumerate() {
+            let raw = (i as i64 * 1_000_000_000 / 60 + j * 1_000_000).max(0);
+            let (pts, dur) = clock.assign(raw);
+            assert_eq!(pts, clock.slot_ns(i as i64), "frame {i}");
+            assert!((16_666_666..=16_666_667).contains(&dur));
+            if let Some(p) = prev {
+                assert!(pts > p);
+            }
+            prev = Some(pts);
+        }
+    }
+
+    #[test]
+    fn cfr_clock_resolves_collisions_and_keeps_stall_gaps() {
+        let mut clock = CfrClock::new(30);
+        let step = 1_000_000_000 / 30;
+        assert_eq!(clock.assign(0).0, 0);
+        // Two frames landing on the same slot are pushed to consecutive slots.
+        assert_eq!(clock.assign(step / 10).0, clock.slot_ns(1));
+        assert_eq!(clock.assign(step / 10).0, clock.slot_ns(2));
+        // A 1 s stall leaves a gap of whole frames, never a fractional one.
+        let (pts, _) = clock.assign(1_000_000_000 + 7_000_000);
+        assert_eq!(pts, clock.slot_ns(30));
+        // Exactly representable ticks at 90 kHz for common rates.
+        for fps in [24, 30, 60, 120, 144] {
+            let c = CfrClock::new(fps);
+            assert_eq!((c.slot_ns(fps as i64) - c.slot_ns(0)) % 1, 0);
+            assert_eq!(c.slot_ns(i64::from(fps)), 1_000_000_000);
+        }
     }
 
     /// Runner stub whose current generation is fixed.

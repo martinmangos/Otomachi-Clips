@@ -216,7 +216,7 @@ moov   mvhd (timescale 1000)
 
 - **Muestras:** Annex-B → AVCC (prefijo de longitud de 4 bytes). SPS, PPS y AUD se quitan de las muestras.
 - **avcC:** profile, compatibility y level copiados del SPS; para perfiles High se añade la extensión de croma y profundidad (parseada del SPS).
-- **Tiempo:** `stts` sale de las diferencias de PTS (la línea temporal empieza en 0); el último paquete usa su duración.
+- **Tiempo:** `stts` sale de las diferencias de PTS (la línea temporal empieza en 0); el último paquete usa su duración. Defensa: todo delta es ≥ 1 tick de 90 kHz; si dos PTS colisionan tras redondear (o son iguales), el dts almacenado de la muestra se empuja 1 tick, de modo que los dts del fichero son estrictamente crecientes.
 - **Chunks:** uno por GOP, siempre empezando en keyframe.
 - **Restricciones:** sin B-frames (no hay `ctts`; el muxer exige PTS no decrecientes); primera muestra keyframe; `moov` al final (sin faststart).
 - **Errores:** si la escritura falla, el `.mp4` parcial se borra.
@@ -242,6 +242,14 @@ Contenedor binario propio, Little Endian:
 Cambios respecto a v1: version `2` y el bloque `[u32 len][codec_config]` justo tras el header. El primer paquete siempre es keyframe (el guardado recorta el snapshot hasta el primer keyframe, ADR-008).
 
 Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha retirado: el `.mp4` lo sustituye (ADR-010). Borrar un clip desde la biblioteca aún no elimina sus ficheros.
+
+## Timestamps (pipeline real)
+
+**Decisión: el stream es CFR.** Cada frame que entra al encoder recibe `pts = slot * 1e9 / fps` (ns, `CfrClock` en `pipeline.rs`), donde `slot` es la posición de la rejilla más cercana al instante real de captura, forzada a ser estrictamente mayor que la anterior. La duración es un intervalo (`1e9/fps`). Solo un parón real deja un hueco, siempre de frames enteros. El `FramePacer` y la repetición del último frame con fuente inactiva ya mantenían el ritmo medio; `CfrClock` elimina el jitter.
+
+Causa del bug original (medida, release 1920x1080, 60 fps): los PTS eran los instantes reales de WGC (el pacer acepta frames hasta medio intervalo antes), así que los deltas de `stts` iban de ~595 a ~2414 ticks de 90 kHz (CFR sería 1500). `ffprobe` daba `r_frame_rate=120/1`, `avg_frame_rate=630000/10529` y el muxer null de ffmpeg emitía 39 avisos "non monotonically increasing dts" porque, al cuantizar a su rejilla, dos muestras caían en el mismo dts. Los PTS que devuelve el MFT async coinciden con los de entrada (SampleTime en unidades de 100 ns, ±100 ns), por lo que no eran la causa.
+
+Después: `avg_frame_rate=60/1`, `r_frame_rate=60/1`, 280 frames en 4.667 s, 0 avisos.
 
 ## Almacenamiento
 
