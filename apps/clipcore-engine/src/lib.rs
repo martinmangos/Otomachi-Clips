@@ -9,6 +9,7 @@ use clipcore_media::{MockMuxer, Muxer};
 use tracing::{error, info, warn};
 
 pub mod audio;
+pub mod hotkey;
 pub mod pipeline;
 pub mod service;
 
@@ -124,7 +125,7 @@ mod tests {
             encoding_resolution: "1920x1080".to_string(),
             target_fps: 60,
             target_bitrate_kbps: 16000,
-            quality_preset: "Balanced".to_string(),
+            quality_preset: "equilibrado".to_string(),
             hotkey_save: "Ctrl+Shift+F9".to_string(),
             performance_governor: clipcore_common::performance::PerformanceGovernor::new(
                 70.0, 90.0, 10.0,

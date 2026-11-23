@@ -4,7 +4,11 @@
 //! `--hotkey`) is parsed into `RegisterHotKey` arguments. A dedicated thread
 //! owns the registration and its message loop, so the hotkey works while a
 //! game has focus and without the desktop dashboard running. Each press is
-//! sent over a Tokio channel and becomes `save_replay("hotkey", ...)`.
+//! sent over a Tokio channel and saves the full configured replay duration.
+//!
+//! [`HotkeyController`] changes the combo at runtime (ADR-022): the new one is
+//! registered on a fresh thread first and the old thread is stopped only after
+//! that succeeded, so a taken combo leaves the previous one active.
 
 use std::time::{Duration, Instant};
 
@@ -32,6 +36,16 @@ pub struct Combo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyEvent {
     SaveReplay,
+}
+
+/// What the service needs from the hotkey owner (implemented by
+/// `HotkeyController`; faked in tests).
+pub trait HotkeyBinding: Send {
+    /// Makes `combo` the active hotkey. On error the previous one stays active.
+    fn rebind(&mut self, combo: &str) -> Result<(), HotkeyError>;
+
+    /// The combo currently registered with the OS, if any.
+    fn active(&self) -> Option<&str>;
 }
 
 /// Errors from parsing or registering the global hotkey.
@@ -139,7 +153,7 @@ impl Debouncer {
 }
 
 #[cfg(windows)]
-pub use platform::spawn_save_hotkey;
+pub use platform::HotkeyController;
 
 #[cfg(windows)]
 #[allow(unsafe_code)] // Win32 hotkey registration and message loop.
@@ -148,7 +162,8 @@ mod platform {
     use std::thread::JoinHandle;
     use std::time::Instant;
 
-    use clipcore_engine::service::EngineService;
+    use std::sync::{Arc, Weak};
+
     use tokio::sync::Mutex;
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tracing::{debug, info, warn};
@@ -163,7 +178,10 @@ mod platform {
     };
     use windows::core::HRESULT;
 
-    use super::{Combo, Debouncer, HotkeyError, HotkeyEvent, SAVE_DEBOUNCE, parse_combo};
+    use super::{
+        Combo, Debouncer, HotkeyBinding, HotkeyError, HotkeyEvent, SAVE_DEBOUNCE, parse_combo,
+    };
+    use crate::service::EngineService;
 
     /// Id passed to `RegisterHotKey`; unique within the hotkey thread.
     const HOTKEY_ID: i32 = 1;
@@ -292,45 +310,74 @@ mod platform {
         let _ = unsafe { MessageBeep(MB_OK) };
     }
 
-    /// Registers the save hotkey and starts the task that turns presses into
-    /// replay saves. Returns `None` (after a warning) when registration fails,
-    /// so the engine keeps running without the hotkey.
-    pub fn spawn_save_hotkey(
-        combo: &str,
-        service: std::sync::Arc<Mutex<EngineService>>,
-    ) -> Option<HotkeyHandle> {
-        let (tx, mut rx) = unbounded_channel();
-        let handle = match spawn(combo, tx) {
-            Ok(handle) => handle,
-            Err(err) => {
-                warn!(%err, "global save hotkey disabled");
-                return None;
-            }
-        };
-        info!(combo, "global save hotkey registered");
+    /// Owns the registration of the save hotkey and the task that turns
+    /// presses into replay saves.
+    pub struct HotkeyController {
+        events: UnboundedSender<HotkeyEvent>,
+        handle: Option<HotkeyHandle>,
+        combo: Option<String>,
+    }
 
-        tokio::spawn(async move {
-            let mut debounce = Debouncer::new(SAVE_DEBOUNCE);
-            while let Some(event) = rx.recv().await {
-                match event {
-                    HotkeyEvent::SaveReplay => {
-                        if !debounce.accept(Instant::now()) {
-                            debug!("save hotkey ignored (debounce)");
-                            continue;
+    impl HotkeyController {
+        /// Starts the task that saves the replay on each press. Registers
+        /// nothing yet: call [`HotkeyBinding::rebind`]. Needs a Tokio runtime.
+        pub fn new(service: &Arc<Mutex<EngineService>>) -> Self {
+            let (tx, mut rx) = unbounded_channel();
+            // Weak: the service owns this controller, so a strong reference would be a cycle.
+            let service: Weak<Mutex<EngineService>> = Arc::downgrade(service);
+            tokio::spawn(async move {
+                let mut debounce = Debouncer::new(SAVE_DEBOUNCE);
+                while let Some(event) = rx.recv().await {
+                    match event {
+                        HotkeyEvent::SaveReplay => {
+                            if !debounce.accept(Instant::now()) {
+                                debug!("save hotkey ignored (debounce)");
+                                continue;
+                            }
+                            let Some(service) = service.upgrade() else {
+                                break;
+                            };
+                            save_from_hotkey(&service).await;
                         }
-                        save_from_hotkey(&service).await;
                     }
                 }
-            }
-        });
+            });
+            Self::with_events(tx)
+        }
 
-        Some(handle)
+        /// A controller that only forwards presses to `events` (no save task).
+        pub fn with_events(events: UnboundedSender<HotkeyEvent>) -> Self {
+            Self {
+                events,
+                handle: None,
+                combo: None,
+            }
+        }
+    }
+
+    impl HotkeyBinding for HotkeyController {
+        fn rebind(&mut self, combo: &str) -> Result<(), HotkeyError> {
+            let wanted = parse_combo(combo)?;
+            // Registering our own combo again would be refused as "in use".
+            if self.combo.as_deref().and_then(|c| parse_combo(c).ok()) == Some(wanted) {
+                return Ok(());
+            }
+            let handle = spawn(combo, self.events.clone())?;
+            // Replacing drops the old handle: its thread unregisters the old combo.
+            self.handle = Some(handle);
+            self.combo = Some(combo.to_string());
+            info!(combo, "global save hotkey registered");
+            Ok(())
+        }
+
+        fn active(&self) -> Option<&str> {
+            self.combo.as_deref()
+        }
     }
 
     async fn save_from_hotkey(service: &Mutex<EngineService>) {
         let mut guard = service.lock().await;
-        let seconds = guard.config().replay_duration_seconds;
-        match guard.save_replay("hotkey", seconds).await {
+        match guard.save_quick("hotkey").await {
             Ok(saved) => {
                 info!(clip_id = %saved.id, path = %saved.path.display(), "hotkey: replay saved");
                 beep();
@@ -400,6 +447,44 @@ mod platform {
             );
 
             drop(first);
+        }
+
+        #[test]
+        fn rebind_switches_combo_and_failure_keeps_the_old_one() {
+            // F20..F22 are used by no other test: registrations are system-wide.
+            let (tx, _rx) = unbounded_channel();
+            let mut controller = HotkeyController::with_events(tx);
+            assert_eq!(controller.active(), None);
+
+            controller.rebind("Ctrl+Alt+Shift+F20").expect("first bind");
+            assert_eq!(controller.active(), Some("Ctrl+Alt+Shift+F20"));
+            // Same combo again (any spelling) is a no-op, not "in use".
+            controller.rebind("ctrl+alt+shift+f20").expect("same combo");
+
+            controller.rebind("Ctrl+Alt+Shift+F21").expect("switch");
+            assert_eq!(controller.active(), Some("Ctrl+Alt+Shift+F21"));
+            // The old combo was released...
+            let (tx, _rx) = unbounded_channel();
+            drop(spawn("Ctrl+Alt+Shift+F20", tx).expect("F20 must be free again"));
+
+            // ...and a taken combo is refused without losing the current one.
+            let (tx, _rx) = unbounded_channel();
+            let squatter = spawn("Ctrl+Alt+Shift+F22", tx).expect("squatter");
+            assert!(matches!(
+                controller.rebind("Ctrl+Alt+Shift+F22"),
+                Err(HotkeyError::Register { .. })
+            ));
+            assert!(matches!(
+                controller.rebind("nonsense"),
+                Err(HotkeyError::Parse { .. })
+            ));
+            assert_eq!(controller.active(), Some("Ctrl+Alt+Shift+F21"));
+            let (tx, _rx) = unbounded_channel();
+            assert!(
+                spawn("Ctrl+Alt+Shift+F21", tx).is_err(),
+                "F21 must still be registered by the controller"
+            );
+            drop(squatter);
         }
     }
 }

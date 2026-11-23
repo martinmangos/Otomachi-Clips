@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use clipcore_common::ClipCoreError;
 use clipcore_ipc::transport::{Connection, PipeServer, TransportError};
 use clipcore_ipc::{IpcMessage, MessageType};
 use tokio::net::windows::named_pipe::NamedPipeServer;
@@ -20,14 +21,22 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
         MessageType::GetEngineStatus => MessageType::EngineStatusResponse(service.status()),
 
         MessageType::StartReplay => match service.start_replay() {
-            Ok(()) => MessageType::EngineStatusResponse(service.status()),
+            Ok(()) => {
+                service.set_replay_enabled(true);
+                service.persist_config();
+                MessageType::EngineStatusResponse(service.status())
+            }
             Err(err) => MessageType::ErrorResponse {
                 message: err.to_string(),
             },
         },
 
         MessageType::StopCapture => match service.stop_capture() {
-            Ok(()) => MessageType::EngineStatusResponse(service.status()),
+            Ok(()) => {
+                service.set_replay_enabled(false);
+                service.persist_config();
+                MessageType::EngineStatusResponse(service.status())
+            }
             Err(err) => MessageType::ErrorResponse {
                 message: err.to_string(),
             },
@@ -36,7 +45,11 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
         MessageType::SaveReplay {
             name,
             duration_seconds,
-        } => match service.save_replay(&name, duration_seconds).await {
+            source,
+        } => match service
+            .save_replay_from(&name, duration_seconds, &source)
+            .await
+        {
             Ok(saved) => MessageType::ReplaySaved {
                 clip_id: saved.id,
                 path: saved.path.to_string_lossy().into_owned(),
@@ -74,6 +87,18 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
 
         MessageType::GetEncoders => MessageType::EncodersResponse(service.encoders()),
 
+        MessageType::GetAudioDevices => MessageType::AudioDevicesResponse(service.audio_devices()),
+
+        MessageType::UpdateSettings(patch) => match service.update_settings(&patch) {
+            Ok(()) => {
+                service.persist_config();
+                MessageType::EngineStatusResponse(service.status())
+            }
+            Err(err) => MessageType::ErrorResponse {
+                message: settings_error_message(&err),
+            },
+        },
+
         MessageType::Reconfigure {
             fps,
             bitrate_kbps,
@@ -95,6 +120,15 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
     };
 
     IpcMessage::response(sequence_id, response_type, String::new())
+}
+
+/// User-facing text of a rejected settings change: the field error without the
+/// "configuration error:" prefix (the UI shows it as is).
+fn settings_error_message(err: &ClipCoreError) -> String {
+    match err {
+        ClipCoreError::Config(config_err) => config_err.to_string(),
+        other => other.to_string(),
+    }
 }
 
 async fn serve_connection(

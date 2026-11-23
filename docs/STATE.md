@@ -261,6 +261,12 @@ Bugs resueltos:
 - UI: Settings tiene un `<select>` solo con códecs con encoder hardware (más el configurado); el dashboard muestra `HEVC · <MFT> (hardware)`; el reproductor explica que HEVC/AV1 necesitan la extensión de Microsoft Store (el códec del clip se lee del `hvcC`/`av1C` del MP4 solo cuando falla la reproducción).
 - Verificado: `apps/clipcore-engine/tests/hevc_real.rs` (WGC -> NVIDIA HEVC -> MP4 -> `ffprobe` `codec_name=hevc` + `ffmpeg` sin errores). No verificado: UI con clics, AMD/Intel, AV1.
 
+## Superficie de ajustes (bloque 1, ADR-022, 2026-11-23)
+- IPC aditivo: `UpdateSettings(SettingsPatch)` (todo `Option`, atómico, valida antes y nombra el campo inválido), `GetAudioDevices`/`AudioDevicesResponse`, `SaveReplay.source`, `EngineStatus.{hotkey,hotkey_registered,clips_saved,last_clip,last_save_error}` y campos nuevos en `ipc::EngineConfig`. `Reconfigure` sigue funcionando (mismo código).
+- Config nueva: `replay_enabled`, `system_audio_enabled` (alias de `audio_enabled`), `mic_enabled`, `mic_device_id`, `output_resolution`; `quality_preset` pasa a `rendimiento|equilibrado|alta|personalizado` (las etiquetas antiguas cargan).
+- Hotkey cambiable en caliente (`HotkeyController`, ahora en la lib del engine); si la combinación está ocupada se mantiene la anterior. Instant Replay on/off persistente. La carpeta de clips cambia sin mover `clips.db`; el borrado solo actúa dentro de la carpeta de la BD y las carpetas añadidas con `StorageManager::add_clip_dir`.
+- Pendiente (bloque 2): comportamiento de mic y `output_resolution` (solo se guardan y validan). Pendiente (bloque 3): la UI; el desktop debe añadir `output_path` a su `StorageManager` para borrar clips de la carpeta nueva y enviar `source: "tray"` desde la bandeja.
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clipcore_common::{EngineConfig, LoadOutcome};
+use clipcore_engine::hotkey::{HotkeyBinding, HotkeyController};
 use clipcore_engine::pipeline::{PipelineRunner, forward_events};
 use clipcore_engine::server;
 use clipcore_engine::service::EngineService;
@@ -15,8 +16,6 @@ use clipcore_ipc::transport::DEFAULT_PIPE_NAME;
 use clipcore_storage::{default_clip_dir, default_config_path};
 use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
-
-mod hotkey;
 
 struct Args {
     pipe_name: String,
@@ -114,11 +113,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Priority: command line > config file > built-in defaults.
     let (config, persist_path) = load_config(&args.config_path);
-    let output_dir = args
-        .output_dir
-        .clone()
-        .or_else(|| config.output_dir.clone())
-        .unwrap_or_else(default_clip_dir);
+    // Library folder (`clips.db`): `--output-dir` or the default, never the config's
+    // `output_dir`, so changing the clips folder does not move the library (ADR-022).
+    let output_dir = args.output_dir.clone().unwrap_or_else(default_clip_dir);
     let source = args
         .source
         .clone()
@@ -135,11 +132,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .hotkey
         .clone()
         .unwrap_or_else(|| config.hotkey_save.clone());
-    // `--no-audio` wins over the config file's `audio_enabled`.
-    let audio = config.audio_enabled && !args.no_audio;
+    // `--no-audio` wins over the config file's `system_audio_enabled`.
+    let audio = config.system_audio_enabled && !args.no_audio;
+    // `--no-autostart` wins over the config file's `replay_enabled`.
+    let autostart = args.autostart && config.replay_enabled;
+    let clips_dir = config.output_dir.clone();
     let allow_software = config.allow_software_encoder || args.allow_software_encoder;
     let mut service = EngineService::new(config, &output_dir)?;
     service.set_config_path(persist_path);
+    // Clips go to the configured folder unless `--output-dir` was given.
+    if args.output_dir.is_none()
+        && let Some(dir) = clips_dir
+        && let Err(err) = service.use_output_dir(Some(&dir))
+    {
+        warn!(dir = %dir.display(), "configured clips folder unavailable, using the library folder: {err}");
+    }
 
     // Real pipeline (default): the service owns it; its events come back over `events`.
     let mut events = None;
@@ -161,20 +168,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         events = Some(rx);
     }
-    if args.autostart {
+    if autostart {
         service.start_replay()?;
     }
 
     let service = Arc::new(Mutex::new(service));
 
     // Global save hotkey: works with a game focused and no dashboard open.
-    // If the combo is invalid or taken, the warning is logged and the engine runs without it.
-    let _save_hotkey = if args.no_hotkey {
+    // If the combo is invalid or taken, the warning is logged and the engine runs without it;
+    // it can still be set later with `UpdateSettings`.
+    let mut hotkey = HotkeyController::new(&service);
+    if args.no_hotkey {
         info!("global save hotkey disabled (--no-hotkey)");
-        None
-    } else {
-        hotkey::spawn_save_hotkey(&hotkey_combo, Arc::clone(&service))
-    };
+    } else if let Err(err) = hotkey.rebind(&hotkey_combo) {
+        warn!(%err, "global save hotkey disabled");
+    }
+    service.lock().await.set_hotkey_binding(Box::new(hotkey));
 
     // Real pipeline (default) or simulated 30 Hz ticker (`--simulated`).
     match events {

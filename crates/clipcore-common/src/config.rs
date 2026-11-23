@@ -29,6 +29,66 @@ pub enum ReplayMode {
     Auto,
 }
 
+/// Output video resolution (applied by the encoder pipeline; Block 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OutputResolution {
+    /// Same size as the capture source.
+    #[default]
+    #[serde(rename = "native")]
+    Native,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+}
+
+impl OutputResolution {
+    /// Wire/TOML name: `native`, `1080p` or `720p`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+        }
+    }
+
+    /// Inverse of [`Self::as_str`] (exact, lower-case).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "native" => Some(Self::Native),
+            "1080p" => Some(Self::P1080),
+            "720p" => Some(Self::P720),
+            _ => None,
+        }
+    }
+}
+
+/// Valid values of `quality_preset`.
+pub const QUALITY_PRESETS: [&str; 4] = ["rendimiento", "equilibrado", "alta", "personalizado"];
+
+/// `(fps, bitrate_kbps)` applied when a preset is chosen. `personalizado`
+/// (and anything unknown) has none: fps and bitrate stay manual.
+pub fn preset_params(preset: &str) -> Option<(u32, u32)> {
+    match preset {
+        "rendimiento" => Some((30, 8_000)),
+        "equilibrado" => Some((60, 16_000)),
+        "alta" => Some((60, 30_000)),
+        _ => None,
+    }
+}
+
+/// Maps a preset name to its canonical value. Case-insensitive; also accepts
+/// the pre-ADR-022 English labels (`Balanced`, ...) found in old config files.
+pub fn normalize_quality_preset(name: &str) -> Option<&'static str> {
+    match name.trim().to_lowercase().as_str() {
+        "rendimiento" | "efficiency" | "performance" => Some("rendimiento"),
+        "equilibrado" | "balanced" => Some("equilibrado"),
+        "alta" | "highquality" | "high" => Some("alta"),
+        "personalizado" | "custom" => Some("personalizado"),
+        _ => None,
+    }
+}
+
 /// Audio source configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioConfig {
@@ -57,8 +117,8 @@ pub struct EngineConfig {
     pub target_fps: u32,
     /// Target bitrate in kbps.
     pub target_bitrate_kbps: u32,
-    /// Quality preset.
-    pub quality_preset: String, // e.g., "Balanced"
+    /// Quality preset: one of [`QUALITY_PRESETS`]. Choosing a preset sets fps and bitrate.
+    pub quality_preset: String,
     /// Hotkey to save replay (Ctrl+Shift+F9 default).
     pub hotkey_save: String,
     /// Performance governor for buffer management. Runtime state: not persisted.
@@ -67,9 +127,17 @@ pub struct EngineConfig {
     /// Capture source (`monitor:N` or `window:HWND`), used at startup when no
     /// `--source` is given.
     pub capture_source_id: String,
-    /// Whether audio capture is enabled. Stored for the audio integration (M3);
-    /// the engine does not consume it yet.
-    pub audio_enabled: bool,
+    /// System audio (loopback) capture. Old files call it `audio_enabled`.
+    #[serde(alias = "audio_enabled")]
+    pub system_audio_enabled: bool,
+    /// Microphone capture (mixed into the clip audio by Block 2).
+    pub mic_enabled: bool,
+    /// Capture endpoint id of the microphone; `None` = default device.
+    pub mic_device_id: Option<String>,
+    /// Output video resolution.
+    pub output_resolution: OutputResolution,
+    /// Instant Replay on/off. The engine starts capturing at launch iff true.
+    pub replay_enabled: bool,
     /// Allow the CPU H.264 encoder when no hardware encoder works (ADR-017).
     /// Off by default: the engine fails loudly instead of silently using the CPU.
     pub allow_software_encoder: bool,
@@ -93,11 +161,15 @@ impl Default for EngineConfig {
             encoding_resolution: "1920x1080".to_string(),
             target_fps: 60,
             target_bitrate_kbps: 16000, // ~16 Mbps for 1080p60
-            quality_preset: "Balanced".to_string(),
+            quality_preset: "equilibrado".to_string(),
             hotkey_save: "Ctrl+Shift+F9".to_string(),
             performance_governor: default_performance_governor(),
             capture_source_id: "monitor:0".to_string(),
-            audio_enabled: true,
+            system_audio_enabled: true,
+            mic_enabled: false,
+            mic_device_id: None,
+            output_resolution: OutputResolution::Native,
+            replay_enabled: true,
             allow_software_encoder: false,
             video_codec: Codec::H264,
             output_dir: None,
@@ -133,6 +205,12 @@ impl EngineConfig {
         }
         if self.capture_source_id.trim().is_empty() {
             return Err(ConfigError::EmptyCaptureSource);
+        }
+        if !QUALITY_PRESETS.contains(&self.quality_preset.as_str()) {
+            return Err(ConfigError::InvalidField {
+                field: "quality_preset",
+                reason: format!("unknown preset \"{}\"", self.quality_preset),
+            });
         }
         Ok(())
     }
@@ -197,7 +275,11 @@ impl EngineConfig {
     /// Parses and validates the raw file content. The error is a human-readable reason.
     fn parse_valid(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|err| format!("not valid UTF-8: {err}"))?;
-        let config: Self = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut config: Self = toml::from_str(text).map_err(|err| err.to_string())?;
+        // Old files hold English labels ("Balanced"); unknown ones become manual.
+        config.quality_preset = normalize_quality_preset(&config.quality_preset)
+            .unwrap_or("personalizado")
+            .to_string();
         config.validate().map_err(|err| err.to_string())?;
         Ok(config)
     }
@@ -235,6 +317,11 @@ pub enum ConfigError {
     BitrateTooLow(u32),
     #[error("capture source id must not be empty")]
     EmptyCaptureSource,
+    /// A runtime settings change was rejected; `field` is the `SettingsPatch` field.
+    #[error("{field}: {reason}")]
+    InvalidField { field: &'static str, reason: String },
+    #[error("Atajo en uso por otra aplicación")]
+    HotkeyInUse,
 }
 
 #[cfg(test)]
@@ -247,7 +334,12 @@ mod tests {
             target_fps: 120,
             target_bitrate_kbps: 25_000,
             capture_source_id: "window:131350".to_string(),
-            audio_enabled: false,
+            system_audio_enabled: false,
+            mic_enabled: true,
+            mic_device_id: Some("{0.0.1.00000000}.mic".to_string()),
+            output_resolution: OutputResolution::P720,
+            replay_enabled: false,
+            quality_preset: "alta".to_string(),
             allow_software_encoder: true,
             video_codec: Codec::Hevc,
             output_dir: Some(PathBuf::from(r"D:\Clips")),
@@ -267,10 +359,17 @@ mod tests {
         assert_eq!(loaded.replay_mode, ReplayMode::Auto);
         assert_eq!(loaded.target_fps, 120);
         assert_eq!(loaded.target_bitrate_kbps, 25_000);
-        assert_eq!(loaded.quality_preset, "Balanced");
+        assert_eq!(loaded.quality_preset, "alta");
         assert_eq!(loaded.hotkey_save, "Ctrl+Shift+F9");
         assert_eq!(loaded.capture_source_id, "window:131350");
-        assert!(!loaded.audio_enabled);
+        assert!(!loaded.system_audio_enabled);
+        assert!(loaded.mic_enabled);
+        assert_eq!(
+            loaded.mic_device_id.as_deref(),
+            Some("{0.0.1.00000000}.mic")
+        );
+        assert_eq!(loaded.output_resolution, OutputResolution::P720);
+        assert!(!loaded.replay_enabled);
         assert!(loaded.allow_software_encoder);
         assert_eq!(loaded.video_codec, Codec::Hevc);
         assert_eq!(loaded.output_dir, Some(PathBuf::from(r"D:\Clips")));
@@ -314,12 +413,73 @@ mod tests {
             defaults.replay_duration_seconds
         );
         assert_eq!(config.capture_source_id, "monitor:0");
-        assert!(config.audio_enabled);
+        assert!(config.system_audio_enabled);
+        assert!(!config.mic_enabled);
+        assert_eq!(config.mic_device_id, None);
+        assert_eq!(config.output_resolution, OutputResolution::Native);
+        assert!(config.replay_enabled);
+        assert_eq!(config.quality_preset, "equilibrado");
         assert!(!config.allow_software_encoder);
         assert_eq!(config.video_codec, Codec::H264, "old files keep H.264");
         assert_eq!(config.output_dir, None);
         // The file is not rewritten on load.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "target_fps = 30\n");
+    }
+
+    #[test]
+    fn old_file_with_audio_enabled_and_english_preset_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "audio_enabled = false\nquality_preset = \"Balanced\"\n",
+        )
+        .unwrap();
+        let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert!(!config.system_audio_enabled);
+        assert_eq!(config.quality_preset, "equilibrado");
+
+        // An unknown label is kept as a manual setup instead of dropping the file.
+        std::fs::write(&path, "quality_preset = \"Ultra\"\n").unwrap();
+        let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(config.quality_preset, "personalizado");
+    }
+
+    #[test]
+    fn preset_mapping_is_pure_and_personalizado_has_none() {
+        assert_eq!(preset_params("rendimiento"), Some((30, 8_000)));
+        assert_eq!(preset_params("equilibrado"), Some((60, 16_000)));
+        assert_eq!(preset_params("alta"), Some((60, 30_000)));
+        assert_eq!(preset_params("personalizado"), None);
+        assert_eq!(preset_params("nope"), None);
+        for p in QUALITY_PRESETS {
+            assert_eq!(normalize_quality_preset(p), Some(p));
+        }
+        assert_eq!(normalize_quality_preset(" ALTA "), Some("alta"));
+        assert_eq!(normalize_quality_preset("x"), None);
+    }
+
+    #[test]
+    fn output_resolution_names_roundtrip() {
+        for r in [
+            OutputResolution::Native,
+            OutputResolution::P1080,
+            OutputResolution::P720,
+        ] {
+            assert_eq!(OutputResolution::parse(r.as_str()), Some(r));
+        }
+        assert_eq!(OutputResolution::parse("4k"), None);
+        let text = toml::to_string_pretty(&EngineConfig::default()).unwrap();
+        assert!(text.contains("output_resolution = \"native\""));
+    }
+
+    #[test]
+    fn invalid_preset_fails_validation() {
+        let mut config = EngineConfig::default();
+        config.quality_preset = "turbo".to_string();
+        assert!(config.validate().is_err());
     }
 
     #[test]

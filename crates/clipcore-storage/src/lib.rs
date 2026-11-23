@@ -55,6 +55,9 @@ pub struct RemovedClipFiles {
 /// Manages persistence of clip metadata using SQLite.
 pub struct StorageManager {
     db_path: String,
+    /// Clip folders besides the database folder (the user-chosen output folder).
+    /// Files are only ever deleted inside the database folder or one of these.
+    extra_clip_dirs: Vec<PathBuf>,
 }
 
 impl StorageManager {
@@ -62,6 +65,7 @@ impl StorageManager {
     pub fn new(db_path: &str) -> Result<Self, ClipCoreError> {
         let manager = Self {
             db_path: db_path.to_string(),
+            extra_clip_dirs: Vec::new(),
         };
         manager.init_db()?;
         Ok(manager)
@@ -76,18 +80,40 @@ impl StorageManager {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     }
 
+    /// Allows one more clip folder (the configured output folder, which may
+    /// differ from the database folder). Must be an absolute path; anything
+    /// else is ignored so a relative or empty value can never widen the rule.
+    pub fn add_clip_dir(&mut self, dir: &Path) {
+        if dir.is_absolute() && !self.extra_clip_dirs.iter().any(|d| d == dir) {
+            self.extra_clip_dirs.push(dir.to_path_buf());
+        }
+    }
+
+    /// Folders clip files may be read from and deleted in: the database
+    /// folder first, then the added ones.
+    fn allowed_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.clip_dir()];
+        dirs.extend(self.extra_clip_dirs.iter().cloned());
+        dirs
+    }
+
     /// Resolves a clip's `file_path` to a canonical path inside the clip
-    /// directory. Fails if the file does not exist or lies outside that
-    /// directory (relative `..` segments and symlinks are resolved first).
+    /// directory (or an added one, see [`Self::add_clip_dir`]). Fails if the
+    /// file does not exist or lies outside those directories (relative `..`
+    /// segments and symlinks are resolved first).
     pub fn resolve_clip_file(&self, file_path: &str) -> Result<PathBuf, ClipCoreError> {
-        let clip_dir = self.clip_dir().canonicalize().map_err(|e| {
+        let dirs = self.allowed_dirs();
+        let clip_dir = dirs[0].canonicalize().map_err(|e| {
             ClipCoreError::Storage(format!("Failed to resolve clip directory: {e}"))
         })?;
         let resolved = clip_dir
             .join(file_path)
             .canonicalize()
             .map_err(|e| ClipCoreError::Storage(format!("Clip file not found: {e}")))?;
-        if !resolved.starts_with(&clip_dir) {
+        if !canonical_roots(&dirs)
+            .iter()
+            .any(|r| resolved.starts_with(r))
+        {
             return Err(ClipCoreError::Storage(
                 "Clip file lies outside the clip directory".to_string(),
             ));
@@ -218,7 +244,7 @@ impl StorageManager {
     /// row is kept, so the operation can be retried. Fails if `id` is unknown.
     pub async fn delete_clip_and_files(&self, id: &str) -> Result<RemovedClipFiles, ClipCoreError> {
         let db_path = self.db_path.clone();
-        let clip_dir = self.clip_dir();
+        let clip_dirs = self.allowed_dirs();
         let id = id.to_string();
         task::spawn_blocking(move || {
             let conn = Connection::open(&db_path)
@@ -232,7 +258,7 @@ impl StorageManager {
                 .map_err(|e| ClipCoreError::Storage(format!("Failed to query clip: {e}")))?
                 .ok_or_else(|| ClipCoreError::Storage(format!("Clip not found: {id}")))?;
 
-            let report = remove_clip_files(&clip_dir, Path::new(&file_path))?;
+            let report = remove_clip_files(&clip_dirs, Path::new(&file_path))?;
 
             conn.execute("DELETE FROM clips WHERE id = ?1", [&id])
                 .map_err(|e| ClipCoreError::Storage(format!("Failed to delete clip: {e}")))?;
@@ -283,12 +309,24 @@ fn clip_file_candidates(file_path: &Path) -> Vec<PathBuf> {
     candidates
 }
 
-/// Removes the clip files that resolve inside `clip_dir`. Relative paths are
-/// taken relative to `clip_dir`.
-fn remove_clip_files(clip_dir: &Path, file_path: &Path) -> Result<RemovedClipFiles, ClipCoreError> {
-    let base_dir = clip_dir
+/// Canonical form of the folders that exist; one that cannot be resolved
+/// (deleted drive, ...) allows nothing.
+fn canonical_roots(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter().filter_map(|d| d.canonicalize().ok()).collect()
+}
+
+/// Removes the clip files that resolve inside one of `clip_dirs` (the first is
+/// the primary one). Relative paths are taken relative to the primary folder.
+fn remove_clip_files(
+    clip_dirs: &[PathBuf],
+    file_path: &Path,
+) -> Result<RemovedClipFiles, ClipCoreError> {
+    let clip_dir = &clip_dirs[0];
+    // The primary folder must resolve (as before); the others are optional.
+    clip_dir
         .canonicalize()
         .map_err(|e| ClipCoreError::Storage(format!("Failed to resolve clip directory: {e}")))?;
+    let roots = canonical_roots(clip_dirs);
     let mut report = RemovedClipFiles::default();
 
     for candidate in clip_file_candidates(&clip_dir.join(file_path)) {
@@ -298,7 +336,7 @@ fn remove_clip_files(clip_dir: &Path, file_path: &Path) -> Result<RemovedClipFil
         let Ok(resolved) = candidate.canonicalize() else {
             continue;
         };
-        if !resolved.starts_with(&base_dir) {
+        if !roots.iter().any(|root| resolved.starts_with(root)) {
             report.skipped_outside.push(candidate);
             continue;
         }
@@ -553,5 +591,59 @@ mod tests {
         );
         assert!(manager.resolve_clip_file("../out.mp4").is_err());
         assert!(manager.resolve_clip_file("missing.mp4").is_err());
+    }
+
+    #[tokio::test]
+    async fn added_clip_dir_allows_deleting_there_but_nowhere_else() {
+        let root = tempdir().unwrap();
+        let lib = root.path().join("lib");
+        let videos = root.path().join("videos");
+        let other = root.path().join("other");
+        for d in [&lib, &videos, &other] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let mut manager = manager_in(&lib);
+        let in_videos = videos.join("a.mp4");
+        let in_other = other.join("b.mp4");
+        touch(&in_videos);
+        touch(&in_other);
+        manager
+            .save_clip(sample_clip("a", in_videos.to_str().unwrap()))
+            .await
+            .unwrap();
+        manager
+            .save_clip(sample_clip("b", in_other.to_str().unwrap()))
+            .await
+            .unwrap();
+
+        // Before the folder is allowed, nothing outside the database folder is removed.
+        assert!(
+            manager
+                .resolve_clip_file(in_videos.to_str().unwrap())
+                .is_err()
+        );
+        let report = manager.delete_clip_and_files("a").await.unwrap();
+        assert!(report.removed.is_empty() && in_videos.exists());
+        manager
+            .save_clip(sample_clip("a2", in_videos.to_str().unwrap()))
+            .await
+            .unwrap();
+
+        manager.add_clip_dir(&videos);
+        manager.add_clip_dir(Path::new("relative")); // ignored: not absolute
+        assert!(
+            manager
+                .resolve_clip_file(in_videos.to_str().unwrap())
+                .is_ok()
+        );
+        let report = manager.delete_clip_and_files("a2").await.unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert!(!in_videos.exists());
+
+        // A folder that was never allowed stays protected.
+        let report = manager.delete_clip_and_files("b").await.unwrap();
+        assert!(report.removed.is_empty());
+        assert_eq!(report.skipped_outside.len(), 1);
+        assert!(in_other.exists());
     }
 }

@@ -382,6 +382,9 @@ pub trait CaptureRunner: Send {
     fn is_paused(&self) -> bool {
         false
     }
+
+    /// Enables or disables system audio for the pipelines started after this call.
+    fn set_audio(&mut self, _enabled: bool) {}
 }
 
 /// Feeds tagged pipeline events into the service until the channel closes.
@@ -748,6 +751,10 @@ mod win {
 
         fn is_paused(&self) -> bool {
             self.paused.load(Ordering::SeqCst)
+        }
+
+        fn set_audio(&mut self, enabled: bool) {
+            self.audio = enabled;
         }
     }
 

@@ -31,8 +31,14 @@ pub enum MessageType {
     EngineStatusResponse(EngineStatus),
     /// Request: Start a replay capture session.
     StartReplay,
-    /// Request: Save the current replay as a clip.
-    SaveReplay { name: String, duration_seconds: u32 },
+    /// Request: Save the current replay as a clip. `source` (`"ui"`, `"tray"`
+    /// or `"hotkey"`) only labels the saved-clip notification; absent = `"ui"`.
+    SaveReplay {
+        name: String,
+        duration_seconds: u32,
+        #[serde(default = "default_save_source")]
+        source: String,
+    },
     /// Response: Confirmation that replay was saved.
     ReplaySaved { clip_id: String, path: String },
     /// Request: Stop the current capture session.
@@ -75,6 +81,87 @@ pub enum MessageType {
     GetEncoders,
     /// Response: Video encoders found on this PC, hardware first.
     EncodersResponse(Vec<EncoderEntry>),
+    /// Request: change any subset of the settings atomically (ADR-022). Answered
+    /// with `EngineStatusResponse`, or `ErrorResponse` naming the invalid field
+    /// (nothing is changed in that case).
+    UpdateSettings(SettingsPatch),
+    /// Request: list the audio endpoints (outputs and microphones).
+    GetAudioDevices,
+    /// Response: audio endpoints; empty in simulated mode.
+    AudioDevicesResponse(Vec<AudioDeviceEntry>),
+}
+
+fn default_save_source() -> String {
+    "ui".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_native() -> String {
+    "native".to_string()
+}
+
+/// Partial settings change: every field is optional and `None` keeps the
+/// current value. Sent inside `UpdateSettings`.
+///
+/// `mic_device_id`: absent = unchanged, `""` = use the default microphone,
+/// anything else = endpoint id from `GetAudioDevices`. `output_dir`: absent =
+/// unchanged, `""` = back to the library folder, else an absolute folder path.
+/// `quality_preset` (`rendimiento`, `equilibrado`, `alta`, `personalizado`)
+/// also sets fps and bitrate unless the same patch gives them explicitly.
+/// `fps` must be 30 or 60; `output_resolution` is `native`, `1080p` or `720p`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_duration_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_audio_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mic_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mic_device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality_preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitrate_kbps: Option<u32>,
+    /// `"h264"`, `"hevc"` or `"av1"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
+}
+
+/// An audio endpoint offered to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDeviceEntry {
+    /// Endpoint id; pass it as `mic_device_id`.
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    /// `"render"` (speakers, loopback) or `"capture"` (microphones).
+    pub kind: String,
+}
+
+/// The last clip saved since the engine started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastClip {
+    pub id: String,
+    pub path: String,
+    /// Real length of the saved clip.
+    pub duration_seconds: f64,
+    /// `"hotkey"`, `"ui"` or `"tray"`.
+    pub source: String,
 }
 
 /// A video encoder offered to the UI.
@@ -127,6 +214,21 @@ pub struct EngineStatus {
     /// Codec of the active stream (`"h264"`, `"hevc"`, `"av1"`); `None` until a stream starts.
     #[serde(default)]
     pub codec: Option<String>,
+    /// Save hotkey shown to the user (the registered one when registered).
+    #[serde(default)]
+    pub hotkey: String,
+    /// True when the OS accepted the hotkey registration.
+    #[serde(default)]
+    pub hotkey_registered: bool,
+    /// Clips saved since the engine started (monotonic).
+    #[serde(default)]
+    pub clips_saved: u64,
+    /// Last saved clip, for the "clip saved" overlay.
+    #[serde(default)]
+    pub last_clip: Option<LastClip>,
+    /// Reason the last save failed (e.g. empty buffer); cleared by the next success.
+    #[serde(default)]
+    pub last_save_error: Option<String>,
 }
 
 /// Engine configuration parameters.
@@ -135,11 +237,31 @@ pub struct EngineConfig {
     pub target_fps: u32,
     pub target_bitrate_kbps: u32,
     pub replay_duration_seconds: u32,
+    /// Folder where new clips are written.
     pub output_path: String,
     pub capture_source_id: String,
     /// Configured video codec (`"h264"`, `"hevc"`, `"av1"`); empty from older engines.
     #[serde(default)]
     pub video_codec: String,
+    /// Configured save hotkey.
+    #[serde(default)]
+    pub hotkey: String,
+    /// Instant Replay on/off (persisted).
+    #[serde(default = "default_true")]
+    pub replay_enabled: bool,
+    #[serde(default = "default_true")]
+    pub system_audio_enabled: bool,
+    #[serde(default)]
+    pub mic_enabled: bool,
+    /// `None` = default microphone.
+    #[serde(default)]
+    pub mic_device_id: Option<String>,
+    /// `native`, `1080p` or `720p`.
+    #[serde(default = "default_native")]
+    pub output_resolution: String,
+    /// `rendimiento`, `equilibrado`, `alta` or `personalizado`.
+    #[serde(default)]
+    pub quality_preset: String,
 }
 
 // ─── IPC Message Frame ──────────────────────────────────────────────────────
@@ -276,14 +398,35 @@ pub fn start_replay_request(sequence_id: u64) -> IpcMessage {
 
 /// Build a `SaveReplay` request message.
 pub fn save_replay_request(sequence_id: u64, name: String, duration_seconds: u32) -> IpcMessage {
+    save_replay_request_from(sequence_id, name, duration_seconds, "ui")
+}
+
+/// Build a `SaveReplay` request that says where the save came from (`"ui"`, `"tray"`).
+pub fn save_replay_request_from(
+    sequence_id: u64,
+    name: String,
+    duration_seconds: u32,
+    source: &str,
+) -> IpcMessage {
     IpcMessage {
         sequence_id,
         message_type: MessageType::SaveReplay {
             name,
             duration_seconds,
+            source: source.to_string(),
         },
         payload: None,
     }
+}
+
+/// Build an `UpdateSettings` request message.
+pub fn update_settings_request(sequence_id: u64, patch: SettingsPatch) -> IpcMessage {
+    IpcMessage::request(sequence_id, MessageType::UpdateSettings(patch))
+}
+
+/// Build a `GetAudioDevices` request message.
+pub fn get_audio_devices_request(sequence_id: u64) -> IpcMessage {
+    IpcMessage::request(sequence_id, MessageType::GetAudioDevices)
 }
 
 /// Build a `GetEngineStatus` request message.
@@ -399,9 +542,11 @@ mod tests {
             MessageType::SaveReplay {
                 name,
                 duration_seconds,
+                source,
             } => {
                 assert_eq!(name, "test_clip");
                 assert_eq!(*duration_seconds, 30);
+                assert_eq!(source, "ui");
             }
             _ => panic!("expected SaveReplay"),
         }
@@ -420,6 +565,16 @@ mod tests {
             encoder_hardware: Some(true),
             last_error: Some("boom".to_string()),
             codec: Some("hevc".to_string()),
+            hotkey: "Ctrl+Shift+F9".to_string(),
+            hotkey_registered: true,
+            clips_saved: 3,
+            last_clip: Some(LastClip {
+                id: "ab".to_string(),
+                path: r"C:\clips.mp4".to_string(),
+                duration_seconds: 59.9,
+                source: "hotkey".to_string(),
+            }),
+            last_save_error: Some("replay buffer is empty".to_string()),
         };
         let json = serde_json::to_string(&status).unwrap();
         let restored: EngineStatus = serde_json::from_str(&json).unwrap();
@@ -434,6 +589,84 @@ mod tests {
         assert_eq!(status.encoder_hardware, None);
         assert_eq!(status.last_error, None);
         assert_eq!(status.codec, None);
+        assert_eq!(status.hotkey, "");
+        assert!(!status.hotkey_registered);
+        assert_eq!(status.clips_saved, 0);
+        assert_eq!(status.last_clip, None);
+        assert_eq!(status.last_save_error, None);
+    }
+
+    #[test]
+    fn save_replay_without_source_defaults_to_ui() {
+        let old = r#"{"SaveReplay":{"name":"x","duration_seconds":30}}"#;
+        assert_eq!(
+            serde_json::from_str::<MessageType>(old).unwrap(),
+            MessageType::SaveReplay {
+                name: "x".to_string(),
+                duration_seconds: 30,
+                source: "ui".to_string()
+            }
+        );
+        let msg = save_replay_request_from(1, "hotkey".to_string(), 60, "hotkey");
+        assert!(msg.to_json().contains(r#""source":"hotkey""#));
+    }
+
+    #[test]
+    fn engine_config_from_old_engine_gets_defaults() {
+        let old = r#"{"target_fps":60,"target_bitrate_kbps":16000,"replay_duration_seconds":60,"output_path":"C:/clips","capture_source_id":"monitor:0"}"#;
+        let config: EngineConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(config.video_codec, "");
+        assert!(config.replay_enabled);
+        assert!(config.system_audio_enabled);
+        assert!(!config.mic_enabled);
+        assert_eq!(config.mic_device_id, None);
+        assert_eq!(config.output_resolution, "native");
+    }
+
+    #[test]
+    fn update_settings_json_shape_and_empty_patch() {
+        let patch = SettingsPatch {
+            replay_duration_seconds: Some(120),
+            hotkey: Some("Ctrl+Alt+S".to_string()),
+            mic_device_id: Some(String::new()),
+            ..SettingsPatch::default()
+        };
+        let json = serde_json::to_string(&MessageType::UpdateSettings(patch.clone())).unwrap();
+        assert_eq!(
+            json,
+            r#"{"UpdateSettings":{"replay_duration_seconds":120,"hotkey":"Ctrl+Alt+S","mic_device_id":""}}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<MessageType>(&json).unwrap(),
+            MessageType::UpdateSettings(patch)
+        );
+        assert_eq!(
+            serde_json::from_str::<MessageType>(r#"{"UpdateSettings":{}}"#).unwrap(),
+            MessageType::UpdateSettings(SettingsPatch::default())
+        );
+    }
+
+    #[test]
+    fn audio_devices_messages_roundtrip() {
+        assert_eq!(
+            serde_json::to_string(&MessageType::GetAudioDevices).unwrap(),
+            "\"GetAudioDevices\""
+        );
+        let list = vec![AudioDeviceEntry {
+            id: "{0.0.1.00000000}.x".to_string(),
+            name: "Mic".to_string(),
+            is_default: true,
+            kind: "capture".to_string(),
+        }];
+        let resp = IpcMessage::response(
+            1,
+            MessageType::AudioDevicesResponse(list.clone()),
+            String::new(),
+        );
+        assert_eq!(
+            IpcMessage::from_json(&resp.to_json()).unwrap().message_type,
+            MessageType::AudioDevicesResponse(list)
+        );
     }
 
     #[test]

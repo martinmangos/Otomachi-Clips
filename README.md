@@ -96,13 +96,16 @@ replay_mode = "Auto"
 encoding_resolution = "1920x1080"
 target_fps = 30
 target_bitrate_kbps = 9000
-quality_preset = "Balanced"
+quality_preset = "personalizado"
 hotkey_save = "Ctrl+Shift+F9"
 capture_source_id = "window:desktop"
-audio_enabled = true
+system_audio_enabled = true
+mic_enabled = false
+output_resolution = "native"
+replay_enabled = true
 ```
 
-`output_dir` solo aparece si se ha configurado; sin él se usa la carpeta de clips por defecto.
+`output_dir` y `mic_device_id` solo aparecen si se han configurado; sin `output_dir` los clips van a la carpeta de la biblioteca (`clips.db`), que no se mueve nunca. Todo se cambia desde la app con el mensaje IPC `UpdateSettings` (ADR-022): duración del replay (5-600 s), atajo global, Instant Replay activado, carpeta de clips, audio del sistema, micrófono, resolución de salida (`native`, `1080p`, `720p`), preset (`rendimiento` 30/8000, `equilibrado` 60/16000, `alta` 60/30000, `personalizado`), fps (30 o 60), bitrate y códec. Las claves antiguas (`audio_enabled`, `quality_preset = "Balanced"`) se siguen leyendo. El micrófono y la resolución de salida se guardan, pero su efecto en el vídeo llega con el bloque 2.
 
 El códec de vídeo (`video_codec = "h264" | "hevc" | "av1"`, por defecto `h264`) se elige en Settings; solo se ofrecen los códecs con encoder por hardware en el PC. Los clips HEVC/AV1 necesitan las extensiones «HEVC Video Extensions» / «AV1 Video Extension» de Microsoft Store para reproducirse (ADR-021).
 

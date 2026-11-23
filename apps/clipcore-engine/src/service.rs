@@ -11,14 +11,19 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clipcore_common::{
-    ClipCoreError, ClipMetadata, Codec, EngineConfig, EngineState, TransitionError,
+    ClipCoreError, ClipMetadata, Codec, ConfigError, EngineConfig, EngineState, OutputResolution,
+    TransitionError, normalize_quality_preset, preset_params,
 };
-use clipcore_ipc::{CaptureSourceInfo, EncoderEntry, EngineStatus, SourceKind};
+use clipcore_ipc::{
+    AudioDeviceEntry, CaptureSourceInfo, EncoderEntry, EngineStatus, LastClip, SettingsPatch,
+    SourceKind,
+};
 use clipcore_media::{AudioTrackConfig, Mp4Writer};
 use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
 use clipcore_storage::StorageManager;
 use tracing::{error, info, warn};
 
+use crate::hotkey::{HotkeyBinding, HotkeyError, parse_combo};
 use crate::pipeline::{CaptureRunner, PipelineEvent};
 
 /// Upper bound of AAC frames per second (48 kHz / 1024 = 46.9). Sizes the audio ring.
@@ -33,6 +38,8 @@ pub struct SavedClip {
     pub id: String,
     pub path: PathBuf,
     pub packet_count: usize,
+    /// Real length of the clip (first pts to end of the last packet).
+    pub duration_seconds: f64,
 }
 
 /// The active capture source as reported by `GetActiveSource`.
@@ -84,6 +91,9 @@ pub struct EngineService {
     /// AAC frames of the current pipeline, on the video timeline (ADR-012).
     audio_replay: ReplayBuffer,
     storage: StorageManager,
+    /// Folder of `clips.db`. Fixed for the life of the process (the library is not moved).
+    library_dir: PathBuf,
+    /// Folder new clips are written to: `config.output_dir`, else `library_dir`.
     output_dir: PathBuf,
     frame_index: u64,
     /// True when a real capture/encode pipeline feeds this service
@@ -113,10 +123,21 @@ pub struct EngineService {
     config_path: Option<PathBuf>,
     /// Video encoder enumeration; replaced in tests.
     list_encoders: fn() -> Vec<EncoderEntry>,
+    /// Audio endpoint enumeration; replaced in tests.
+    list_audio_devices: fn() -> Vec<AudioDeviceEntry>,
+    /// Owner of the global save hotkey (`None` in simulated tests).
+    hotkey: Option<Box<dyn HotkeyBinding>>,
+    /// Clips saved since start (monotonic).
+    clips_saved: u64,
+    last_clip: Option<LastClip>,
+    last_save_error: Option<String>,
 }
 
 impl EngineService {
     /// Create a service with a replay buffer sized from the config.
+    ///
+    /// `output_dir` is the library folder (`clips.db`); new clips go there too
+    /// until [`Self::use_output_dir`] picks another folder.
     pub fn new(config: EngineConfig, output_dir: impl AsRef<Path>) -> Result<Self, ClipCoreError> {
         config.validate()?;
 
@@ -149,6 +170,7 @@ impl EngineService {
             replay,
             audio_replay,
             storage,
+            library_dir: output_dir.clone(),
             output_dir,
             frame_index: 0,
             real_pipeline: false,
@@ -164,7 +186,33 @@ impl EngineService {
             runner: None,
             config_path: None,
             list_encoders: real_encoders,
+            list_audio_devices: real_audio_devices,
+            hotkey: None,
+            clips_saved: 0,
+            last_clip: None,
+            last_save_error: None,
         })
+    }
+
+    /// Hands the global save hotkey to the service so `UpdateSettings` can change it.
+    pub fn set_hotkey_binding(&mut self, binding: Box<dyn HotkeyBinding>) {
+        self.hotkey = Some(binding);
+    }
+
+    /// Writes new clips to `dir` (`None` = the library folder). Creates the
+    /// folder and checks it is writable. Used at startup for the config file's
+    /// `output_dir`; the config itself is not changed.
+    pub fn use_output_dir(&mut self, dir: Option<&Path>) -> Result<(), ClipCoreError> {
+        let dir = dir.map_or_else(|| self.library_dir.clone(), Path::to_path_buf);
+        prepare_clip_dir(&dir)?;
+        self.storage.add_clip_dir(&dir);
+        self.output_dir = dir;
+        Ok(())
+    }
+
+    /// Records that the user turned Instant Replay on or off (persisted by the caller).
+    pub fn set_replay_enabled(&mut self, enabled: bool) {
+        self.config.replay_enabled = enabled;
     }
 
     /// Sets the file that receives the config after successful IPC changes
@@ -376,6 +424,26 @@ impl EngineService {
                 .encoder
                 .as_ref()
                 .map(|_| self.stream_codec.as_str().to_string()),
+            hotkey: self
+                .active_hotkey()
+                .map_or_else(|| self.config.hotkey_save.clone(), str::to_string),
+            hotkey_registered: self.active_hotkey().is_some(),
+            clips_saved: self.clips_saved,
+            last_clip: self.last_clip.clone(),
+            last_save_error: self.last_save_error.clone(),
+        }
+    }
+
+    fn active_hotkey(&self) -> Option<&str> {
+        self.hotkey.as_ref().and_then(|h| h.active())
+    }
+
+    /// Audio endpoints (outputs and microphones). Empty in simulated mode.
+    pub fn audio_devices(&self) -> Vec<AudioDeviceEntry> {
+        if self.real_pipeline {
+            (self.list_audio_devices)()
+        } else {
+            Vec::new()
         }
     }
 
@@ -405,6 +473,13 @@ impl EngineService {
             output_path: self.output_dir.to_string_lossy().into_owned(),
             capture_source_id: self.capture_source_id.clone(),
             video_codec: self.config.video_codec.as_str().to_string(),
+            hotkey: self.config.hotkey_save.clone(),
+            replay_enabled: self.config.replay_enabled,
+            system_audio_enabled: self.config.system_audio_enabled,
+            mic_enabled: self.config.mic_enabled,
+            mic_device_id: self.config.mic_device_id.clone(),
+            output_resolution: self.config.output_resolution.as_str().to_string(),
+            quality_preset: self.config.quality_preset.clone(),
         }
     }
 
@@ -800,8 +875,55 @@ impl EngineService {
 
     /// Save the last `duration_seconds` of the buffer and register it in the
     /// library. Real pipeline: writes `.clip` + `.mp4` and returns the `.mp4`
-    /// path. Simulated: writes only the `.clip`.
+    /// path. Simulated: writes only the `.clip`. Counts as a `"ui"` save.
     pub async fn save_replay(
+        &mut self,
+        name: &str,
+        duration_seconds: u32,
+    ) -> Result<SavedClip, ClipCoreError> {
+        self.save_replay_from(name, duration_seconds, "ui").await
+    }
+
+    /// Hotkey / tray / UI quick save: the full configured replay duration.
+    pub async fn save_quick(&mut self, source: &str) -> Result<SavedClip, ClipCoreError> {
+        let seconds = self.config.replay_duration_seconds;
+        self.save_replay_from(source, seconds, source).await
+    }
+
+    /// [`Self::save_replay`] that also updates `clips_saved`, `last_clip` and
+    /// `last_save_error` for the status. `source` is `"hotkey"`, `"tray"` or
+    /// `"ui"`; anything else counts as `"ui"`.
+    pub async fn save_replay_from(
+        &mut self,
+        name: &str,
+        duration_seconds: u32,
+        source: &str,
+    ) -> Result<SavedClip, ClipCoreError> {
+        let result = self.save_replay_tracked(name, duration_seconds).await;
+        match &result {
+            Ok(saved) => {
+                let source = match source {
+                    "hotkey" | "tray" => source,
+                    _ => "ui",
+                };
+                self.clips_saved += 1;
+                self.last_clip = Some(LastClip {
+                    id: saved.id.clone(),
+                    path: saved.path.to_string_lossy().into_owned(),
+                    duration_seconds: saved.duration_seconds,
+                    source: source.to_string(),
+                });
+                self.last_save_error = None;
+            }
+            Err(err) => {
+                warn!("replay save failed: {err}");
+                self.last_save_error = Some(err.to_string());
+            }
+        }
+        result
+    }
+
+    async fn save_replay_tracked(
         &mut self,
         name: &str,
         duration_seconds: u32,
@@ -921,19 +1043,25 @@ impl EngineService {
             "replay saved"
         );
 
+        let span_ns = match (packets.first(), packets.last()) {
+            (Some(first), Some(last)) => last
+                .pts
+                .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX))
+                .saturating_sub(first.pts),
+            _ => 0,
+        };
+
         Ok(SavedClip {
             id: metadata.id,
             path: media_path,
             packet_count: packets.len(),
+            duration_seconds: span_ns.max(0) as f64 / 1e9,
         })
     }
 
-    /// Apply new FPS/bitrate/codec settings at runtime.
-    ///
-    /// With the real pipeline the encoder runs with fixed settings, so the
-    /// pipeline is restarted with the new values and the buffer is cleared
-    /// (the new stream restarts its timestamps). On failure the previous
-    /// settings and pipeline stay in place.
+    /// Apply new FPS/bitrate/codec settings at runtime (the old `Reconfigure`
+    /// message). Same code path as [`Self::update_settings`], with the legacy
+    /// fps range (1..=240) instead of the UI's 30/60.
     ///
     /// `codec` is a wire name (`h264`, `hevc`, `av1`); `None` keeps the current
     /// one. Switching to HEVC/AV1 requires a hardware encoder on this PC
@@ -944,73 +1072,315 @@ impl EngineService {
         bitrate_kbps: u32,
         codec: Option<&str>,
     ) -> Result<(), ClipCoreError> {
-        if fps == 0 || fps > 240 {
-            return Err(ClipCoreError::Config(
-                clipcore_common::ConfigError::InvalidFps(fps),
-            ));
-        }
-        if bitrate_kbps < 1000 {
-            return Err(ClipCoreError::Config(
-                clipcore_common::ConfigError::BitrateTooLow(bitrate_kbps),
-            ));
+        let patch = SettingsPatch {
+            fps: Some(fps),
+            bitrate_kbps: Some(bitrate_kbps),
+            codec: codec.map(str::to_string),
+            ..SettingsPatch::default()
+        };
+        self.apply_settings(&patch, false)
+    }
+
+    /// Applies a [`SettingsPatch`] atomically (ADR-022): every field is
+    /// validated first and an invalid one is returned (naming the field) with
+    /// nothing changed. Afterwards the pipeline is restarted once if a
+    /// capture-affecting field changed. The caller persists the config.
+    ///
+    /// Changing `replay_duration_seconds` or fps recreates the replay buffers,
+    /// which empties them: the last seconds are lost, the pipeline keeps running.
+    pub fn update_settings(&mut self, patch: &SettingsPatch) -> Result<(), ClipCoreError> {
+        self.apply_settings(patch, true)
+    }
+
+    fn invalid(field: &'static str, reason: impl Into<String>) -> ClipCoreError {
+        ClipCoreError::Config(ConfigError::InvalidField {
+            field,
+            reason: reason.into(),
+        })
+    }
+
+    /// Validates `patch` against the current config. Returns the config that
+    /// would result and the hotkey to register (if any). No side effects.
+    fn plan_settings(
+        &self,
+        patch: &SettingsPatch,
+        strict_fps: bool,
+    ) -> Result<(EngineConfig, Option<String>), ClipCoreError> {
+        let mut next = self.config.clone();
+
+        if let Some(seconds) = patch.replay_duration_seconds {
+            if !(5..=600).contains(&seconds) {
+                return Err(Self::invalid(
+                    "replay_duration_seconds",
+                    format!("must be between 5 and 600 seconds, got {seconds}"),
+                ));
+            }
+            next.replay_duration_seconds = seconds;
         }
 
-        let codec = match codec {
-            None => self.config.video_codec,
-            Some(name) => Codec::parse(name).ok_or_else(|| {
-                ClipCoreError::Unsupported(format!(
-                    "unknown video codec \"{name}\" (expected h264, hevc or av1)"
-                ))
-            })?,
-        };
-        // Only H.264 has a CPU fallback; the others need a hardware MFT.
-        if codec != self.config.video_codec
-            && codec != Codec::H264
-            && !self
-                .encoders()
-                .iter()
-                .any(|e| e.hardware && e.codec == codec.as_str())
+        // A preset sets fps and bitrate; explicit values in the same patch win.
+        if let Some(name) = &patch.quality_preset {
+            let preset = normalize_quality_preset(name).ok_or_else(|| {
+                Self::invalid(
+                    "quality_preset",
+                    format!(
+                        "unknown preset \"{name}\" (expected rendimiento, equilibrado, alta or personalizado)"
+                    ),
+                )
+            })?;
+            next.quality_preset = preset.to_string();
+            if let Some((fps, bitrate)) = preset_params(preset) {
+                next.target_fps = fps;
+                next.target_bitrate_kbps = bitrate;
+            }
+        }
+        if let Some(fps) = patch.fps {
+            let valid = if strict_fps {
+                fps == 30 || fps == 60
+            } else {
+                (1..=240).contains(&fps)
+            };
+            if !valid {
+                let expected = if strict_fps {
+                    "30 or 60"
+                } else {
+                    "between 1 and 240"
+                };
+                return Err(Self::invalid(
+                    "fps",
+                    format!("must be {expected}, got {fps}"),
+                ));
+            }
+            next.target_fps = fps;
+        }
+        if let Some(bitrate) = patch.bitrate_kbps {
+            if bitrate < 1000 {
+                return Err(Self::invalid(
+                    "bitrate_kbps",
+                    format!("must be at least 1000 kbps, got {bitrate}"),
+                ));
+            }
+            next.target_bitrate_kbps = bitrate;
+        }
+        // Manual fps/bitrate that no longer match the preset make it "personalizado".
+        let touched =
+            patch.quality_preset.is_some() || patch.fps.is_some() || patch.bitrate_kbps.is_some();
+        if touched
+            && let Some((fps, bitrate)) = preset_params(&next.quality_preset)
+            && (next.target_fps, next.target_bitrate_kbps) != (fps, bitrate)
         {
-            return Err(ClipCoreError::Unsupported(format!(
-                "no hardware {} encoder on this PC",
-                codec.as_str()
-            )));
+            next.quality_preset = "personalizado".to_string();
+        }
+
+        if let Some(name) = &patch.codec {
+            let codec = Codec::parse(name).ok_or_else(|| {
+                ClipCoreError::Unsupported(format!(
+                    "codec: unknown video codec \"{name}\" (expected h264, hevc or av1)"
+                ))
+            })?;
+            // Only H.264 has a CPU fallback; the others need a hardware MFT.
+            if codec != self.config.video_codec
+                && codec != Codec::H264
+                && !self
+                    .encoders()
+                    .iter()
+                    .any(|e| e.hardware && e.codec == codec.as_str())
+            {
+                return Err(ClipCoreError::Unsupported(format!(
+                    "codec: no hardware {} encoder on this PC",
+                    codec.as_str()
+                )));
+            }
+            next.video_codec = codec;
+        }
+
+        if let Some(name) = &patch.output_resolution {
+            next.output_resolution = OutputResolution::parse(name).ok_or_else(|| {
+                Self::invalid(
+                    "output_resolution",
+                    format!("unknown resolution \"{name}\" (expected native, 1080p or 720p)"),
+                )
+            })?;
+        }
+
+        let hotkey = match &patch.hotkey {
+            Some(text) => {
+                let text = text.trim();
+                parse_combo(text).map_err(|e| Self::invalid("hotkey", e.to_string()))?;
+                next.hotkey_save = text.to_string();
+                Some(text.to_string())
+            }
+            None => None,
+        };
+
+        if let Some(on) = patch.replay_enabled {
+            if on != self.config.replay_enabled
+                && matches!(self.state, EngineState::Initializing | EngineState::Failed)
+            {
+                return Err(Self::invalid(
+                    "replay_enabled",
+                    format!("cannot change while the engine is {}", self.state.as_str()),
+                ));
+            }
+            next.replay_enabled = on;
+        }
+
+        if let Some(text) = &patch.output_dir {
+            next.output_dir =
+                parse_output_dir(text).map_err(|reason| Self::invalid("output_dir", reason))?;
+        }
+
+        if let Some(on) = patch.system_audio_enabled {
+            next.system_audio_enabled = on;
+        }
+        if let Some(on) = patch.mic_enabled {
+            next.mic_enabled = on;
+        }
+        if let Some(id) = &patch.mic_device_id {
+            let id = id.trim();
+            if id.len() > 512 || id.chars().any(char::is_control) {
+                return Err(Self::invalid("mic_device_id", "not a valid endpoint id"));
+            }
+            if id.is_empty() {
+                next.mic_device_id = None;
+            } else {
+                // Real devices: the id must be a current microphone (the list is empty when unknown).
+                if self.real_pipeline {
+                    let devices = (self.list_audio_devices)();
+                    if devices.iter().any(|d| d.kind == "capture")
+                        && !devices.iter().any(|d| d.kind == "capture" && d.id == id)
+                    {
+                        return Err(Self::invalid("mic_device_id", "unknown microphone"));
+                    }
+                }
+                next.mic_device_id = Some(id.to_string());
+            }
+        }
+
+        next.validate()?;
+        Ok((next, hotkey))
+    }
+
+    fn apply_settings(
+        &mut self,
+        patch: &SettingsPatch,
+        strict_fps: bool,
+    ) -> Result<(), ClipCoreError> {
+        let (next, hotkey) = self.plan_settings(patch, strict_fps)?;
+        let old = &self.config;
+
+        let restart = next.target_fps != old.target_fps
+            || next.target_bitrate_kbps != old.target_bitrate_kbps
+            || next.video_codec != old.video_codec
+            || next.output_resolution != old.output_resolution
+            || next.system_audio_enabled != old.system_audio_enabled
+            || next.mic_enabled != old.mic_enabled
+            || (next.mic_enabled && next.mic_device_id != old.mic_device_id);
+        let audio_changed = next.system_audio_enabled != old.system_audio_enabled;
+        let old_audio = old.system_audio_enabled;
+        let new_dir = next
+            .output_dir
+            .clone()
+            .unwrap_or_else(|| self.library_dir.clone());
+        let replay_enabled_changed = next.replay_enabled != old.replay_enabled;
+
+        // Everything that can fail without touching the running engine goes first.
+        let buffers = if next.replay_duration_seconds != old.replay_duration_seconds
+            || next.target_fps != old.target_fps
+        {
+            let new_buffer = |capacity| {
+                ReplayBuffer::new(capacity, EvictionPolicy::Fifo)
+                    .map_err(|e| ClipCoreError::Replay(e.to_string()))
+            };
+            Some((
+                new_buffer(replay_capacity(&next))?,
+                new_buffer(audio_capacity(&next))?,
+            ))
+        } else {
+            None
+        };
+        if new_dir != self.output_dir {
+            prepare_clip_dir(&new_dir)?;
+        }
+
+        // Hotkey before the restart: a taken combo must change nothing. The
+        // previous combo is re-registered if the restart then fails.
+        let previous_hotkey = self.active_hotkey().map(str::to_string);
+        if let (Some(combo), Some(binding)) = (&hotkey, self.hotkey.as_mut()) {
+            binding.rebind(combo).map_err(|e| match e {
+                HotkeyError::Register { .. } => ClipCoreError::Config(ConfigError::HotkeyInUse),
+                other => Self::invalid("hotkey", other.to_string()),
+            })?;
         }
 
         let was_capturing = self.is_recording();
-        if was_capturing {
-            self.transition(EngineState::Reconfiguring)?;
-        }
-
-        let source_id = self.capture_source_id.clone();
-        match self.restart_pipeline(&source_id, fps, bitrate_kbps, codec) {
-            Ok(restarted) => {
-                if restarted {
-                    self.cancel_recovery();
-                    self.reset_stream();
+        if restart {
+            let rollback = |service: &mut Self| {
+                if let Some(runner) = service.runner.as_mut() {
+                    runner.set_audio(old_audio);
                 }
-            }
-            Err(err) => {
-                if was_capturing {
-                    self.transition(EngineState::Capturing)?;
+                // shortcut: if no hotkey was registered before, the new one stays registered.
+                if let (Some(prev), Some(binding)) = (&previous_hotkey, service.hotkey.as_mut()) {
+                    let _ = binding.rebind(prev);
                 }
+            };
+            if was_capturing && let Err(err) = self.transition(EngineState::Reconfiguring) {
+                rollback(self);
                 return Err(err);
             }
+            if audio_changed && let Some(runner) = self.runner.as_mut() {
+                runner.set_audio(next.system_audio_enabled);
+            }
+            let source_id = self.capture_source_id.clone();
+            match self.restart_pipeline(
+                &source_id,
+                next.target_fps,
+                next.target_bitrate_kbps,
+                next.video_codec,
+            ) {
+                Ok(restarted) => {
+                    if restarted {
+                        self.cancel_recovery();
+                        self.reset_stream();
+                    }
+                }
+                Err(err) => {
+                    rollback(self);
+                    if was_capturing {
+                        self.transition(EngineState::Capturing)?;
+                    }
+                    return Err(err);
+                }
+            }
+            if was_capturing {
+                self.transition(EngineState::Capturing)?;
+            }
         }
 
-        self.config.target_fps = fps;
-        self.config.target_bitrate_kbps = bitrate_kbps;
-        self.config.video_codec = codec;
-
-        if was_capturing {
-            self.transition(EngineState::Capturing)?;
+        // Commit.
+        self.config = next;
+        if let Some((replay, audio_replay)) = buffers {
+            self.replay = replay;
+            self.audio_replay = audio_replay;
+        }
+        if new_dir != self.output_dir {
+            self.storage.add_clip_dir(&new_dir);
+            self.output_dir = new_dir;
+        }
+        if replay_enabled_changed {
+            if self.config.replay_enabled {
+                self.start_replay()?;
+            } else {
+                self.stop_capture()?;
+            }
         }
 
         info!(
-            fps,
-            bitrate_kbps,
-            codec = codec.as_str(),
-            "engine reconfigured"
+            fps = self.config.target_fps,
+            bitrate_kbps = self.config.target_bitrate_kbps,
+            codec = self.config.video_codec.as_str(),
+            restarted = restart,
+            "engine settings updated"
         );
         Ok(())
     }
@@ -1043,6 +1413,85 @@ fn real_encoders() -> Vec<EncoderEntry> {
 
 #[cfg(not(windows))]
 fn real_encoders() -> Vec<EncoderEntry> {
+    Vec::new()
+}
+
+/// Creates `dir` if needed and proves a file can be written there.
+fn prepare_clip_dir(dir: &Path) -> Result<(), ClipCoreError> {
+    let fail = |e: std::io::Error| {
+        ClipCoreError::Config(ConfigError::InvalidField {
+            field: "output_dir",
+            reason: format!("{} is not writable: {e}", dir.display()),
+        })
+    };
+    std::fs::create_dir_all(dir).map_err(fail)?;
+    let probe = dir.join(".clipcore-write-test");
+    std::fs::write(&probe, b"").map_err(fail)?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// Validates the text of `output_dir`: `""` means "library folder" (`None`);
+/// otherwise an absolute folder path that exists or can be created.
+fn parse_output_dir(text: &str) -> Result<Option<PathBuf>, String> {
+    use std::path::Component;
+
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(text);
+    if !path.is_absolute() {
+        return Err("must be an absolute path".into());
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("must not contain '..'".into());
+    }
+    if path.parent().is_none() {
+        return Err("must be a folder, not a drive root".into());
+    }
+    match path.metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err("is a file, not a folder".into()),
+        Err(_) => {
+            // Creatable: the closest existing ancestor must be a folder.
+            if !path
+                .ancestors()
+                .find(|a| a.exists())
+                .is_some_and(Path::is_dir)
+            {
+                return Err("cannot be created".into());
+            }
+        }
+    }
+    Ok(Some(path))
+}
+
+/// Audio endpoints on this PC (Windows only).
+#[cfg(windows)]
+fn real_audio_devices() -> Vec<AudioDeviceEntry> {
+    use clipcore_audio::DeviceKind;
+
+    let mut out = Vec::new();
+    for (kind, label) in [
+        (DeviceKind::Render, "render"),
+        (DeviceKind::Capture, "capture"),
+    ] {
+        match clipcore_audio::list_devices(kind) {
+            Ok(list) => out.extend(list.into_iter().map(|d| AudioDeviceEntry {
+                id: d.id,
+                name: d.name,
+                is_default: d.is_default,
+                kind: label.to_string(),
+            })),
+            Err(err) => warn!(kind = label, "audio device enumeration failed: {err}"),
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn real_audio_devices() -> Vec<AudioDeviceEntry> {
     Vec::new()
 }
 
@@ -1316,6 +1765,8 @@ mod tests {
         fail_source: Option<String>,
         fail_bitrate: Option<u32>,
         paused: bool,
+        /// Last value given to `set_audio`.
+        audio: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl CaptureRunner for FakeRunner {
@@ -1351,6 +1802,10 @@ mod tests {
         fn is_paused(&self) -> bool {
             self.paused
         }
+        fn set_audio(&mut self, enabled: bool) {
+            self.audio
+                .store(enabled, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     fn fake_runner(
@@ -1364,6 +1819,7 @@ mod tests {
             fail_source: fail_source.map(str::to_string),
             fail_bitrate,
             paused: false,
+            audio: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         })
     }
 
@@ -2187,6 +2643,582 @@ mod tests {
         service.set_source("window:desktop").unwrap();
         assert!(service.set_source("monitor:9").is_err());
         assert_eq!(service.config().capture_source_id, "window:desktop");
+    }
+
+    // ---- ADR-022: settings surface ----
+
+    fn patch() -> SettingsPatch {
+        SettingsPatch::default()
+    }
+
+    /// Hotkey owner that records registrations; `taken` combos are refused.
+    struct FakeHotkey {
+        active: Option<String>,
+        taken: Vec<String>,
+    }
+
+    impl HotkeyBinding for FakeHotkey {
+        fn rebind(&mut self, combo: &str) -> Result<(), HotkeyError> {
+            if self.taken.iter().any(|t| t == combo) {
+                return Err(HotkeyError::Register {
+                    combo: combo.to_string(),
+                    reason: "taken".to_string(),
+                });
+            }
+            self.active = Some(combo.to_string());
+            Ok(())
+        }
+        fn active(&self) -> Option<&str> {
+            self.active.as_deref()
+        }
+    }
+
+    fn fake_hotkey(active: &str, taken: &[&str]) -> Box<FakeHotkey> {
+        Box::new(FakeHotkey {
+            active: Some(active.to_string()),
+            taken: taken.iter().map(|t| t.to_string()).collect(),
+        })
+    }
+
+    #[test]
+    fn update_settings_rejects_each_invalid_field_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        service.list_encoders = fake_encoders; // AV1 without hardware
+        let before = service.ipc_config();
+
+        let text = |p: &Path| Some(p.to_string_lossy().into_owned());
+        let cases = [
+            (
+                "replay_duration_seconds",
+                SettingsPatch {
+                    replay_duration_seconds: Some(4),
+                    ..patch()
+                },
+            ),
+            (
+                "replay_duration_seconds",
+                SettingsPatch {
+                    replay_duration_seconds: Some(601),
+                    ..patch()
+                },
+            ),
+            (
+                "hotkey",
+                SettingsPatch {
+                    hotkey: Some("F9".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "hotkey",
+                SettingsPatch {
+                    hotkey: Some("Ctrl+Foo".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "output_dir",
+                SettingsPatch {
+                    output_dir: Some(r"relative\dir".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "output_dir",
+                SettingsPatch {
+                    output_dir: text(&file),
+                    ..patch()
+                },
+            ),
+            (
+                "output_dir",
+                SettingsPatch {
+                    output_dir: text(&dir.path().join("..").join("x")),
+                    ..patch()
+                },
+            ),
+            (
+                "output_dir",
+                SettingsPatch {
+                    output_dir: text(&file.join("child")),
+                    ..patch()
+                },
+            ),
+            (
+                "output_resolution",
+                SettingsPatch {
+                    output_resolution: Some("4k".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "quality_preset",
+                SettingsPatch {
+                    quality_preset: Some("turbo".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "fps",
+                SettingsPatch {
+                    fps: Some(45),
+                    ..patch()
+                },
+            ),
+            (
+                "fps",
+                SettingsPatch {
+                    fps: Some(0),
+                    ..patch()
+                },
+            ),
+            (
+                "bitrate_kbps",
+                SettingsPatch {
+                    bitrate_kbps: Some(999),
+                    ..patch()
+                },
+            ),
+            (
+                "codec",
+                SettingsPatch {
+                    codec: Some("vp9".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "codec",
+                SettingsPatch {
+                    codec: Some("av1".into()),
+                    ..patch()
+                },
+            ),
+            (
+                "mic_device_id",
+                SettingsPatch {
+                    mic_device_id: Some("bad\u{7}id".into()),
+                    ..patch()
+                },
+            ),
+        ];
+        for (field, bad) in cases {
+            let err = service.update_settings(&bad).unwrap_err().to_string();
+            assert!(err.contains(field), "{field} not named in: {err}");
+        }
+        assert_eq!(service.ipc_config(), before);
+        assert!(calls.lock().unwrap().is_empty(), "nothing restarted");
+    }
+
+    #[test]
+    fn update_settings_is_atomic_one_bad_field_rejects_the_whole_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        let before = service.ipc_config();
+        let err = service
+            .update_settings(&SettingsPatch {
+                fps: Some(60),
+                replay_duration_seconds: Some(30),
+                hotkey: Some("Ctrl+Foo".into()),
+                ..patch()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("hotkey"));
+        assert_eq!(service.ipc_config(), before);
+        assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn quality_preset_sets_fps_and_bitrate_and_manual_values_make_it_custom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        let preset = |name: &str| SettingsPatch {
+            quality_preset: Some(name.into()),
+            ..patch()
+        };
+        let state = |s: &EngineService| {
+            (
+                s.config().target_fps,
+                s.config().target_bitrate_kbps,
+                s.config().quality_preset.clone(),
+            )
+        };
+
+        service.update_settings(&preset("alta")).unwrap();
+        assert_eq!(state(&service), (60, 30_000, "alta".to_string()));
+        service.update_settings(&preset("Rendimiento")).unwrap();
+        assert_eq!(state(&service), (30, 8_000, "rendimiento".to_string()));
+
+        // Manual fps no longer matches the preset.
+        service
+            .update_settings(&SettingsPatch {
+                fps: Some(60),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(state(&service), (60, 8_000, "personalizado".to_string()));
+        // "personalizado" alone keeps the manual values.
+        service.update_settings(&preset("personalizado")).unwrap();
+        assert_eq!(state(&service), (60, 8_000, "personalizado".to_string()));
+        // Explicit values in the same patch win over the preset.
+        service
+            .update_settings(&SettingsPatch {
+                quality_preset: Some("equilibrado".into()),
+                fps: Some(30),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(state(&service), (30, 16_000, "personalizado".to_string()));
+        // Matching values keep the preset.
+        service
+            .update_settings(&SettingsPatch {
+                quality_preset: Some("alta".into()),
+                fps: Some(60),
+                bitrate_kbps: Some(30_000),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(state(&service).2, "alta");
+    }
+
+    #[test]
+    fn replay_duration_change_resizes_and_clears_the_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap(); // 5 s * 30 fps
+        service.start_replay().unwrap();
+        for _ in 0..200 {
+            service.record_tick();
+        }
+        assert_eq!(service.status().buffer_usage_percent, 100.0);
+
+        service
+            .update_settings(&SettingsPatch {
+                replay_duration_seconds: Some(10),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(service.status().replay_duration_seconds, 10);
+        assert_eq!(service.status().buffer_usage_percent, 0.0);
+        assert_eq!(service.state(), EngineState::Capturing, "no restart needed");
+        for _ in 0..200 {
+            service.record_tick();
+        }
+        assert_eq!(service.status().buffer_usage_percent, 66.7); // 200 of 300
+    }
+
+    #[test]
+    fn capture_affecting_changes_restart_the_pipeline_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let runner = fake_runner(&calls, None, None);
+        let audio = runner.audio.clone();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(runner);
+        service.set_source("monitor:0").unwrap();
+        let restarts = || calls.lock().unwrap().len();
+        assert_eq!(restarts(), 1);
+
+        service
+            .update_settings(&SettingsPatch {
+                fps: Some(60),
+                bitrate_kbps: Some(9_000),
+                system_audio_enabled: Some(false),
+                mic_enabled: Some(true),
+                output_resolution: Some("720p".into()),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(restarts(), 2, "one restart for the whole patch");
+        assert_eq!(
+            calls.lock().unwrap().last().unwrap(),
+            &("monitor:0".to_string(), 60, 9_000, Codec::H264)
+        );
+        assert!(!audio.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!service.config().system_audio_enabled && service.config().mic_enabled);
+
+        // Not capture-affecting, or unchanged: no restart.
+        service
+            .update_settings(&SettingsPatch {
+                replay_duration_seconds: Some(20),
+                hotkey: Some("Alt+F10".into()),
+                system_audio_enabled: Some(false),
+                fps: Some(60),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(restarts(), 2);
+    }
+
+    #[test]
+    fn failed_restart_changes_nothing_and_restores_audio_and_hotkey() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let runner = fake_runner(&calls, None, Some(5_000));
+        let audio = runner.audio.clone();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(runner);
+        service.set_hotkey_binding(fake_hotkey("Ctrl+Shift+F9", &[]));
+        let before = service.ipc_config();
+
+        let err = service.update_settings(&SettingsPatch {
+            bitrate_kbps: Some(5_000),
+            system_audio_enabled: Some(false),
+            hotkey: Some("Alt+F10".into()),
+            replay_duration_seconds: Some(30),
+            ..patch()
+        });
+        assert!(err.is_err());
+        assert_eq!(service.ipc_config(), before);
+        assert!(audio.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(service.status().hotkey, "Ctrl+Shift+F9");
+        assert_eq!(service.status().replay_duration_seconds, 5);
+    }
+
+    #[test]
+    fn hotkey_change_registers_the_new_combo_and_a_taken_one_keeps_the_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        // No owner (simulated): the configured combo is shown, not registered.
+        assert_eq!(service.status().hotkey, "Ctrl+Shift+F9");
+        assert!(!service.status().hotkey_registered);
+
+        service.set_hotkey_binding(fake_hotkey("Ctrl+Shift+F9", &["Ctrl+Alt+F1"]));
+        assert!(service.status().hotkey_registered);
+
+        let set = |combo: &str| SettingsPatch {
+            hotkey: Some(combo.into()),
+            ..patch()
+        };
+        service.update_settings(&set("Alt+F10")).unwrap();
+        assert_eq!(service.status().hotkey, "Alt+F10");
+        assert_eq!(service.ipc_config().hotkey, "Alt+F10");
+        assert_eq!(service.config().hotkey_save, "Alt+F10");
+
+        let err = service.update_settings(&set("Ctrl+Alt+F1")).unwrap_err();
+        assert!(matches!(
+            err,
+            ClipCoreError::Config(ConfigError::HotkeyInUse)
+        ));
+        assert_eq!(
+            ConfigError::HotkeyInUse.to_string(),
+            "Atajo en uso por otra aplicación"
+        );
+        assert_eq!(service.status().hotkey, "Alt+F10", "old combo stays");
+        assert!(service.status().hotkey_registered);
+        assert_eq!(service.config().hotkey_save, "Alt+F10");
+    }
+
+    #[test]
+    fn replay_enabled_starts_and_stops_capture_and_is_kept_in_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        assert!(service.config().replay_enabled);
+        service.start_replay().unwrap();
+
+        let set = |on| SettingsPatch {
+            replay_enabled: Some(on),
+            ..patch()
+        };
+        service.update_settings(&set(false)).unwrap();
+        assert_eq!(service.state(), EngineState::Ready);
+        assert!(!service.config().replay_enabled && !service.ipc_config().replay_enabled);
+        service.update_settings(&set(true)).unwrap();
+        assert_eq!(service.state(), EngineState::Capturing);
+        assert!(service.config().replay_enabled);
+
+        service.set_replay_enabled(false);
+        assert!(!service.ipc_config().replay_enabled);
+
+        service.fail("boom");
+        let err = service.update_settings(&set(true)).unwrap_err();
+        assert!(err.to_string().contains("replay_enabled"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn output_dir_change_writes_clips_there_and_they_can_still_be_deleted() {
+        let lib = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let clips = other.path().join("my clips").join("sub"); // does not exist yet
+        let mut service = EngineService::new(small_config(), lib.path()).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+
+        service
+            .update_settings(&SettingsPatch {
+                output_dir: Some(clips.to_string_lossy().into_owned()),
+                ..patch()
+            })
+            .unwrap();
+        assert!(clips.is_dir());
+        assert_eq!(service.ipc_config().output_path, clips.to_string_lossy());
+        assert_eq!(
+            service.config().output_dir.as_deref(),
+            Some(clips.as_path())
+        );
+
+        let saved = service.save_replay("moved", 5).await.unwrap();
+        assert!(saved.path.starts_with(&clips) && saved.path.exists());
+        assert!(lib.path().join("clips.db").exists(), "library DB stays put");
+        assert!(!lib.path().join(saved.path.file_name().unwrap()).exists());
+
+        // M9: the configured folder is allowed, so the clip is really deleted.
+        let report = service
+            .storage()
+            .delete_clip_and_files(&saved.id)
+            .await
+            .unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert!(report.skipped_outside.is_empty());
+        assert!(!saved.path.exists());
+
+        // "" goes back to the library folder.
+        service
+            .update_settings(&SettingsPatch {
+                output_dir: Some(String::new()),
+                ..patch()
+            })
+            .unwrap();
+        assert_eq!(
+            service.ipc_config().output_path,
+            lib.path().to_string_lossy()
+        );
+        assert_eq!(service.config().output_dir, None);
+    }
+
+    #[test]
+    fn output_dir_text_rules() {
+        assert_eq!(parse_output_dir("  ").unwrap(), None);
+        assert!(parse_output_dir(r"C:\").unwrap_err().contains("drive root"));
+        assert!(parse_output_dir("rel").unwrap_err().contains("absolute"));
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            parse_output_dir(dir.path().to_str().unwrap()).unwrap(),
+            Some(dir.path().to_path_buf())
+        );
+    }
+
+    #[tokio::test]
+    async fn saves_update_clip_counter_last_clip_and_last_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+
+        // Empty buffer: the failure is visible in the status.
+        assert!(service.save_quick("hotkey").await.is_err());
+        let status = service.status();
+        assert_eq!((status.clips_saved, status.last_clip), (0, None));
+        assert!(status.last_save_error.unwrap().contains("empty"));
+
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+        let saved = service.save_quick("hotkey").await.unwrap();
+        let status = service.status();
+        assert_eq!(status.clips_saved, 1);
+        assert_eq!(status.last_save_error, None);
+        let last = status.last_clip.unwrap();
+        assert_eq!(
+            (last.id.as_str(), last.source.as_str()),
+            (saved.id.as_str(), "hotkey")
+        );
+        assert_eq!(last.path, saved.path.to_string_lossy());
+        assert!(last.duration_seconds > 0.3 && last.duration_seconds < 0.4);
+
+        // Unknown labels count as "ui".
+        service.save_replay_from("a", 5, "weird").await.unwrap();
+        assert_eq!(service.status().clips_saved, 2);
+        assert_eq!(service.status().last_clip.unwrap().source, "ui");
+    }
+
+    fn fake_devices() -> Vec<AudioDeviceEntry> {
+        let entry = |id: &str, kind: &str, is_default| AudioDeviceEntry {
+            id: id.to_string(),
+            name: format!("dev {id}"),
+            is_default,
+            kind: kind.to_string(),
+        };
+        vec![
+            entry("r1", "render", true),
+            entry("m1", "capture", true),
+            entry("m2", "capture", false),
+        ]
+    }
+
+    #[test]
+    fn audio_devices_empty_when_simulated_and_mic_id_must_be_a_microphone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut simulated = EngineService::new(small_config(), dir.path()).unwrap();
+        simulated.list_audio_devices = fake_devices;
+        assert!(simulated.audio_devices().is_empty());
+
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        service.list_audio_devices = fake_devices;
+        assert_eq!(service.audio_devices().len(), 3);
+
+        let mic = |id: &str| SettingsPatch {
+            mic_device_id: Some(id.into()),
+            ..patch()
+        };
+        service.update_settings(&mic("m2")).unwrap();
+        assert_eq!(service.config().mic_device_id.as_deref(), Some("m2"));
+        assert_eq!(service.ipc_config().mic_device_id.as_deref(), Some("m2"));
+        for bad in ["nope", "r1"] {
+            let err = service.update_settings(&mic(bad)).unwrap_err();
+            assert!(err.to_string().contains("mic_device_id"), "{bad}: {err}");
+        }
+        assert_eq!(service.config().mic_device_id.as_deref(), Some("m2"));
+        service.update_settings(&mic("")).unwrap();
+        assert_eq!(service.config().mic_device_id, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn real_audio_devices_have_known_kinds() {
+        for d in real_audio_devices() {
+            assert!(d.kind == "render" || d.kind == "capture");
+            assert!(!d.id.is_empty());
+        }
+    }
+
+    #[test]
+    fn settings_survive_persist_and_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.set_config_path(Some(config_path.clone()));
+        service
+            .update_settings(&SettingsPatch {
+                replay_duration_seconds: Some(90),
+                hotkey: Some("Alt+F10".into()),
+                replay_enabled: Some(false),
+                system_audio_enabled: Some(false),
+                mic_enabled: Some(true),
+                mic_device_id: Some("m1".into()),
+                output_resolution: Some("1080p".into()),
+                quality_preset: Some("alta".into()),
+                ..patch()
+            })
+            .unwrap();
+        service.persist_config();
+
+        let (saved, _) = EngineConfig::load_or_default(&config_path).unwrap();
+        assert_eq!(saved.replay_duration_seconds, 90);
+        assert_eq!(saved.hotkey_save, "Alt+F10");
+        assert!(!saved.replay_enabled && !saved.system_audio_enabled && saved.mic_enabled);
+        assert_eq!(saved.mic_device_id.as_deref(), Some("m1"));
+        assert_eq!(saved.output_resolution, OutputResolution::P1080);
+        assert_eq!(saved.quality_preset, "alta");
+        assert_eq!((saved.target_fps, saved.target_bitrate_kbps), (60, 30_000));
     }
 
     #[test]
