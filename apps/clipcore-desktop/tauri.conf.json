@@ -31,9 +31,20 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "ClipCore",
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "shortDescription": "Retroactive game replay capture for Windows",
-    "longDescription": "ClipCore continuously captures your gameplay and saves the last N seconds on demand."
+    "longDescription": "ClipCore continuously captures your gameplay and saves the last N seconds on demand.",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine_launcher;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -304,6 +306,10 @@ fn main() {
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(Path::to_path_buf);
 
+    // The engine is started in the background so the window opens immediately.
+    // It is intentionally not stopped when the dashboard closes (replay keeps running).
+    let engine_pipe = pipe_name.clone();
+
     tauri::Builder::default()
         .manage(AppState {
             pipe_name,
@@ -314,6 +320,9 @@ fn main() {
             if let Some(dir) = &clip_dir {
                 app.asset_protocol_scope().allow_directory(dir, true)?;
             }
+            tauri::async_runtime::spawn(async move {
+                engine_launcher::ensure_engine_running(&engine_pipe).await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

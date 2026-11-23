@@ -39,6 +39,28 @@ cargo run -p clipcore-desktop
 
 El motor arranca la captura automáticamente. El dashboard se conecta por el pipe, muestra el estado del buffer y permite guardar clips.
 
+Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `clipcore-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa el Administrador de tareas (proceso `clipcore-engine.exe`).
+
+## Instalador
+
+Genera un instalador NSIS para Windows con el dashboard y el motor (sidecar):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+El script compila el motor en release, lo copia a `apps/clipcore-desktop/binaries/` con el nombre que exige Tauri, instala `tauri-cli ^2` si falta (tarda varios minutos la primera vez) y ejecuta `cargo tauri build --bundles nsis` con `apps/clipcore-desktop/tauri.installer.conf.json`. El resultado se copia a `dist/ClipCore_<versión>_x64-setup.exe`.
+
+Detalles:
+
+- **Instalación por usuario:** no pide administrador; se instala en `%LOCALAPPDATA%\ClipCore`.
+- **WebView2:** si falta el runtime, el instalador lo descarga (modo `downloadBootstrapper`).
+- **Primera build:** Tauri descarga NSIS automáticamente; requiere conexión.
+- **Sin firma de código:** Windows SmartScreen puede avisar al ejecutar el instalador.
+- **Motor:** el instalador deja `clipcore-engine.exe` junto a `ClipCore.exe`. Una build de `cargo tauri build` sin el overlay `tauri.installer.conf.json` genera un instalador **sin motor**; usa siempre el script.
+- **Pendiente:** autoarranque con Windows y control del motor desde la bandeja.
+- El hotkey global ya no forma parte de M10 (ver AGENTS.md).
+
 ### Opciones del motor
 
 ```text
@@ -132,7 +154,7 @@ docs/                  Arquitectura, ADRs, estado
 | M7 — Multi-GPU | 🟡 detección NVIDIA/AMD/Intel; validado solo en NVIDIA |
 | M8 — Performance Governor | ✅ |
 | M9 — Biblioteca SQLite | ✅ |
-| M10 — Calidad de producto / instalador | 🟡 hotkey global (ADR-013) y configuración TOML persistente (ADR-014) hechos; instalador pendiente |
+| M10 — Calidad de producto / instalador | 🟡 hotkey global (ADR-013) y configuración TOML persistente (ADR-014) hechos; instalador NSIS con el motor como sidecar (ADR-015); pendiente autoarranque y firma |
 
 ## Documentación
 

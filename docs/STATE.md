@@ -16,7 +16,7 @@
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`/`.mp4`, listado, borrado completo (fila + ficheros, restringido a la carpeta de clips) y consulta por id. |
-| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013) y configuración TOML persistente (ADR-014) hechos. Pendiente: instalador MSI/NSIS, auto-update, telemetría local. |
+| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013) y configuración TOML persistente (ADR-014) e instalador NSIS con el motor como sidecar y arranque automático desde el dashboard (ADR-015) hechos. Pendiente: autoarranque con Windows, firma, auto-update, telemetría local. |
 
 ## Completado en la sesión de Windows (2026-11-23)
 
@@ -185,6 +185,17 @@ Bugs resueltos:
 - **Tests:** `clipcore-storage` 1 → 10 (+9: borrado completo, `.clip` suelto, ficheros ausentes, rutas fuera de la carpeta incluida la relativa `..`, la BD y extensiones ajenas nunca se tocan, id desconocido, `get_clip`, `resolve_clip_file`, `clip_dir`).
 - **Verificado en la app real** (build debug, BD y carpeta temporales, WebView2 con depuración remota): el clip MP4 carga con `readyState` 4, duración 4.6 s, 1920×1080, sin error; seek a 1.5 s funciona (rangos HTTP del protocolo); borrar desde el reproductor elimina el `.mp4` y su `.clip` hermano y deja intactos los demás ficheros; el `.clip` antiguo muestra el mensaje sin vídeo; Escape cierra; cancelar no borra; sin excepciones JS.
 - `cargo test --workspace`: **172 tests**, 0 fallos (163 previos + 9).
+## Instalador NSIS y arranque del motor (M10, 2026-11-23)
+
+- `tauri.conf.json`: `bundle.targets = ["nsis"]`, `publisher = "ClipCore"`, `installMode = currentUser`, WebView2 `downloadBootstrapper` silencioso.
+- `tauri.installer.conf.json` (overlay): `externalBin = ["binaries/clipcore-engine"]`. Va en overlay para que `cargo check`/`cargo test` no exijan el sidecar en clones limpios (ADR-015).
+- `scripts/build-installer.ps1`: compila el engine en release, copia el sidecar a `apps/clipcore-desktop/binaries/clipcore-engine-x86_64-pc-windows-msvc.exe`, instala `tauri-cli ^2` si falta, ejecuta `cargo tauri build --bundles nsis` y copia el resultado a `dist/`.
+- Instalador generado: `dist/ClipCore_0.1.0_x64-setup.exe` (3.08 MB). No instalado en el sistema.
+- Dashboard: `engine_launcher.rs` sondea el pipe (750 ms); si no responde, lanza `clipcore-engine.exe` hermano del exe con `--pipe`, `CREATE_NO_WINDOW`, sin matarlo al cerrar. Tests de resolución de ruta (+5).
+- `.gitignore`: sidecar `binaries/*.exe`, `dist/`, `*-setup.exe`, `*.msi`.
+- Pendiente: autoarranque con Windows, firma de código, bandeja/control del motor.
+
+`cargo test --workspace` → **168 tests**, 0 fallos, sin warnings (163 + 5 nuevos).
 
 ## Bloqueos / deuda conocida
 
@@ -194,11 +205,12 @@ Bugs resueltos:
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Audio: sin AAC, sin muxado y sin integrar en el engine; `clipcore-audio` no tiene reconexión si el dispositivo desaparece. El camino hardware async del encoder está sin implementar.
 - Reproductor: sin miniaturas; los FPS mostrados son los configurados, no los medidos del MP4.
-- El instalador (MSI/NSIS) no se ha generado todavía.
+- El instalador NSIS no está firmado (SmartScreen avisa) y no hay auto-update.
+- El motor no tiene control desde la UI ni bandeja: se detiene desde el Administrador de tareas. No se arranca con Windows.
 
 ## Próxima acción concreta
 
 1. **M3:** AAC, muxado de audio e integración de la captura WASAPI en el engine.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV).
 3. Pausar captura/codificación en `Ready`.
-4. Build de instalador y auto-update (M10).
+4. M10: autoarranque con Windows (clave `HKCU\...\Run`, toggle en Ajustes), y firma del instalador.
