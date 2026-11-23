@@ -9,7 +9,7 @@
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
 | M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, zero-copy GPU, captura por aplicación. |
 | M2 — Codificación H.264 | 🟡 Software integrado | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT") + contrato ADR-008. Pendiente: camino hardware async (NVENC/AMF/QSV), muxer MP4. |
-| M3 — Audio WASAPI | ⬜ Pendiente | Loopback + micrófono + audio por proceso. |
+| M3 — Audio WASAPI | 🟡 Captura hecha | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-009). Pendiente: AAC, muxado, integración en el engine, audio por proceso. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
 | M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Pendiente: selector de fuente que reinicie el pipeline, reproductor de clips. |
@@ -65,11 +65,12 @@ cargo test --workspace
 | clipcore-capture | 1 |
 | clipcore-encoder | 2 |
 | clipcore-encoder-win | 5 |
+| clipcore-audio (unit + wasapi) | 14 |
 | clipcore-media | 1 |
 | clipcore-performance | 0 (re-export; 4 tests viven en common) |
 | clipcore-ui-components | 2 |
 | clipcore-test-support | 1 |
-| **Total** | **93** |
+| **Total** | **107** |
 
 También validado:
 
@@ -86,9 +87,20 @@ También validado:
 - `clipcore-capture-win::HighResTimer` (`timeBeginPeriod(1)`) para sostener 60 fps con polling.
 - Medición (release, 1920x1080, RTX 3060 / pantalla 143 Hz, escritorio mayormente estático, objetivo 60 fps / 16 Mbps): ~57 frames/s codificados (CFR, repitiendo el último frame con fuente inactiva), ~20 frames reales/s entregados por WGC, 0 encodes lentos; bitrate real ~1.9 Mbps por el contenido casi estático.
 
+## Audio WASAPI, parte 1 (2026-11-23)
+
+- `clipcore-audio` (Windows-only, ADR-009):
+  - `list_devices(DeviceKind::{Render, Capture})`: id, nombre amigable y marca de predeterminado.
+  - `AudioCapture::start(AudioSource::{SystemLoopback, Microphone, Device(id)})` → `(captura, Receiver<AudioChunk>)`.
+  - Modo compartido, pedido f32 48 kHz estéreo con conversión automática; si el dispositivo lo rechaza, formato del mix convertido a f32 en CPU.
+  - Hilo propio con modo evento; `stop()` y `Drop` lo detienen y lo unen.
+  - `pts_ns` desde la posición QPC de `GetBuffer` (dominio QPC).
+- Verificado en esta máquina: 2 dispositivos de salida y 1 de captura detectados; loopback con un sonido reproducido entregó audio no silencioso (pico ≈ 0.25); el micrófono entregó ~48 chunks en 0.5 s.
+- El loopback sin sonido no entrega paquetes (esperado); el crate no sintetiza silencio.
+
 ## Pruebas ejecutadas (tras la integración)
 
-`cargo test --workspace` → **93 tests**, 0 fallos (incluye `clipcore-encoder-win` 5, `clipcore-engine` 14 unit + `ipc_server` + `pipeline_real` con captura real).
+`cargo test --workspace` → **107 tests**, 0 fallos (incluye `clipcore-audio` 14, `clipcore-encoder-win` 5, `clipcore-engine` 14 unit + `ipc_server` + `pipeline_real` con captura real).
 
 ## Contratos actualizados
 
@@ -102,7 +114,7 @@ También validado:
 
 - El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy); no hay audio.
 - Los clips son `.clip` (formato binario propio), no MP4; falta el muxer real.
-- `clipcore-audio` sigue siendo un stub; el camino hardware async del encoder está sin implementar.
+- Audio: sin AAC, sin muxado y sin integrar en el engine; `clipcore-audio` no tiene reconexión si el dispositivo desaparece. El camino hardware async del encoder está sin implementar.
 - `Reconfigure` por IPC no reinicia el pipeline; borrar un clip no elimina su `.h264`.
 - El hotkey es interno del WebView; falta `RegisterHotKey` global.
 - El instalador (MSI/NSIS) no se ha generado todavía.
@@ -110,7 +122,7 @@ También validado:
 
 ## Próxima acción concreta
 
-1. **M3:** audio WASAPI (loopback + micrófono) y su muxing.
+1. **M3:** AAC, muxado de audio e integración de la captura WASAPI en el engine.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV) y muxer MP4.
 3. Reiniciar el pipeline en `Reconfigure` y pausar captura/codificación en `Ready`.
 4. Añadir hotkey global y build de instalador (M10).
