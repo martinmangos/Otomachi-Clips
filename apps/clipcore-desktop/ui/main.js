@@ -7,6 +7,7 @@ const state = {
   status: null,
   config: null,
   sources: [],
+  encoders: [],
   activeSource: null,
   switchingSource: false,
   clips: [],
@@ -16,6 +17,14 @@ const state = {
   polling: false,
   loadedOnce: false,
 };
+
+/* Codec names: [dashboard, settings select]. */
+const CODEC_LABELS = {
+  h264: ["H.264", "H.264"],
+  hevc: ["HEVC", "HEVC (H.265)"],
+  av1: ["AV1", "AV1"],
+};
+const CODEC_EXTENSIONS = { hevc: "HEVC Video Extensions", av1: "AV1 Video Extension" };
 
 /* Resolves the pending confirmation dialog, if any. */
 let pendingConfirm = null;
@@ -113,6 +122,7 @@ function setOnline(online, error) {
     state.loadedOnce = true;
     refreshConfig();
     refreshSources();
+    refreshEncoders();
     refreshClips();
     refreshConnectionInfo();
   }
@@ -143,7 +153,7 @@ function renderStatus(status) {
   $("stat-bitrate").textContent = `${(status.bitrate_kbps / 1000).toFixed(1)} Mbps`;
   $("stat-duration").textContent = fmtDuration(status.replay_duration_seconds);
   $("stat-encoder").textContent = status.encoder
-    ? `Encoder: ${status.encoder} (${status.encoder_hardware ? "hardware" : "CPU"})`
+    ? `Encoder: ${status.codec ? `${(CODEC_LABELS[status.codec] || [status.codec])[0]} · ` : ""}${status.encoder} (${status.encoder_hardware ? "hardware" : "CPU"})`
     : "Encoder: —";
   const problem = $("engine-problem");
   problem.textContent = status.last_error || "";
@@ -192,8 +202,35 @@ async function refreshConfig() {
     $("set-bitrate").value = config.target_bitrate_kbps;
     $("set-duration").textContent = fmtDuration(config.replay_duration_seconds);
     $("set-output").textContent = config.output_path;
+    renderCodecSelect();
   } catch {
     // The engine may be offline; settings stay at their last values.
+  }
+}
+
+/* Lists only codecs with a hardware encoder; the configured one is always shown so the select never lies. */
+function renderCodecSelect() {
+  const select = $("set-codec");
+  const current = state.config?.video_codec || "h264";
+  select.innerHTML = "";
+  for (const [codec, [, label]] of Object.entries(CODEC_LABELS)) {
+    const hardware = state.encoders.find((e) => e.codec === codec && e.hardware);
+    if (!hardware && codec !== current) continue;
+    const option = document.createElement("option");
+    option.value = codec;
+    option.textContent = `${label} — ${hardware ? hardware.name : "sin encoder hardware"}`;
+    select.appendChild(option);
+  }
+  select.value = current;
+  select.disabled = !state.online || select.options.length === 0;
+}
+
+async function refreshEncoders() {
+  try {
+    state.encoders = await api("get_encoders");
+    renderCodecSelect();
+  } catch {
+    // ignore while offline
   }
 }
 
@@ -405,10 +442,17 @@ async function applySettings(event) {
   event.preventDefault();
   const fps = Number($("set-fps").value);
   const bitrateKbps = Number($("set-bitrate").value);
+  const codec = $("set-codec").value || null;
+  const codecChanged = codec && codec !== (state.config?.video_codec || "h264");
 
   try {
-    renderStatus(await api("reconfigure", { fps, bitrateKbps }));
-    toast("Settings applied", "ok");
+    renderStatus(await api("reconfigure", { fps, bitrateKbps, codec }));
+    toast(
+      codecChanged
+        ? `Códec cambiado a ${CODEC_LABELS[codec][0]}: captura reiniciada y buffer vaciado`
+        : "Settings applied",
+      "ok",
+    );
     await refreshConfig();
   } catch (error) {
     toast(String(error), "err");
@@ -670,11 +714,23 @@ $("player-video").addEventListener("loadedmetadata", () => {
     $("fact-resolution").textContent = `${video.videoWidth}×${video.videoHeight}`;
   }
 });
-$("player-video").addEventListener("error", () => {
+$("player-video").addEventListener("error", async () => {
   const video = $("player-video");
-  if (!video.getAttribute("src") || video.dataset.clipId !== state.player?.id) return;
+  const id = video.dataset.clipId;
+  if (!video.getAttribute("src") || id !== state.player?.id) return;
   video.hidden = true;
   setPlayerMessage("No se pudo reproducir este clip. El fichero puede estar incompleto o dañado.");
+  // HEVC/AV1 need a Microsoft Store extension to decode; say so when that is the clip's codec.
+  try {
+    const { codec } = await api("clip_file_info", { id });
+    if (CODEC_EXTENSIONS[codec] && state.player?.id === id) {
+      setPlayerMessage(
+        `Este clip es ${CODEC_LABELS[codec][0]}; instala la extensión «${CODEC_EXTENSIONS[codec]}» de Microsoft Store para reproducirlo. Puedes abrirlo desde «Mostrar en carpeta».`,
+      );
+    }
+  } catch {
+    // keep the generic message
+  }
 });
 document.querySelectorAll("[data-close-player]").forEach((node) => {
   node.addEventListener("click", closePlayer);

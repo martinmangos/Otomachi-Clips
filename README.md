@@ -104,6 +104,8 @@ audio_enabled = true
 
 `output_dir` solo aparece si se ha configurado; sin él se usa la carpeta de clips por defecto.
 
+El códec de vídeo (`video_codec = "h264" | "hevc" | "av1"`, por defecto `h264`) se elige en Settings; solo se ofrecen los códecs con encoder por hardware en el PC. Los clips HEVC/AV1 necesitan las extensiones «HEVC Video Extensions» / «AV1 Video Extension» de Microsoft Store para reproducirse (ADR-021).
+
 ## Qué funciona hoy
 
 - Buffer circular con índice temporal, evicción FIFO/edad y snapshots (`clipcore-replay`).
@@ -115,11 +117,12 @@ audio_enabled = true
 
 ## Limitaciones actuales
 
-- Captura real con WGC y codificacion H.264 por Media Foundation (**encoder software**; sin aceleracion por hardware todavia). `--simulated` mantiene el ticker simulado.
-- Los clips se guardan como `.clip` v2 (contenedor binario propio) mas un `.h264` Annex-B reproducible con `ffplay`/VLC; no hay MP4 hasta integrar el muxer.
-- Sin audio: `clipcore-audio` es un stub.
+- Encoders por hardware vía Media Foundation (H.264, HEVC, AV1). Solo probado en NVIDIA RTX 3060 (H.264 y HEVC); AMD, Intel y AV1 sin probar. La CPU solo se usa con `allow_software_encoder` (solo H.264).
+- Copia de cada frame GPU→CPU y conversión BGRA→NV12 en CPU (sin ruta zero-copy).
+- Audio: solo audio del sistema (loopback); sin micrófono en el motor ni audio por aplicación.
+- Cada clip se guarda como `.mp4` y además como `.clip` (formato interno).
 - Hotkey global `Ctrl+Shift+F9` en el engine: guarda el replay con el juego enfocado y sin dashboard (`--hotkey <COMBO>` / `--no-hotkey`). Si la combinación ya está en uso, el motor lo registra en el log y sigue sin hotkey.
-- `Reconfigure` por IPC cambia los valores mostrados pero no reinicia el encoder en marcha.
+- Sin protección de instancia única en el dashboard.
 
 ## Estructura
 

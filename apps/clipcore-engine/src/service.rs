@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clipcore_common::{
     ClipCoreError, ClipMetadata, Codec, EngineConfig, EngineState, TransitionError,
 };
-use clipcore_ipc::{CaptureSourceInfo, EngineStatus, SourceKind};
+use clipcore_ipc::{CaptureSourceInfo, EncoderEntry, EngineStatus, SourceKind};
 use clipcore_media::{AudioTrackConfig, Mp4Writer};
 use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
 use clipcore_storage::StorageManager;
@@ -111,6 +111,8 @@ pub struct EngineService {
     /// File that receives the config after successful IPC changes. `None`
     /// disables saving (see [`Self::set_config_path`]).
     config_path: Option<PathBuf>,
+    /// Video encoder enumeration; replaced in tests.
+    list_encoders: fn() -> Vec<EncoderEntry>,
 }
 
 impl EngineService {
@@ -161,6 +163,7 @@ impl EngineService {
             recovery_token: 0,
             runner: None,
             config_path: None,
+            list_encoders: real_encoders,
         })
     }
 
@@ -259,7 +262,8 @@ impl EngineService {
 
         if self.real_pipeline {
             let (fps, bitrate) = (self.config.target_fps, self.config.target_bitrate_kbps);
-            if self.restart_pipeline(source_id, fps, bitrate)? {
+            let codec = self.config.video_codec;
+            if self.restart_pipeline(source_id, fps, bitrate, codec)? {
                 self.cancel_recovery();
             }
         } else if !self.sources().iter().any(|s| s.id == source_id) {
@@ -282,9 +286,12 @@ impl EngineService {
         source_id: &str,
         fps: u32,
         bitrate_kbps: u32,
+        codec: Codec,
     ) -> Result<bool, ClipCoreError> {
         match self.runner.as_mut() {
-            Some(runner) => runner.restart(source_id, fps, bitrate_kbps).map(|()| true),
+            Some(runner) => runner
+                .restart(source_id, fps, bitrate_kbps, codec)
+                .map(|()| true),
             None => Ok(false),
         }
     }
@@ -365,6 +372,27 @@ impl EngineService {
             encoder: self.encoder.as_ref().map(|(name, _)| name.clone()),
             encoder_hardware: self.encoder.as_ref().map(|(_, hw)| *hw),
             last_error: self.last_error.clone(),
+            codec: self
+                .encoder
+                .as_ref()
+                .map(|_| self.stream_codec.as_str().to_string()),
+        }
+    }
+
+    /// Video encoders offered to the UI, per codec.
+    ///
+    /// With the real pipeline these are the MFTs on this PC; otherwise (simulated
+    /// mode) a fixed H.264 entry, like the placeholder sources.
+    pub fn encoders(&self) -> Vec<EncoderEntry> {
+        if self.real_pipeline {
+            (self.list_encoders)()
+        } else {
+            vec![EncoderEntry {
+                codec: Codec::H264.as_str().to_string(),
+                name: "Simulated H.264 encoder".to_string(),
+                hardware: false,
+                vendor: "Software".to_string(),
+            }]
         }
     }
 
@@ -376,6 +404,7 @@ impl EngineService {
             replay_duration_seconds: self.config.replay_duration_seconds,
             output_path: self.output_dir.to_string_lossy().into_owned(),
             capture_source_id: self.capture_source_id.clone(),
+            video_codec: self.config.video_codec.as_str().to_string(),
         }
     }
 
@@ -701,7 +730,8 @@ impl EngineService {
         rec.attempts += 1;
         let source_id = self.capture_source_id.clone();
         let (fps, bitrate) = (self.config.target_fps, self.config.target_bitrate_kbps);
-        match self.restart_pipeline(&source_id, fps, bitrate) {
+        let codec = self.config.video_codec;
+        match self.restart_pipeline(&source_id, fps, bitrate, codec) {
             Ok(_) => {
                 // New stream, new pts timeline (ADR-016): drop the old one's buffers.
                 let last_error = self.last_error.take();
@@ -898,13 +928,22 @@ impl EngineService {
         })
     }
 
-    /// Apply new FPS/bitrate settings at runtime.
+    /// Apply new FPS/bitrate/codec settings at runtime.
     ///
     /// With the real pipeline the encoder runs with fixed settings, so the
     /// pipeline is restarted with the new values and the buffer is cleared
     /// (the new stream restarts its timestamps). On failure the previous
     /// settings and pipeline stay in place.
-    pub fn reconfigure(&mut self, fps: u32, bitrate_kbps: u32) -> Result<(), ClipCoreError> {
+    ///
+    /// `codec` is a wire name (`h264`, `hevc`, `av1`); `None` keeps the current
+    /// one. Switching to HEVC/AV1 requires a hardware encoder on this PC
+    /// (ADR-021); unknown names are rejected.
+    pub fn reconfigure(
+        &mut self,
+        fps: u32,
+        bitrate_kbps: u32,
+        codec: Option<&str>,
+    ) -> Result<(), ClipCoreError> {
         if fps == 0 || fps > 240 {
             return Err(ClipCoreError::Config(
                 clipcore_common::ConfigError::InvalidFps(fps),
@@ -916,13 +955,35 @@ impl EngineService {
             ));
         }
 
+        let codec = match codec {
+            None => self.config.video_codec,
+            Some(name) => Codec::parse(name).ok_or_else(|| {
+                ClipCoreError::Unsupported(format!(
+                    "unknown video codec \"{name}\" (expected h264, hevc or av1)"
+                ))
+            })?,
+        };
+        // Only H.264 has a CPU fallback; the others need a hardware MFT.
+        if codec != self.config.video_codec
+            && codec != Codec::H264
+            && !self
+                .encoders()
+                .iter()
+                .any(|e| e.hardware && e.codec == codec.as_str())
+        {
+            return Err(ClipCoreError::Unsupported(format!(
+                "no hardware {} encoder on this PC",
+                codec.as_str()
+            )));
+        }
+
         let was_capturing = self.is_recording();
         if was_capturing {
             self.transition(EngineState::Reconfiguring)?;
         }
 
         let source_id = self.capture_source_id.clone();
-        match self.restart_pipeline(&source_id, fps, bitrate_kbps) {
+        match self.restart_pipeline(&source_id, fps, bitrate_kbps, codec) {
             Ok(restarted) => {
                 if restarted {
                     self.cancel_recovery();
@@ -939,12 +1000,18 @@ impl EngineService {
 
         self.config.target_fps = fps;
         self.config.target_bitrate_kbps = bitrate_kbps;
+        self.config.video_codec = codec;
 
         if was_capturing {
             self.transition(EngineState::Capturing)?;
         }
 
-        info!(fps, bitrate_kbps, "engine reconfigured");
+        info!(
+            fps,
+            bitrate_kbps,
+            codec = codec.as_str(),
+            "engine reconfigured"
+        );
         Ok(())
     }
 
@@ -953,6 +1020,30 @@ impl EngineService {
         self.state = target;
         Ok(())
     }
+}
+
+/// Every video encoder MFT on this PC, for all codecs. A codec whose
+/// enumeration fails is skipped (logged).
+#[cfg(windows)]
+fn real_encoders() -> Vec<EncoderEntry> {
+    let mut out = Vec::new();
+    for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+        match clipcore_encoder_win::list_video_encoders(codec) {
+            Ok(list) => out.extend(list.into_iter().map(|e| EncoderEntry {
+                codec: codec.as_str().to_string(),
+                name: e.name,
+                hardware: e.hardware,
+                vendor: format!("{:?}", e.vendor),
+            })),
+            Err(err) => warn!(codec = codec.as_str(), "encoder enumeration failed: {err}"),
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn real_encoders() -> Vec<EncoderEntry> {
+    Vec::new()
 }
 
 fn replay_capacity(config: &EngineConfig) -> usize {
@@ -1208,16 +1299,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut service = EngineService::new(EngineConfig::default(), dir.path()).unwrap();
 
-        assert!(service.reconfigure(144, 20_000).is_ok());
+        assert!(service.reconfigure(144, 20_000, None).is_ok());
         assert_eq!(service.status().fps, 144);
         assert_eq!(service.status().bitrate_kbps, 20_000);
 
-        assert!(service.reconfigure(0, 20_000).is_err());
-        assert!(service.reconfigure(60, 10).is_err());
+        assert!(service.reconfigure(0, 20_000, None).is_err());
+        assert!(service.reconfigure(60, 10, None).is_err());
     }
 
-    /// (source_id, fps, bitrate_kbps) of every accepted restart.
-    type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, u32, u32)>>>;
+    /// (source_id, fps, bitrate_kbps, codec) of every accepted restart.
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, u32, u32, Codec)>>>;
 
     struct FakeRunner {
         calls: Calls,
@@ -1233,6 +1324,7 @@ mod tests {
             source_id: &str,
             fps: u32,
             bitrate_kbps: u32,
+            codec: Codec,
         ) -> Result<(), ClipCoreError> {
             if self.fail_source.as_deref() == Some(source_id)
                 || self.fail_bitrate == Some(bitrate_kbps)
@@ -1242,7 +1334,7 @@ mod tests {
             self.calls
                 .lock()
                 .unwrap()
-                .push((source_id.to_string(), fps, bitrate_kbps));
+                .push((source_id.to_string(), fps, bitrate_kbps, codec));
             self.generation += 1;
             Ok(())
         }
@@ -1374,7 +1466,7 @@ mod tests {
         service.set_source("monitor:1").unwrap();
         assert_eq!(
             calls.lock().unwrap().as_slice(),
-            &[("monitor:1".to_string(), 30, 16_000)]
+            &[("monitor:1".to_string(), 30, 16_000, Codec::H264)]
         );
         assert_eq!(service.capture_generation(), 1);
         assert_eq!(service.ipc_config().capture_source_id, "monitor:1");
@@ -1382,6 +1474,83 @@ mod tests {
         assert!(service.set_source("window:99").is_err());
         assert_eq!(service.ipc_config().capture_source_id, "monitor:1");
         assert_eq!(service.capture_generation(), 1);
+    }
+
+    fn fake_encoders() -> Vec<EncoderEntry> {
+        let entry = |codec: &str, hardware| EncoderEntry {
+            codec: codec.to_string(),
+            name: format!("fake {codec}"),
+            hardware,
+            vendor: "Nvenc".to_string(),
+        };
+        // HEVC: hardware. AV1: software only (must not be accepted). H.264: CPU only.
+        vec![
+            entry("h264", false),
+            entry("hevc", true),
+            entry("av1", false),
+        ]
+    }
+
+    #[test]
+    fn codec_change_restarts_pipeline_with_new_codec_and_rejects_bad_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        service.list_encoders = fake_encoders;
+        service.set_source("monitor:0").unwrap();
+        service.start_replay().unwrap();
+        assert_eq!(service.config().video_codec, Codec::H264);
+
+        service.reconfigure(30, 16_000, Some("hevc")).unwrap();
+        assert_eq!(calls.lock().unwrap().last().unwrap().3, Codec::Hevc);
+        assert_eq!(service.config().video_codec, Codec::Hevc);
+        assert_eq!(service.state(), EngineState::Capturing);
+        assert_eq!(
+            service.status().buffer_usage_percent,
+            0.0,
+            "buffers cleared"
+        );
+
+        // A later reconfigure without codec keeps HEVC, also across a recovery restart.
+        service.reconfigure(60, 8_000, None).unwrap();
+        assert_eq!(calls.lock().unwrap().last().unwrap().3, Codec::Hevc);
+        service.set_source("monitor:1").unwrap();
+        assert_eq!(calls.lock().unwrap().last().unwrap().3, Codec::Hevc);
+
+        // Rejected: unknown name, codec without hardware encoder. Nothing restarts.
+        let restarts = calls.lock().unwrap().len();
+        assert!(matches!(
+            service.reconfigure(60, 8_000, Some("vp9")),
+            Err(ClipCoreError::Unsupported(m)) if m.contains("vp9")
+        ));
+        assert!(matches!(
+            service.reconfigure(60, 8_000, Some("av1")),
+            Err(ClipCoreError::Unsupported(m)) if m.contains("no hardware av1")
+        ));
+        assert_eq!(calls.lock().unwrap().len(), restarts);
+        assert_eq!(service.config().video_codec, Codec::Hevc);
+        assert_eq!(service.state(), EngineState::Capturing);
+
+        // H.264 is always allowed (CPU fallback rule lives in the pipeline).
+        service.reconfigure(60, 8_000, Some("h264")).unwrap();
+        assert_eq!(service.config().video_codec, Codec::H264);
+    }
+
+    #[test]
+    fn status_reports_active_stream_codec() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        assert_eq!(service.status().codec, None);
+        service.handle_pipeline_event(PipelineEvent::Stream(crate::pipeline::StreamInfo {
+            width: 640,
+            height: 360,
+            codec: Codec::Hevc,
+            codec_config: None,
+            backend: "test".into(),
+            hardware: true,
+        }));
+        assert_eq!(service.status().codec.as_deref(), Some("hevc"));
     }
 
     #[test]
@@ -1393,16 +1562,16 @@ mod tests {
         service.set_source("monitor:0").unwrap();
         service.start_replay().unwrap();
 
-        service.reconfigure(60, 8_000).unwrap();
+        service.reconfigure(60, 8_000, None).unwrap();
         assert_eq!(
             calls.lock().unwrap().last().unwrap(),
-            &("monitor:0".to_string(), 60, 8_000)
+            &("monitor:0".to_string(), 60, 8_000, Codec::H264)
         );
         assert_eq!(service.status().fps, 60);
         assert_eq!(service.state(), EngineState::Capturing);
 
         // Refused restart: settings unchanged, still capturing.
-        assert!(service.reconfigure(30, 1_234).is_err());
+        assert!(service.reconfigure(30, 1_234, None).is_err());
         assert_eq!(service.status().fps, 60);
         assert_eq!(service.status().bitrate_kbps, 8_000);
         assert_eq!(service.state(), EngineState::Capturing);
@@ -1996,13 +2165,13 @@ mod tests {
         let mut service = EngineService::new(small_config(), dir.path()).unwrap();
 
         // No path configured: nothing is written.
-        service.reconfigure(50, 9_000).unwrap();
+        service.reconfigure(50, 9_000, None).unwrap();
         service.persist_config();
         assert!(!config_path.exists());
 
         service.set_config_path(Some(config_path.clone()));
         service.set_source("window:desktop").unwrap();
-        service.reconfigure(60, 12_000).unwrap();
+        service.reconfigure(60, 12_000, None).unwrap();
         service.persist_config();
 
         let (saved, _) = EngineConfig::load_or_default(&config_path).unwrap();

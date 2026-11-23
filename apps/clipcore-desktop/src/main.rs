@@ -14,9 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use clipcore_common::ClipMetadata;
 use clipcore_ipc::{
-    CaptureSourceInfo, EngineStatus, IpcMessage, MessageType, get_active_source_request,
-    get_config_request, get_engine_status_request, get_sources_request, reconfigure_request,
-    save_replay_request, set_source_request, shutdown_engine_request, stop_capture_request,
+    CaptureSourceInfo, EncoderEntry, EngineStatus, IpcMessage, MessageType,
+    get_active_source_request, get_config_request, get_encoders_request, get_engine_status_request,
+    get_sources_request, reconfigure_request, save_replay_request, set_source_request,
+    shutdown_engine_request, stop_capture_request,
 };
 use clipcore_storage::{StorageManager, default_clip_dir, default_config_path, default_db_path};
 use serde::Serialize;
@@ -68,6 +69,8 @@ struct DeleteClipDto {
 #[derive(Debug, Serialize)]
 struct ClipFileInfoDto {
     size_bytes: u64,
+    /// `"h264"`, `"hevc"`, `"av1"` or `"unknown"` (read from the MP4 sample entry).
+    codec: &'static str,
 }
 
 #[cfg(windows)]
@@ -151,12 +154,23 @@ async fn get_sources(state: State<'_, AppState>) -> Result<Vec<CaptureSourceInfo
 }
 
 #[tauri::command]
+async fn get_encoders(state: State<'_, AppState>) -> Result<Vec<EncoderEntry>, String> {
+    let message = get_encoders_request(next_sequence());
+    match call(&state.pipe_name, message).await? {
+        MessageType::EncodersResponse(list) => Ok(list),
+        other => Err(format!("unexpected engine response: {other:?}")),
+    }
+}
+
+/// Applies fps/bitrate and, when given, the video codec (restarts the engine pipeline).
+#[tauri::command]
 async fn reconfigure(
     state: State<'_, AppState>,
     fps: u32,
     bitrate_kbps: u32,
+    codec: Option<String>,
 ) -> Result<EngineStatus, String> {
-    let message = reconfigure_request(next_sequence(), fps, bitrate_kbps);
+    let message = reconfigure_request(next_sequence(), fps, bitrate_kbps, codec);
     expect_status(call(&state.pipe_name, message).await?)
 }
 
@@ -258,7 +272,37 @@ async fn clip_file_info(state: State<'_, AppState>, id: String) -> Result<ClipFi
     let metadata = std::fs::metadata(&path).map_err(|err| err.to_string())?;
     Ok(ClipFileInfoDto {
         size_bytes: metadata.len(),
+        codec: sniff_codec(&path),
     })
+}
+
+/// How much of the file end is searched: the `moov` box (sample entries) is written last.
+const MOOV_TAIL_BYTES: u64 = 4 << 20;
+
+fn sniff_codec(path: &Path) -> &'static str {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(MOOV_TAIL_BYTES)))?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail)?;
+        Ok(tail)
+    };
+    read().map_or("unknown", |tail| codec_of_tail(&tail))
+}
+
+fn codec_of_tail(tail: &[u8]) -> &'static str {
+    let has = |needle: &[u8]| tail.windows(4).any(|w| w == needle);
+    if has(b"hvcC") {
+        "hevc"
+    } else if has(b"av1C") {
+        "av1"
+    } else if has(b"avcC") {
+        "h264"
+    } else {
+        "unknown"
+    }
 }
 
 #[tauri::command]
@@ -361,6 +405,7 @@ fn main() {
             save_replay,
             get_config,
             get_sources,
+            get_encoders,
             reconfigure,
             set_source,
             get_active_source,
@@ -375,4 +420,17 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipCore desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::codec_of_tail;
+
+    #[test]
+    fn codec_comes_from_the_sample_entry_config_box() {
+        assert_eq!(codec_of_tail(b"..stsd..hvc1..hvcC.."), "hevc");
+        assert_eq!(codec_of_tail(b"..stsd..av01..av1C.."), "av1");
+        assert_eq!(codec_of_tail(b"..stsd..avc1..avcC.."), "h264");
+        assert_eq!(codec_of_tail(b"nothing"), "unknown");
+    }
 }

@@ -25,6 +25,26 @@ pub enum Codec {
     Av1,
 }
 
+impl Codec {
+    /// Wire name, same as the serde form.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Codec::H264 => "h264",
+            Codec::Hevc => "hevc",
+            Codec::Av1 => "av1",
+        }
+    }
+
+    /// Parses a wire name (`"h264"`, `"hevc"`, `"av1"`); anything else is `None`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [Codec::H264, Codec::Hevc, Codec::Av1]
+            .into_iter()
+            .find(|c| c.as_str() == name)
+    }
+}
+
 /// Rate control mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RateControl {

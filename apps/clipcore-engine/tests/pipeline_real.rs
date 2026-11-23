@@ -42,6 +42,7 @@ async fn real_pipeline_saves_playable_mp4() {
             // This test checks the video path only; see `av_real.rs` for audio.
             audio: false,
             allow_software_encoder: false,
+            codec: clipcore_common::Codec::H264,
         },
         tx,
         1,

@@ -256,6 +256,11 @@ Bugs resueltos:
 - Verificado en esta PC (RTX 3060): NVIDIA HEVC hardware → MP4 → `ffprobe` `codec_name=hevc`, 640x360, 60 frames; `ffmpeg` sin errores. Sin encoder AV1 (Ampere): tests omitidos con motivo.
 - No verificado: AV1 de extremo a extremo, AMD e Intel (HEVC/AV1). Reproducir HEVC en Windows requiere "HEVC Video Extensions".
 
+## Selección de códec (fase B, 2026-11-23)
+- `EngineConfig.video_codec` (TOML, `h264` por defecto; ficheros antiguos cargan igual) -> `PipelineConfig.codec` -> `CaptureRunner::restart(.., codec)`. IPC: `Reconfigure { fps, bitrate_kbps, codec: Option<String> }` (el JSON antiguo sin `codec` sigue válido), `GetEncoders`/`EncodersResponse(Vec<EncoderEntry>)`, `EngineStatus.codec` y `ipc::EngineConfig.video_codec`. Códec desconocido o sin encoder hardware => `ErrorResponse`. Cambiar el códec reinicia el pipeline, vacía buffers y se guarda.
+- UI: Settings tiene un `<select>` solo con códecs con encoder hardware (más el configurado); el dashboard muestra `HEVC · <MFT> (hardware)`; el reproductor explica que HEVC/AV1 necesitan la extensión de Microsoft Store (el códec del clip se lee del `hvcC`/`av1C` del MP4 solo cuando falla la reproducción).
+- Verificado: `apps/clipcore-engine/tests/hevc_real.rs` (WGC -> NVIDIA HEVC -> MP4 -> `ffprobe` `codec_name=hevc` + `ffmpeg` sin errores). No verificado: UI con clics, AMD/Intel, AV1.
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.

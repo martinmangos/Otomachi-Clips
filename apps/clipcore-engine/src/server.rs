@@ -72,17 +72,21 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
             }
         }
 
-        MessageType::Reconfigure { fps, bitrate_kbps } => {
-            match service.reconfigure(fps, bitrate_kbps) {
-                Ok(()) => {
-                    service.persist_config();
-                    MessageType::EngineStatusResponse(service.status())
-                }
-                Err(err) => MessageType::ErrorResponse {
-                    message: err.to_string(),
-                },
+        MessageType::GetEncoders => MessageType::EncodersResponse(service.encoders()),
+
+        MessageType::Reconfigure {
+            fps,
+            bitrate_kbps,
+            codec,
+        } => match service.reconfigure(fps, bitrate_kbps, codec.as_deref()) {
+            Ok(()) => {
+                service.persist_config();
+                MessageType::EngineStatusResponse(service.status())
             }
-        }
+            Err(err) => MessageType::ErrorResponse {
+                message: err.to_string(),
+            },
+        },
 
         // Response variants are not valid requests.
         other => MessageType::ErrorResponse {

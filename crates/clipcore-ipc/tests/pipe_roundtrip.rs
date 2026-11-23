@@ -52,6 +52,7 @@ async fn named_pipe_request_response_roundtrip() {
                 encoder: None,
                 encoder_hardware: None,
                 last_error: None,
+                codec: None,
             }),
             String::new(),
         );

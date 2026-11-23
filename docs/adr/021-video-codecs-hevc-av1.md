@@ -50,3 +50,26 @@ and (RTX 40+, RX 7000+, Arc) AV1, which give smaller clips at equal quality.
   Browsers may not play HEVC at all.
 - Not covered: 10-bit/HDR, B-frames (`ctts`), the `.clip` file format still
   stores no codec id.
+
+## Addendum: selection and validation (phase B)
+- `EngineConfig.video_codec` (default `h264`, `#[serde(default)]` keeps old
+  TOML files valid) feeds `PipelineConfig.codec`; the `CaptureRunner::restart`
+  trait method takes the codec. The ADR-017 software rule is unchanged: only
+  H.264 may use the CPU encoder.
+- IPC (additive): `Reconfigure` gains `#[serde(default)] codec: Option<String>`
+  (old `{"Reconfigure":{"fps":..,"bitrate_kbps":..}}` still parses; `None` keeps
+  the current codec), `GetEncoders` / `EncodersResponse(Vec<EncoderEntry>)`,
+  `EngineStatus.codec` (active stream) and `ipc::EngineConfig.video_codec`
+  (configured, so the UI shows the right selection before a stream starts).
+- Validation at the trust boundary (`EngineService::reconfigure`): the string
+  must be `h264|hevc|av1`; a codec other than H.264 and other than the current
+  one needs a hardware encoder in `GetEncoders` data, else `Unsupported` ->
+  `ErrorResponse` and nothing restarts or is saved. A change restarts the
+  pipeline like any `Reconfigure` (ADR-009/016: buffers cleared) and persists.
+- Simulated mode (`--simulated`) offers only a fixed H.264 entry.
+- UI: Settings lists codecs with a hardware encoder (plus the configured one,
+  labelled "sin encoder hardware" if it is no longer available). The player reads
+  the codec from the MP4 (`hvcC`/`av1C` in the last 4 MiB) only when playback
+  fails, to explain that the Microsoft Store extension is missing.
+- Known limit: a persisted HEVC/AV1 whose encoder disappears (GPU swap) makes the
+  pipeline fail and enter the ADR-020 recovery until the user picks another codec.

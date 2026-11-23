@@ -172,6 +172,11 @@
                 <span>Bitrate (kbps)</span>
                 <input id="set-bitrate" type="number" min="1000" max="100000" step="500" />
               </label>
+              <label class="field">
+                <span>Códec de vídeo</span>
+                <select id="set-codec" disabled></select>
+              </label>
+              <p class="muted">Solo se ofrecen códecs con encoder por hardware en este PC. Cambiar el códec reinicia la captura y vacía el buffer. Los clips HEVC y AV1 necesitan «HEVC Video Extensions» / «AV1 Video Extension» de Microsoft Store para reproducirse en Windows y en el reproductor de la app.</p>
               <div class="field readonly">
                 <span>Replay duration</span>
                 <strong id="set-duration">—</strong>

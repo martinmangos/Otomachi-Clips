@@ -12,8 +12,8 @@ use clipcore_engine::server::run_server;
 use clipcore_engine::service::EngineService;
 use clipcore_ipc::transport::PipeClient;
 use clipcore_ipc::{
-    EngineStatus, MessageType, get_active_source_request, get_engine_status_request,
-    reconfigure_request, set_source_request,
+    EngineStatus, MessageType, get_active_source_request, get_encoders_request,
+    get_engine_status_request, reconfigure_request, set_source_request,
 };
 use tokio::sync::Mutex;
 
@@ -79,7 +79,7 @@ async fn ipc_changes_persist_and_survive_restart() {
     assert_eq!(outcome, LoadOutcome::Missing);
 
     let reply = client
-        .request(&reconfigure_request(1, 30, 9_000))
+        .request(&reconfigure_request(1, 30, 9_000, None))
         .await
         .expect("reconfigure request");
     assert_eq!(status_of(reply.message_type).fps, 30);
@@ -95,7 +95,7 @@ async fn ipc_changes_persist_and_survive_restart() {
 
     // A rejected change is answered with an error and must not reach the file.
     let reply = client
-        .request(&reconfigure_request(3, 0, 9_000))
+        .request(&reconfigure_request(3, 0, 9_000, None))
         .await
         .expect("invalid reconfigure request");
     assert!(matches!(
@@ -134,5 +134,44 @@ async fn ipc_changes_persist_and_survive_restart() {
         }
         other => panic!("unexpected active source response: {other:?}"),
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn codec_requests_are_validated_over_the_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let (_, mut client, server) = start_engine(&config_path, &dir.path().join("clips")).await;
+
+    // Simulated engine: only a fixed H.264 entry is offered.
+    let reply = client
+        .request(&get_encoders_request(1))
+        .await
+        .expect("encoders request");
+    match reply.message_type {
+        MessageType::EncodersResponse(list) => {
+            assert!(!list.is_empty() && list.iter().all(|e| e.codec == "h264"));
+        }
+        other => panic!("unexpected encoders response: {other:?}"),
+    }
+
+    // Unknown codec and a codec without hardware encoder are errors; nothing is saved.
+    for (seq, codec) in [(2, "vp9"), (3, "hevc")] {
+        let reply = client
+            .request(&reconfigure_request(
+                seq,
+                30,
+                9_000,
+                Some(codec.to_string()),
+            ))
+            .await
+            .expect("codec request");
+        assert!(
+            matches!(reply.message_type, MessageType::ErrorResponse { .. }),
+            "{codec} must be rejected: {:?}",
+            reply.message_type
+        );
+    }
+    assert!(!config_path.exists(), "a rejected change must not be saved");
     server.abort();
 }

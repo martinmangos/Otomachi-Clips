@@ -72,6 +72,7 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             bitrate_kbps,
             audio: true,
             allow_software_encoder: false,
+            codec: clipcore_common::Codec::H264,
         },
         tx,
         1,

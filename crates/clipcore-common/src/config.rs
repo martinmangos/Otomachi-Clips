@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::encoder::Codec;
 use crate::error::ClipCoreError;
 use crate::performance::PerformanceGovernor;
 
@@ -72,6 +73,9 @@ pub struct EngineConfig {
     /// Allow the CPU H.264 encoder when no hardware encoder works (ADR-017).
     /// Off by default: the engine fails loudly instead of silently using the CPU.
     pub allow_software_encoder: bool,
+    /// Video codec of the recorded stream (ADR-021). HEVC/AV1 need a hardware
+    /// encoder; the engine rejects them otherwise.
+    pub video_codec: Codec,
     /// Clip output directory. `None` means the default
     /// (`%USERPROFILE%\Videos\ClipCore`). `--output-dir` overrides it per session.
     pub output_dir: Option<PathBuf>,
@@ -95,6 +99,7 @@ impl Default for EngineConfig {
             capture_source_id: "monitor:0".to_string(),
             audio_enabled: true,
             allow_software_encoder: false,
+            video_codec: Codec::H264,
             output_dir: None,
         }
     }
@@ -244,6 +249,7 @@ mod tests {
             capture_source_id: "window:131350".to_string(),
             audio_enabled: false,
             allow_software_encoder: true,
+            video_codec: Codec::Hevc,
             output_dir: Some(PathBuf::from(r"D:\Clips")),
             ..EngineConfig::default()
         }
@@ -266,6 +272,7 @@ mod tests {
         assert_eq!(loaded.capture_source_id, "window:131350");
         assert!(!loaded.audio_enabled);
         assert!(loaded.allow_software_encoder);
+        assert_eq!(loaded.video_codec, Codec::Hevc);
         assert_eq!(loaded.output_dir, Some(PathBuf::from(r"D:\Clips")));
     }
 
@@ -309,6 +316,7 @@ mod tests {
         assert_eq!(config.capture_source_id, "monitor:0");
         assert!(config.audio_enabled);
         assert!(!config.allow_software_encoder);
+        assert_eq!(config.video_codec, Codec::H264, "old files keep H.264");
         assert_eq!(config.output_dir, None);
         // The file is not rewritten on load.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "target_fps = 30\n");

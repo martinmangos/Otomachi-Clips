@@ -332,6 +332,8 @@ pub struct PipelineConfig {
     pub audio: bool,
     /// Accept the CPU H.264 encoder when no hardware encoder works.
     pub allow_software_encoder: bool,
+    /// Video codec (ADR-021). Only H.264 has a CPU fallback.
+    pub codec: clipcore_common::Codec,
 }
 
 /// Longest the thread waits for a fresh frame before repeating the last one.
@@ -361,6 +363,7 @@ pub trait CaptureRunner: Send {
         source_id: &str,
         fps: u32,
         bitrate_kbps: u32,
+        codec: clipcore_common::Codec,
     ) -> Result<(), ClipCoreError>;
 
     /// Generation of the current pipeline (0 before the first start).
@@ -687,6 +690,7 @@ mod win {
             source_id: &str,
             fps: u32,
             bitrate_kbps: u32,
+            codec: clipcore_common::Codec,
         ) -> Result<(), ClipCoreError> {
             let source = validate_source(source_id)?;
             if let Some(mut old) = self.current.take() {
@@ -700,6 +704,7 @@ mod win {
                     bitrate_kbps,
                     audio: self.audio,
                     allow_software_encoder: self.allow_software_encoder,
+                    codec,
                 },
                 self.tx.clone(),
                 self.generation,
@@ -710,6 +715,7 @@ mod win {
                 source = source_id,
                 fps,
                 bitrate_kbps,
+                codec = codec.as_str(),
                 paused = self.paused.load(Ordering::SeqCst),
                 "capture pipeline started"
             );
@@ -950,8 +956,7 @@ mod win {
                         );
                         drain_and_send(&mut old, tx, stop, stats);
                     }
-                    // Phase B: the codec will come from the config.
-                    let codec = clipcore_common::Codec::H264;
+                    let codec = config.codec;
                     let enc = MfH264Encoder::new(EncoderSettings {
                         width: h.width,
                         height: h.height,
@@ -1177,7 +1182,13 @@ mod tests {
     struct FixedGeneration(u64);
 
     impl CaptureRunner for FixedGeneration {
-        fn restart(&mut self, _: &str, _: u32, _: u32) -> Result<(), ClipCoreError> {
+        fn restart(
+            &mut self,
+            _: &str,
+            _: u32,
+            _: u32,
+            _: clipcore_common::Codec,
+        ) -> Result<(), ClipCoreError> {
             Ok(())
         }
         fn generation(&self) -> u64 {

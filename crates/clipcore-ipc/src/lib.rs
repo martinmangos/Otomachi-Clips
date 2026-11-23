@@ -41,8 +41,15 @@ pub enum MessageType {
     GetSources,
     /// Response: List of capture sources.
     SourcesResponse(Vec<CaptureSourceInfo>),
-    /// Request: Reconfigure engine settings mid-session.
-    Reconfigure { fps: u32, bitrate_kbps: u32 },
+    /// Request: Reconfigure engine settings mid-session. `codec` (`"h264"`,
+    /// `"hevc"`, `"av1"`) is optional so older clients keep working; `None`
+    /// keeps the current codec.
+    Reconfigure {
+        fps: u32,
+        bitrate_kbps: u32,
+        #[serde(default)]
+        codec: Option<String>,
+    },
     /// Request: Get engine configuration.
     GetConfig,
     /// Response: Current engine configuration.
@@ -64,6 +71,22 @@ pub enum MessageType {
     /// Request: Stop the engine process. The engine answers with
     /// `EngineStatusResponse`, then stops capture and exits.
     ShutdownEngine,
+    /// Request: List the video encoders available per codec (ADR-021).
+    GetEncoders,
+    /// Response: Video encoders found on this PC, hardware first.
+    EncodersResponse(Vec<EncoderEntry>),
+}
+
+/// A video encoder offered to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncoderEntry {
+    /// `"h264"`, `"hevc"` or `"av1"`.
+    pub codec: String,
+    /// Friendly name, e.g. "NVIDIA HEVC Encoder MFT".
+    pub name: String,
+    pub hardware: bool,
+    /// `Nvenc`, `Amf`, `Intel` or `Software` (also used for unrecognised hardware vendors).
+    pub vendor: String,
 }
 
 /// A capture source available for recording.
@@ -101,6 +124,9 @@ pub struct EngineStatus {
     /// Last fatal pipeline error (cleared when the pipeline restarts).
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Codec of the active stream (`"h264"`, `"hevc"`, `"av1"`); `None` until a stream starts.
+    #[serde(default)]
+    pub codec: Option<String>,
 }
 
 /// Engine configuration parameters.
@@ -111,6 +137,9 @@ pub struct EngineConfig {
     pub replay_duration_seconds: u32,
     pub output_path: String,
     pub capture_source_id: String,
+    /// Configured video codec (`"h264"`, `"hevc"`, `"av1"`); empty from older engines.
+    #[serde(default)]
+    pub video_codec: String,
 }
 
 // ─── IPC Message Frame ──────────────────────────────────────────────────────
@@ -273,10 +302,19 @@ pub fn get_sources_request(sequence_id: u64) -> IpcMessage {
 }
 
 /// Build a `Reconfigure` request message.
-pub fn reconfigure_request(sequence_id: u64, fps: u32, bitrate_kbps: u32) -> IpcMessage {
+pub fn reconfigure_request(
+    sequence_id: u64,
+    fps: u32,
+    bitrate_kbps: u32,
+    codec: Option<String>,
+) -> IpcMessage {
     IpcMessage {
         sequence_id,
-        message_type: MessageType::Reconfigure { fps, bitrate_kbps },
+        message_type: MessageType::Reconfigure {
+            fps,
+            bitrate_kbps,
+            codec,
+        },
         payload: None,
     }
 }
@@ -303,6 +341,11 @@ pub fn get_active_source_request(sequence_id: u64) -> IpcMessage {
 /// Build a `ShutdownEngine` request message.
 pub fn shutdown_engine_request(sequence_id: u64) -> IpcMessage {
     IpcMessage::request(sequence_id, MessageType::ShutdownEngine)
+}
+
+/// Build a `GetEncoders` request message.
+pub fn get_encoders_request(sequence_id: u64) -> IpcMessage {
+    IpcMessage::request(sequence_id, MessageType::GetEncoders)
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
@@ -376,6 +419,7 @@ mod tests {
             encoder: Some("NVIDIA H.264 Encoder MFT".to_string()),
             encoder_hardware: Some(true),
             last_error: Some("boom".to_string()),
+            codec: Some("hevc".to_string()),
         };
         let json = serde_json::to_string(&status).unwrap();
         let restored: EngineStatus = serde_json::from_str(&json).unwrap();
@@ -389,6 +433,7 @@ mod tests {
         assert_eq!(status.encoder, None);
         assert_eq!(status.encoder_hardware, None);
         assert_eq!(status.last_error, None);
+        assert_eq!(status.codec, None);
     }
 
     #[test]
@@ -507,6 +552,51 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&err).unwrap(),
             r#"{"ErrorResponse":{"message":"x"}}"#
+        );
+    }
+
+    #[test]
+    fn reconfigure_without_codec_still_parses() {
+        let old = r#"{"Reconfigure":{"fps":60,"bitrate_kbps":16000}}"#;
+        assert_eq!(
+            serde_json::from_str::<MessageType>(old).unwrap(),
+            MessageType::Reconfigure {
+                fps: 60,
+                bitrate_kbps: 16_000,
+                codec: None
+            }
+        );
+    }
+
+    #[test]
+    fn reconfigure_with_codec_roundtrips() {
+        let msg = reconfigure_request(11, 60, 16_000, Some("hevc".to_string()));
+        let decoded = Frame::decode(&Frame::encode(&msg).to_bytes()).unwrap();
+        assert_eq!(decoded.message_type, msg.message_type);
+        assert!(msg.to_json().contains(r#""codec":"hevc""#));
+    }
+
+    #[test]
+    fn encoders_messages_roundtrip() {
+        let req = get_encoders_request(12);
+        let decoded = Frame::decode(&Frame::encode(&req).to_bytes()).unwrap();
+        assert_eq!(decoded.message_type, MessageType::GetEncoders);
+
+        let entries = vec![EncoderEntry {
+            codec: "hevc".to_string(),
+            name: "NVIDIA HEVC Encoder MFT".to_string(),
+            hardware: true,
+            vendor: "Nvenc".to_string(),
+        }];
+        let resp = IpcMessage::response(
+            12,
+            MessageType::EncodersResponse(entries.clone()),
+            String::new(),
+        );
+        let restored = IpcMessage::from_json(&resp.to_json()).unwrap();
+        assert_eq!(
+            restored.message_type,
+            MessageType::EncodersResponse(entries)
         );
     }
 
