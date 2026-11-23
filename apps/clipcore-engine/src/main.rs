@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clipcore_common::EngineConfig;
-use clipcore_engine::pipeline::{PipelineConfig, parse_source, resolve_source, spawn_pipeline};
+use clipcore_engine::pipeline::{PipelineRunner, forward_events};
 use clipcore_engine::server;
 use clipcore_engine::service::EngineService;
 use clipcore_ipc::transport::DEFAULT_PIPE_NAME;
@@ -93,10 +93,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let config = EngineConfig::default();
-    let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
     let mut service = EngineService::new(config, &args.output_dir)?;
+
+    // Real pipeline (default): the service owns it; its events come back over `events`.
+    let mut events = None;
     if !args.simulated {
-        service.set_real_pipeline(&args.source);
+        let (tx, rx) = tokio::sync::mpsc::channel(512);
+        service.attach_capture_runner(Box::new(PipelineRunner::new(tx)));
+        service.set_source(&args.source)?;
+        events = Some(rx);
     }
     if args.autostart {
         service.start_replay()?;
@@ -105,35 +110,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service = Arc::new(Mutex::new(service));
 
     // Real pipeline (default) or simulated 30 Hz ticker (`--simulated`).
-    let mut pipeline = None;
-    if args.simulated {
-        let ticker_service = Arc::clone(&service);
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(33));
-            loop {
-                interval.tick().await;
-                let mut guard = ticker_service.lock().await;
-                guard.record_tick();
-            }
-        });
-    } else {
-        let source = resolve_source(parse_source(&args.source)?)?;
-        info!(?source, fps, bitrate_kbps, "starting real capture pipeline");
-        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-        pipeline = Some(spawn_pipeline(
-            PipelineConfig {
-                source,
-                fps,
-                bitrate_kbps,
-            },
-            tx,
-        ));
-        let consumer = Arc::clone(&service);
-        tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                consumer.lock().await.handle_pipeline_event(event);
-            }
-        });
+    match events {
+        Some(rx) => {
+            tokio::spawn(forward_events(rx, Arc::clone(&service)));
+        }
+        None => {
+            let ticker_service = Arc::clone(&service);
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_millis(33));
+                loop {
+                    interval.tick().await;
+                    let mut guard = ticker_service.lock().await;
+                    guard.record_tick();
+                }
+            });
+        }
     }
 
     let server_future = server::run_server(&args.pipe_name, Arc::clone(&service));
@@ -148,12 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if let Some(mut handle) = pipeline {
-        let stats = handle.stats();
-        handle.stop();
-        info!(stats = ?stats.snapshot(), "pipeline stopped");
-    }
-
+    service.lock().await.shutdown_capture();
     warn!("engine stopped");
     Ok(())
 }

@@ -6,6 +6,8 @@ const state = {
   status: null,
   config: null,
   sources: [],
+  activeSource: null,
+  switchingSource: false,
   clips: [],
   view: "dashboard",
   online: false,
@@ -96,6 +98,8 @@ function setOnline(online, error) {
     $("buffer-bar").style.width = "0%";
     $("buffer-bar").classList.remove("hot");
     $("buffer-caption").textContent = "Waiting for the engine…";
+    state.activeSource = null;
+    renderActiveSource();
   }
 
   if (online && !wasOnline && !state.loadedOnce) {
@@ -149,7 +153,9 @@ async function refreshStatus() {
     setOnline(true);
   } catch (error) {
     setOnline(false, error);
+    return;
   }
+  await refreshActiveSource();
 }
 
 async function poll() {
@@ -171,7 +177,6 @@ async function refreshConfig() {
     $("set-fps").value = config.target_fps;
     $("set-bitrate").value = config.target_bitrate_kbps;
     $("set-duration").textContent = fmtDuration(config.replay_duration_seconds);
-    $("set-resolution").textContent = config.capture_source_id;
     $("set-output").textContent = config.output_path;
   } catch {
     // The engine may be offline; settings stay at their last values.
@@ -182,6 +187,7 @@ async function refreshSources() {
   try {
     state.sources = await api("get_sources");
     renderSources();
+    renderActiveSource();
   } catch {
     // ignore while offline
   }
@@ -251,20 +257,54 @@ function renderSources() {
   }
 
   container.classList.remove("empty");
+  const activeId = state.activeSource?.source_id;
   for (const source of state.sources) {
     const row = document.createElement("div");
-    row.className = "source-row";
+    const isActive = source.id === activeId;
+    row.className = isActive ? "source-row active" : "source-row";
     const resolution = source.resolution
       ? `${source.resolution[0]}×${source.resolution[1]}`
       : "auto";
+    const action = isActive
+      ? `<span class="badge live">Activa</span>`
+      : `<button class="btn ghost small" data-use-source="${esc(source.id)}" ${state.switchingSource ? "disabled" : ""}>Usar esta fuente</button>`;
     row.innerHTML = `
       <div>
         <div class="source-name">${esc(source.name)}</div>
         <div class="source-kind">${esc(source.kind)} · ${esc(resolution)}</div>
       </div>
-      <span class="badge">${esc(source.id)}</span>
+      <div class="source-actions">
+        <span class="badge">${esc(source.id)}</span>
+        ${action}
+      </div>
     `;
     container.appendChild(row);
+  }
+}
+
+/* Dashboard line and settings field for the active source. */
+function renderActiveSource() {
+  const active = state.activeSource;
+  const source = state.sources.find((item) => item.id === active?.source_id);
+  const name = source ? source.name : active?.source_id || "—";
+  const hasFrames = Boolean(active && active.width > 0 && active.height > 0);
+  const resolution = hasFrames ? `${active.width}×${active.height}` : "sin señal";
+
+  $("active-source").textContent = active
+    ? `Fuente: ${name} · ${resolution}`
+    : "Fuente: —";
+  $("set-resolution").textContent = active ? `${name} (${active.source_id})` : "—";
+}
+
+async function refreshActiveSource() {
+  try {
+    const next = await api("get_active_source");
+    const changed = next.source_id !== state.activeSource?.source_id;
+    state.activeSource = next;
+    renderActiveSource();
+    if (changed) renderSources();
+  } catch {
+    // ignore while offline
   }
 }
 
@@ -340,6 +380,44 @@ async function revealClip(path) {
   }
 }
 
+async function openClipsDir() {
+  try {
+    await api("open_clips_dir");
+  } catch (error) {
+    toast(String(error), "err");
+  }
+}
+
+function setSourceButtonsDisabled(disabled) {
+  document.querySelectorAll("[data-use-source]").forEach((button) => {
+    button.disabled = disabled;
+  });
+}
+
+/* Switching restarts the engine's pipeline; the engine answers after it has
+   validated the source, so a failed switch keeps the previous one running. */
+async function useSource(sourceId) {
+  if (!state.online) {
+    toast("Engine offline. Start clipcore-engine first.", "err");
+    return;
+  }
+  if (state.switchingSource) return;
+
+  state.switchingSource = true;
+  setSourceButtonsDisabled(true);
+  try {
+    renderStatus(await api("set_source", { sourceId }));
+    toast(`Fuente activa: ${sourceId}`, "ok");
+    await refreshActiveSource();
+    await refreshConfig();
+  } catch (error) {
+    toast(String(error), "err");
+  } finally {
+    state.switchingSource = false;
+    setSourceButtonsDisabled(false);
+  }
+}
+
 /* ── Navigation ──────────────────────────────────────────── */
 
 function switchView(view) {
@@ -375,11 +453,15 @@ $("btn-save").addEventListener("click", saveReplay);
 $("btn-quick-save").addEventListener("click", saveReplay);
 $("btn-retry").addEventListener("click", poll);
 $("btn-refresh-library").addEventListener("click", refreshClips);
+$("btn-open-folder").addEventListener("click", openClipsDir);
 $("settings-form").addEventListener("submit", applySettings);
 
 document.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-reveal]");
-  if (button) revealClip(button.dataset.reveal);
+  const reveal = event.target.closest("[data-reveal]");
+  if (reveal) revealClip(reveal.dataset.reveal);
+
+  const use = event.target.closest("[data-use-source]");
+  if (use) useSource(use.dataset.useSource);
 });
 
 document.addEventListener("keydown", (event) => {

@@ -50,6 +50,22 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
 
         MessageType::GetConfig => MessageType::ConfigResponse(service.ipc_config()),
 
+        MessageType::SetSource { source_id } => match service.set_source(&source_id) {
+            Ok(()) => MessageType::EngineStatusResponse(service.status()),
+            Err(err) => MessageType::ErrorResponse {
+                message: err.to_string(),
+            },
+        },
+
+        MessageType::GetActiveSource => {
+            let active = service.active_source();
+            MessageType::ActiveSourceResponse {
+                source_id: active.source_id,
+                width: active.width,
+                height: active.height,
+            }
+        }
+
         MessageType::Reconfigure { fps, bitrate_kbps } => {
             match service.reconfigure(fps, bitrate_kbps) {
                 Ok(()) => MessageType::EngineStatusResponse(service.status()),

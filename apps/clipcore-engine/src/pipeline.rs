@@ -27,10 +27,15 @@
 //!   [`PipelineEvent::Stream`] is sent (the service clears its buffer).
 //! * Fatal errors are reported as [`PipelineEvent::Fatal`] (no panics).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use clipcore_common::{CaptureSource, ClipCoreError};
 use clipcore_encoder::EncodedPacket;
+use tokio::sync::Mutex;
+use tokio::sync::mpsc::Receiver;
+
+use crate::service::EngineService;
 
 /// Description of the encoded stream that follows.
 #[derive(Debug, Clone)]
@@ -217,8 +222,52 @@ pub fn repeat_timeout(fps: u32) -> Duration {
     (interval * 3 / 2).max(Duration::from_millis(5))
 }
 
+/// A [`PipelineEvent`] tagged with the generation of the pipeline that produced
+/// it. Each restart bumps the generation, so events still queued from a
+/// replaced pipeline can be recognised and dropped.
+pub type TaggedEvent = (u64, PipelineEvent);
+
+/// Owner of the running capture pipeline, as seen by the engine service.
+///
+/// Implementations must validate the new source *before* stopping the current
+/// pipeline, so a bad source leaves the running capture untouched.
+pub trait CaptureRunner: Send {
+    /// Replaces the running pipeline with one for `source_id`.
+    ///
+    /// # Errors
+    /// Returns an error (and keeps the current pipeline) if the source is
+    /// invalid or unavailable.
+    fn restart(
+        &mut self,
+        source_id: &str,
+        fps: u32,
+        bitrate_kbps: u32,
+    ) -> Result<(), ClipCoreError>;
+
+    /// Generation of the current pipeline (0 before the first start).
+    fn generation(&self) -> u64;
+
+    /// Stops the current pipeline, if any, and waits for it to finish.
+    fn stop(&mut self);
+}
+
+/// Feeds tagged pipeline events into the service until the channel closes.
+///
+/// Events whose generation no longer matches the runner's current generation
+/// are discarded. The check happens under the service lock, so an event can
+/// never be applied after a restart has completed.
+pub async fn forward_events(mut rx: Receiver<TaggedEvent>, service: Arc<Mutex<EngineService>>) {
+    while let Some((generation, event)) = rx.recv().await {
+        let mut guard = service.lock().await;
+        if guard.capture_generation() != generation {
+            continue;
+        }
+        guard.handle_pipeline_event(event);
+    }
+}
+
 #[cfg(windows)]
-pub use win::{PipelineHandle, real_sources, resolve_source, spawn_pipeline};
+pub use win::{PipelineHandle, PipelineRunner, real_sources, resolve_source, spawn_pipeline};
 
 #[cfg(windows)]
 mod win {
@@ -236,8 +285,8 @@ mod win {
     use tracing::{error, info, warn};
 
     use super::{
-        FramePacer, PipelineConfig, PipelineEvent, PipelineStats, StreamInfo, crop_bgra_to_even,
-        repeat_timeout,
+        CaptureRunner, FramePacer, PipelineConfig, PipelineEvent, PipelineStats, StreamInfo,
+        TaggedEvent, crop_bgra_to_even, parse_source, repeat_timeout,
     };
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `window:HWND`).
@@ -317,18 +366,33 @@ mod win {
         }
     }
 
+    /// Output channel of one pipeline generation.
+    struct Sink {
+        sender: Sender<TaggedEvent>,
+        generation: u64,
+    }
+
     /// Starts the pipeline thread. Failures during startup or later are
-    /// reported through `tx` as [`PipelineEvent::Fatal`].
+    /// reported through `tx` as [`PipelineEvent::Fatal`], tagged with
+    /// `generation`.
     #[must_use]
-    pub fn spawn_pipeline(config: PipelineConfig, tx: Sender<PipelineEvent>) -> PipelineHandle {
+    pub fn spawn_pipeline(
+        config: PipelineConfig,
+        tx: Sender<TaggedEvent>,
+        generation: u64,
+    ) -> PipelineHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(PipelineStats::default());
         let (t_stop, t_stats) = (Arc::clone(&stop), Arc::clone(&stats));
+        let sink = Sink {
+            sender: tx,
+            generation,
+        };
         let join = std::thread::Builder::new()
             .name("clipcore-pipeline".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&config, &tx, &t_stop, &t_stats)
+                    run(&config, &sink, &t_stop, &t_stats)
                 }));
                 let failure = match outcome {
                     Ok(Ok(())) => None,
@@ -337,7 +401,7 @@ mod win {
                 };
                 if let Some(message) = failure {
                     error!("pipeline failed: {message}");
-                    let _ = send(&tx, PipelineEvent::Fatal(message), &t_stop);
+                    let _ = send(&sink, PipelineEvent::Fatal(message), &t_stop);
                 }
             })
             .map_err(|e| error!("failed to spawn pipeline thread: {e}"))
@@ -347,20 +411,111 @@ mod win {
 
     /// Sends an event, waiting while the channel is full but giving up when
     /// stopping or when the receiver is gone. Returns false if not delivered.
-    fn send(tx: &Sender<PipelineEvent>, event: PipelineEvent, stop: &AtomicBool) -> bool {
+    fn send(tx: &Sink, event: PipelineEvent, stop: &AtomicBool) -> bool {
         use tokio::sync::mpsc::error::TrySendError;
-        let mut event = event;
+        let mut item = (tx.generation, event);
         loop {
-            match tx.try_send(event) {
+            match tx.sender.try_send(item) {
                 Ok(()) => return true,
                 Err(TrySendError::Closed(_)) => return false,
                 Err(TrySendError::Full(e)) => {
                     if stop.load(Ordering::SeqCst) {
                         return false;
                     }
-                    event = e;
+                    item = e;
                     std::thread::sleep(Duration::from_millis(2));
                 }
+            }
+        }
+    }
+
+    /// Real monitor/window source for `spec`, checked to exist right now.
+    ///
+    /// Runs before any running pipeline is stopped, so a bad source is reported
+    /// without interrupting the current capture.
+    fn validate_source(spec: &str) -> Result<CaptureSource, ClipCoreError> {
+        let source = resolve_source(parse_source(spec)?)?;
+        let found = match &source {
+            CaptureSource::Monitor { id, .. } => enumerate_monitors()?.iter().any(|m| m.id == *id),
+            CaptureSource::Window { name } => {
+                // Same matching rule as `WgcCapture`: exact title, then substring.
+                let lower = name.to_lowercase();
+                enumerate_windows()?
+                    .iter()
+                    .any(|w| w.title == *name || w.title.to_lowercase().contains(&lower))
+            }
+            CaptureSource::Application { .. } => {
+                return Err(ClipCoreError::Unsupported(
+                    "application sources are not supported yet".into(),
+                ));
+            }
+        };
+        if !found {
+            return Err(ClipCoreError::Capture(format!(
+                "capture source not found: {spec}"
+            )));
+        }
+        Ok(source)
+    }
+
+    /// [`CaptureRunner`] that drives the WGC + Media Foundation pipeline thread.
+    pub struct PipelineRunner {
+        tx: Sender<TaggedEvent>,
+        generation: u64,
+        current: Option<PipelineHandle>,
+    }
+
+    impl PipelineRunner {
+        /// Creates a runner that sends tagged events to `tx`. Nothing runs until
+        /// the first [`CaptureRunner::restart`].
+        #[must_use]
+        pub fn new(tx: Sender<TaggedEvent>) -> Self {
+            Self {
+                tx,
+                generation: 0,
+                current: None,
+            }
+        }
+    }
+
+    impl CaptureRunner for PipelineRunner {
+        fn restart(
+            &mut self,
+            source_id: &str,
+            fps: u32,
+            bitrate_kbps: u32,
+        ) -> Result<(), ClipCoreError> {
+            let source = validate_source(source_id)?;
+            if let Some(mut old) = self.current.take() {
+                old.stop();
+            }
+            self.generation += 1;
+            self.current = Some(spawn_pipeline(
+                PipelineConfig {
+                    source,
+                    fps,
+                    bitrate_kbps,
+                },
+                self.tx.clone(),
+                self.generation,
+            ));
+            info!(
+                generation = self.generation,
+                source = source_id,
+                fps,
+                bitrate_kbps,
+                "capture pipeline started"
+            );
+            Ok(())
+        }
+
+        fn generation(&self) -> u64 {
+            self.generation
+        }
+
+        fn stop(&mut self) {
+            if let Some(mut handle) = self.current.take() {
+                handle.stop();
             }
         }
     }
@@ -377,7 +532,7 @@ mod win {
 
     fn drain_and_send(
         enc: &mut MfH264Encoder,
-        tx: &Sender<PipelineEvent>,
+        tx: &Sink,
         stop: &AtomicBool,
         stats: &PipelineStats,
     ) {
@@ -399,7 +554,7 @@ mod win {
 
     fn run(
         config: &PipelineConfig,
-        tx: &Sender<PipelineEvent>,
+        tx: &Sink,
         stop: &AtomicBool,
         stats: &PipelineStats,
     ) -> Result<(), ClipCoreError> {
@@ -636,6 +791,56 @@ mod tests {
         assert!(accepted <= 4, "burst of {accepted}");
         assert!(accepted >= 2);
         let _ = step;
+    }
+
+    /// Runner stub whose current generation is fixed.
+    struct FixedGeneration(u64);
+
+    impl CaptureRunner for FixedGeneration {
+        fn restart(&mut self, _: &str, _: u32, _: u32) -> Result<(), ClipCoreError> {
+            Ok(())
+        }
+        fn generation(&self) -> u64 {
+            self.0
+        }
+        fn stop(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn forward_events_drops_stale_generations() {
+        use clipcore_encoder::EncodedPacket;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = clipcore_common::EngineConfig::default();
+        config.replay_duration_seconds = 5;
+        config.target_fps = 30;
+        let mut service = EngineService::new(config, dir.path()).unwrap();
+        service.attach_capture_runner(Box::new(FixedGeneration(2)));
+        service.start_replay().unwrap();
+        let service = Arc::new(Mutex::new(service));
+
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let forwarder = tokio::spawn(forward_events(rx, Arc::clone(&service)));
+
+        let packet = |pts: i64| {
+            PipelineEvent::Packet(EncodedPacket {
+                pts_ns: pts,
+                duration: Duration::from_millis(33),
+                data: vec![0, 0, 0, 1, 0x65],
+                is_keyframe: pts == 0,
+            })
+        };
+        // Generation 1 was replaced by generation 2: its events must be ignored.
+        tx.send((1, packet(0))).await.unwrap();
+        tx.send((2, packet(0))).await.unwrap();
+        tx.send((1, packet(33_000_000))).await.unwrap();
+        tx.send((2, packet(33_000_000))).await.unwrap();
+        drop(tx);
+        forwarder.await.unwrap();
+
+        // 2 packets out of a 150-packet buffer (5 s x 30 fps) = 1.3 %.
+        let usage = service.lock().await.status().buffer_usage_percent;
+        assert_eq!(usage, 1.3);
     }
 
     #[test]
