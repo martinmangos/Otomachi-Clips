@@ -7,6 +7,7 @@
 
 mod autostart;
 mod engine_launcher;
+mod tray;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +16,7 @@ use clipcore_common::ClipMetadata;
 use clipcore_ipc::{
     CaptureSourceInfo, EngineStatus, IpcMessage, MessageType, get_active_source_request,
     get_config_request, get_engine_status_request, get_sources_request, reconfigure_request,
-    save_replay_request, set_source_request, stop_capture_request,
+    save_replay_request, set_source_request, shutdown_engine_request, stop_capture_request,
 };
 use clipcore_storage::{StorageManager, default_clip_dir, default_config_path, default_db_path};
 use serde::Serialize;
@@ -109,6 +110,13 @@ async fn start_replay(state: State<'_, AppState>) -> Result<EngineStatus, String
 async fn stop_capture(state: State<'_, AppState>) -> Result<EngineStatus, String> {
     let message = stop_capture_request(next_sequence());
     expect_status(call(&state.pipe_name, message).await?)
+}
+
+/// Asks the engine process to stop. The dashboard then shows "offline".
+#[tauri::command]
+async fn shutdown_engine(state: State<'_, AppState>) -> Result<(), String> {
+    let message = shutdown_engine_request(next_sequence());
+    expect_status(call(&state.pipe_name, message).await?).map(|_| ())
 }
 
 #[tauri::command]
@@ -335,12 +343,21 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 engine_launcher::ensure_engine_running(&engine_pipe).await;
             });
+            tray::setup(app.handle())?;
             Ok(())
+        })
+        // Closing the window hides it; the app exits from the tray menu.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             engine_status,
             start_replay,
             stop_capture,
+            shutdown_engine,
             save_replay,
             get_config,
             get_sources,

@@ -16,7 +16,7 @@
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`/`.mp4`, listado, borrado completo (fila + ficheros, restringido a la carpeta de clips) y consulta por id. |
-| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013), configuración TOML persistente (ADR-014), instalador NSIS (ADR-015), autoarranque en registro HKCU y pausa de captura en `Ready` hechos. Pendiente: firma de código, auto-update, telemetría local, bandeja del sistema. |
+| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013), configuración TOML persistente (ADR-014), instalador NSIS (ADR-015), autoarranque en registro HKCU y pausa de captura en `Ready` hechos. Bandeja del sistema y parada del motor desde la UI hechas (ADR-019). Pendiente: firma de código, auto-update, telemetría local. |
 
 ## Completado en la sesión de Windows (2026-11-23)
 
@@ -241,6 +241,12 @@ Bugs resueltos:
 
 `cargo test --workspace` → **189 tests**, 0 fallos, sin warnings (3 ignorados).
 
+## Bandeja del sistema y parada del motor (§17, 2026-11-23)
+- **ADR-019:** `MessageType::ShutdownEngine` (IPC aditivo): el motor responde con el estado, vacía la respuesta y sale por la misma ruta que Ctrl+C (código 0). Test E2E `tests/engine_shutdown.rs`.
+- Dashboard: comando `shutdown_engine`, botón "Detener motor" en Ajustes con diálogo de confirmación. Bandeja (`tray.rs`): Abrir, Guardar clip, Iniciar/Detener replay, Salir (el motor sigue), Detener motor y salir; clic izquierdo abre la ventana; sondeo de estado cada 2 s. La X de la ventana la oculta en la bandeja.
+`cargo test --workspace` → **240 tests**, 0 fallos, sin warnings (3 ignorados).
+- No verificado a mano: el menú de la bandeja y el clic en el icono (sin test automático).
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
@@ -248,11 +254,10 @@ Bugs resueltos:
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Reproductor: sin miniaturas; los FPS mostrados son los configurados, no los medidos del MP4.
 - El instalador NSIS no está firmado (SmartScreen avisa) y no hay auto-update.
-- El motor no tiene control desde la UI ni bandeja: se detiene desde el Administrador de tareas.
 - Audio: sin audio por proceso; `clipcore-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo). El camino hardware async del encoder está sin implementar.
 
 ## Próxima acción concreta
 
 1. **M3 (cerrado):** pendiente solo audio por proceso y reconexión de dispositivo.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV).
-3. Firma del instalador NSIS y control desde la bandeja del sistema (system tray).
+3. Firma del instalador NSIS.

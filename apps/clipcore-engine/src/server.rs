@@ -7,7 +7,7 @@ use std::time::Duration;
 use clipcore_ipc::transport::{Connection, PipeServer, TransportError};
 use clipcore_ipc::{IpcMessage, MessageType};
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tracing::{error, info, warn};
 
 use crate::service::EngineService;
@@ -45,6 +45,9 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
                 message: err.to_string(),
             },
         },
+
+        // The caller (`serve_connection`) triggers the shutdown after the reply is sent.
+        MessageType::ShutdownEngine => MessageType::EngineStatusResponse(service.status()),
 
         MessageType::GetSources => MessageType::SourcesResponse(service.sources()),
 
@@ -93,6 +96,7 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
 async fn serve_connection(
     mut connection: Connection<NamedPipeServer>,
     service: Arc<Mutex<EngineService>>,
+    shutdown: Arc<Notify>,
 ) {
     loop {
         let request = match connection.recv().await {
@@ -104,6 +108,7 @@ async fn serve_connection(
             }
         };
 
+        let is_shutdown = request.message_type == MessageType::ShutdownEngine;
         let response = {
             let mut guard = service.lock().await;
             handle_message(&mut guard, request).await
@@ -111,15 +116,25 @@ async fn serve_connection(
 
         if let Err(err) = connection.send(&response).await {
             warn!("failed to write IPC response: {err}");
+            if !is_shutdown {
+                break;
+            }
+        }
+        if is_shutdown {
+            info!("shutdown requested over IPC");
+            // `notify_one` keeps a permit, so the wake-up is not lost if main is not waiting yet.
+            shutdown.notify_one();
             break;
         }
     }
 }
 
-/// Run the Named Pipe server until the process is stopped.
+/// Run the Named Pipe server until the process is stopped. A `ShutdownEngine`
+/// request wakes `shutdown` after its reply has been flushed.
 pub async fn run_server(
     pipe_name: &str,
     service: Arc<Mutex<EngineService>>,
+    shutdown: Arc<Notify>,
 ) -> Result<(), TransportError> {
     let mut server = PipeServer::new(pipe_name);
     info!(pipe = pipe_name, "IPC server listening");
@@ -130,7 +145,7 @@ pub async fn run_server(
             Ok(connection) => {
                 first_accept = false;
                 let service = Arc::clone(&service);
-                tokio::spawn(serve_connection(connection, service));
+                tokio::spawn(serve_connection(connection, service, Arc::clone(&shutdown)));
             }
             Err(err) if first_accept => {
                 error!("failed to create IPC pipe: {err}");

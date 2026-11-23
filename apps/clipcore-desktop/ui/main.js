@@ -131,6 +131,7 @@ function updateActionButtons() {
   $("btn-save").disabled = !online || !hasBuffer;
   $("btn-quick-save").disabled = !online || !hasBuffer;
   $("btn-apply").disabled = !online;
+  $("btn-shutdown").disabled = !online;
 }
 
 function renderStatus(status) {
@@ -521,8 +522,10 @@ async function loadClipSize(id) {
 
 /* ── Confirmation dialog (in-app; window.confirm is not used) ── */
 
-function askConfirm(message) {
+function askConfirm(message, title = "Borrar clip", okLabel = "Borrar") {
   if (pendingConfirm) pendingConfirm(false);
+  $("confirm-title").textContent = title;
+  $("confirm-ok").textContent = okLabel;
   $("confirm-message").textContent = message;
   $("confirm-dialog").hidden = false;
   $("confirm-ok").focus();
@@ -560,6 +563,24 @@ async function deleteClip(id) {
     toast(String(error), "err");
   }
   await refreshClips();
+}
+
+/* Stops the engine process (replay capture ends). The next poll shows it offline. */
+async function shutdownEngine() {
+  const confirmed = await askConfirm(
+    "Se detendrá el motor y dejará de capturar el replay. Podrás volver a iniciarlo abriendo ClipCore de nuevo.",
+    "Detener motor",
+    "Detener",
+  );
+  if (!confirmed) return;
+
+  try {
+    await api("shutdown_engine");
+    toast("Motor detenido", "ok");
+  } catch (error) {
+    toast(String(error), "err");
+  }
+  await poll();
 }
 
 function setSourceButtonsDisabled(disabled) {
@@ -658,6 +679,7 @@ $("player-video").addEventListener("error", () => {
 document.querySelectorAll("[data-close-player]").forEach((node) => {
   node.addEventListener("click", closePlayer);
 });
+$("btn-shutdown").addEventListener("click", shutdownEngine);
 $("confirm-ok").addEventListener("click", () => settleConfirm(true));
 $("confirm-cancel").addEventListener("click", () => settleConfirm(false));
 document.querySelectorAll("[data-confirm-cancel]").forEach((node) => {

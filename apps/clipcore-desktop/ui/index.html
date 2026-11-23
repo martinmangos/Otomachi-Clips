@@ -203,6 +203,7 @@
             <div class="kv"><span>Pipe</span><code id="info-pipe">—</code></div>
             <div class="kv"><span>Database</span><code id="info-db">—</code></div>
             <div class="kv"><span>Config</span><code id="info-config">—</code></div>
+            <button class="btn danger small" type="button" id="btn-shutdown" disabled>Detener motor</button>
           </article>
         </div>
       </section>
@@ -237,11 +238,11 @@
   <div class="modal" id="confirm-dialog" hidden>
     <div class="modal-backdrop" data-confirm-cancel></div>
     <section class="modal-card narrow" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
-      <h2 id="confirm-title">Borrar clip</h2>
+      <h2 id="confirm-title"></h2>
       <p class="muted" id="confirm-message"></p>
       <footer class="modal-actions">
         <button class="btn ghost small" id="confirm-cancel">Cancelar</button>
-        <button class="btn danger solid small" id="confirm-ok">Borrar</button>
+        <button class="btn danger solid small" id="confirm-ok"></button>
       </footer>
     </section>
   </div>

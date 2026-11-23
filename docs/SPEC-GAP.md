@@ -62,7 +62,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - 🟡 Biblioteca: sin miniaturas, búsqueda, filtros, orden, renombrar, exportar, acciones por lotes.
 - ❌ Pantalla de grabación (micrófono, audio, encoder, presets) y pantalla de diagnósticos.
 - ❌ Hotkey configurable desde la UI.
-- ❌ Bandeja del sistema y parada del engine desde la UI.
+- ✅ Bandeja del sistema y parada del engine desde la UI (ADR-019).
 - 🟡 Notificación de clip: solo toast interno.
 - 🟡 Accesibilidad: foco visible solo en inputs; sin `aria-label` en botones de icono.
 
@@ -86,5 +86,5 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 1. **Cerrar el MVP:** encoder efectivo y fallback en IPC/UI (sin software silencioso); benchmark inicial con PresentMon → `docs/PERFORMANCE.md`.
 2. **Robustez:** publicación atómica de clips, logs a archivo, migraciones SQLite, disco lleno, recuperación tras device lost.
 3. **Rendimiento:** ruta GPU (conversión NV12 en GPU + `IMFDXGIDeviceManager`), medida antes y después.
-4. **Producto:** bandeja + `ShutdownEngine`, micrófono, hotkey desde la UI, pantalla de diagnósticos.
+4. **Producto:** micrófono, hotkey desde la UI, pantalla de diagnósticos.
 5. **Calidad:** CI (fmt, clippy, tests), docs que faltan, risk register.

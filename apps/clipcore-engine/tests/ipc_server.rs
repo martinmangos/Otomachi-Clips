@@ -53,7 +53,7 @@ async fn engine_ipc_end_to_end() {
     let server_name = pipe_name.clone();
     let server_service = Arc::clone(&service);
     let server_task = tokio::spawn(async move {
-        let _ = run_server(&server_name, server_service).await;
+        let _ = run_server(&server_name, server_service, Default::default()).await;
     });
 
     let mut client = connect_with_retry(&pipe_name).await;

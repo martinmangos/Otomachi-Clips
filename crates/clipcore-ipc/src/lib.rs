@@ -61,6 +61,9 @@ pub enum MessageType {
         width: u32,
         height: u32,
     },
+    /// Request: Stop the engine process. The engine answers with
+    /// `EngineStatusResponse`, then stops capture and exits.
+    ShutdownEngine,
 }
 
 /// A capture source available for recording.
@@ -297,6 +300,11 @@ pub fn get_active_source_request(sequence_id: u64) -> IpcMessage {
     IpcMessage::request(sequence_id, MessageType::GetActiveSource)
 }
 
+/// Build a `ShutdownEngine` request message.
+pub fn shutdown_engine_request(sequence_id: u64) -> IpcMessage {
+    IpcMessage::request(sequence_id, MessageType::ShutdownEngine)
+}
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -468,6 +476,18 @@ mod tests {
                 width: 2560,
                 height: 1440,
             }
+        );
+    }
+
+    #[test]
+    fn shutdown_engine_roundtrip() {
+        let msg = shutdown_engine_request(10);
+        let decoded = Frame::decode(&Frame::encode(&msg).to_bytes()).unwrap();
+        assert_eq!(decoded.sequence_id, 10);
+        assert_eq!(decoded.message_type, MessageType::ShutdownEngine);
+        assert_eq!(
+            serde_json::to_string(&MessageType::ShutdownEngine).unwrap(),
+            "\"ShutdownEngine\""
         );
     }
 

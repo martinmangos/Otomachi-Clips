@@ -13,7 +13,7 @@ use clipcore_engine::server;
 use clipcore_engine::service::EngineService;
 use clipcore_ipc::transport::DEFAULT_PIPE_NAME;
 use clipcore_storage::{default_clip_dir, default_config_path};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
 
 mod hotkey;
@@ -194,7 +194,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let server_future = server::run_server(&args.pipe_name, Arc::clone(&service));
+    let shutdown = Arc::new(Notify::new());
+    let server_future =
+        server::run_server(&args.pipe_name, Arc::clone(&service), Arc::clone(&shutdown));
     tokio::pin!(server_future);
 
     tokio::select! {
@@ -204,6 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ = tokio::signal::ctrl_c() => {
             info!("shutdown requested");
         }
+        _ = shutdown.notified() => {}
     }
 
     service.lock().await.shutdown_capture();

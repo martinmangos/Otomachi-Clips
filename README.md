@@ -39,7 +39,7 @@ cargo run -p clipcore-desktop
 
 El motor arranca la captura automáticamente. El dashboard se conecta por el pipe, muestra el estado del buffer y permite guardar clips.
 
-Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `clipcore-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa el Administrador de tareas (proceso `clipcore-engine.exe`).
+Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `clipcore-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa **Detener motor** en Ajustes o **Detener motor y salir** en el icono de la bandeja del sistema. Cerrar la ventana (X) la oculta en la bandeja; para salir usa el menú de la bandeja.
 
 ## Instalador
 
@@ -59,7 +59,7 @@ Detalles:
 - **Sin firma de código:** Windows SmartScreen puede avisar al ejecutar el instalador.
 - **Motor:** el instalador deja `clipcore-engine.exe` junto a `ClipCore.exe`. Una build de `cargo tauri build` sin el overlay `tauri.installer.conf.json` genera un instalador **sin motor**; usa siempre el script.
 - **Autoarranque con Windows:** configurable con un toggle en los Ajustes del dashboard (escribe en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
-- **Pendiente:** control del motor desde la bandeja del sistema (system tray) y firma de código.
+- **Pendiente:** firma de código.
 - El hotkey global ya no forma parte de M10 (ver AGENTS.md).
 
 ### Opciones del motor

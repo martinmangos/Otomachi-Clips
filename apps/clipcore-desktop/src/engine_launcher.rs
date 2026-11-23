@@ -7,8 +7,7 @@
 //!
 //! El motor se lanza sin ventana de consola y **no** queda ligado al dashboard:
 //! el `Child` se descarta y cerrar el dashboard no termina el motor, así el
-//! replay sigue capturando. Para detenerlo hay que terminar `clipcore-engine.exe`
-//! desde el Administrador de tareas.
+//! replay sigue capturando. Para detenerlo: botón en Ajustes o bandeja (ShutdownEngine).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
