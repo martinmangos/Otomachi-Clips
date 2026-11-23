@@ -3,6 +3,12 @@ target/
 
 # Tauri generated files
 apps/clipcore-desktop/gen/
+# Sidecar del motor copiado por scripts/build-installer.ps1 (externalBin)
+apps/clipcore-desktop/binaries/*.exe
+# Instaladores generados (los bundles de Tauri quedan en target/)
+dist/
+*-setup.exe
+*.msi
 node_modules/
 
 # Logs

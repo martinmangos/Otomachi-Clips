@@ -16,7 +16,7 @@
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`, listado y borrado (API de storage). |
-| M10 — Calidad de producto | ⬜ Pendiente | Instalador MSI/NSIS, hotkey global, auto-update, telemetría local. |
+| M10 — Calidad de producto | 🟡 Instalador y arranque del motor | Instalador NSIS por usuario con el motor como sidecar (ADR-015) y arranque automático del motor desde el dashboard. Pendiente: autoarranque con Windows, firma, auto-update, configuración persistente. |
 
 ## Completado en la sesión de Windows (2026-11-23)
 
@@ -151,6 +151,18 @@ Bugs resueltos:
 - `ReplayBuffer` (FIFO), con el buffer lleno: `evict()` borraba el paquete más **nuevo** (`head-1`) y `append` sobrescribía el más antiguo, dejando un hueco por cada append. Los snapshots perdían ~la mitad de los paquetes y el clip salía con muy pocas muestras. Corregido (se evicta `head`); test de wraparound sin huecos. Esta es la explicación de los clips con pocas muestras (18 paquetes → 4).
 - Además, es comportamiento esperado que un clip se recorte hasta el primer IDR (GOP de 1 s): si la captura empezó a mitad de GOP, los paquetes anteriores se descartan (ADR-008).
 
+## Instalador NSIS y arranque del motor (M10, 2026-11-23)
+
+- `tauri.conf.json`: `bundle.targets = ["nsis"]`, `publisher = "ClipCore"`, `installMode = currentUser`, WebView2 `downloadBootstrapper` silencioso.
+- `tauri.installer.conf.json` (overlay): `externalBin = ["binaries/clipcore-engine"]`. Va en overlay para que `cargo check`/`cargo test` no exijan el sidecar en clones limpios (ADR-015).
+- `scripts/build-installer.ps1`: compila el engine en release, copia el sidecar a `apps/clipcore-desktop/binaries/clipcore-engine-x86_64-pc-windows-msvc.exe`, instala `tauri-cli ^2` si falta, ejecuta `cargo tauri build --bundles nsis` y copia el resultado a `dist/`.
+- Instalador generado: `dist/ClipCore_0.1.0_x64-setup.exe` (3.08 MB). No instalado en el sistema.
+- Dashboard: `engine_launcher.rs` sondea el pipe (750 ms); si no responde, lanza `clipcore-engine.exe` hermano del exe con `--pipe`, `CREATE_NO_WINDOW`, sin matarlo al cerrar. Tests de resolución de ruta (+5).
+- `.gitignore`: sidecar `binaries/*.exe`, `dist/`, `*-setup.exe`, `*.msi`.
+- Pendiente: autoarranque con Windows, firma de código, bandeja/control del motor.
+
+`cargo test --workspace` → **168 tests**, 0 fallos, sin warnings (163 + 5 nuevos).
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
@@ -159,8 +171,8 @@ Bugs resueltos:
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Audio: sin AAC, sin muxado y sin integrar en el engine; `clipcore-audio` no tiene reconexión si el dispositivo desaparece. El camino hardware async del encoder está sin implementar.
 - Borrar un clip no elimina sus ficheros (`.mp4` / `.clip`).
-- El hotkey es interno del WebView; falta `RegisterHotKey` global.
-- El instalador (MSI/NSIS) no se ha generado todavía.
+- El instalador NSIS no está firmado (SmartScreen avisa) y no hay auto-update.
+- El motor no tiene control desde la UI ni bandeja: se detiene desde el Administrador de tareas. No se arranca con Windows.
 - El engine no restaura configuración desde TOML; usa `EngineConfig::default()`.
 
 ## Próxima acción concreta
@@ -168,4 +180,4 @@ Bugs resueltos:
 1. **M3:** AAC, muxado de audio e integración de la captura WASAPI en el engine.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV).
 3. Pausar captura/codificación en `Ready`.
-4. Añadir hotkey global y build de instalador (M10).
+4. M10: autoarranque con Windows (clave `HKCU\...\Run`, toggle en Ajustes), firma del instalador y configuración persistente.
