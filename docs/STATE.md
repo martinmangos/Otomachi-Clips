@@ -17,18 +17,21 @@
 | M10 — Calidad de producto | ⬜ Pendiente | |
 
 ## Archivos relevantes creados en esta sesión
-- `Cargo.toml` (workspace root)
+- `Cargo.toml` (workspace root, edition 2024)
 - `docs/research/technology-assessment.md`
 - `docs/ARCHITECTURE.md`
 - `docs/STATE.md`
+- `docs/adr/001-encoding-backend.md`
+- `crates/clipcore-common/src/{lib,state,config,capture,encoder,error}.rs` — tipos base compilados con éxito
 
 ## Pruebas ejecutadas
 - ✅ Rust 1.100.0, cargo 1.100.0 instalados (CachyOS Linux x86_64)
-- ⬜ `cargo check` en workspace → pendiente de crear crates
-- ⬜ Tests unitarios → pendientes
+- ✅ `cargo check -p clipcore-common` → compila sin errores
+- ⬜ `cargo test -p clipcore-common` → pendiente de escribir tests
 
 ## Bloqueos actuales
 - No hay GPU real de Windows disponible para validar captura/WGC/Media Foundation.
+- `windows-future` 0.2.1 tiene un bug conocido con `IMarshal` que afecta crates dependientes de `windows`. Se trabaja en workaround.
 - GPUI pre-1.0: validación de compilación y DPI pendiente en Windows.
 
 ## Decisiones registradas
@@ -39,4 +42,4 @@
 - **ADR-005:** IPC = Named Pipes + Serde, protocolo versionado.
 
 ## Próxima acción concreta
-Crear el crate `clipcore-common` con tipos base (EngineState, CaptureSource, EncoderCapabilities, Error types) y ejecutar `cargo check`.
+Crear unit tests para `clipcore-common` (EngineState transitions, CaptureSource label, config validation) y commit.
