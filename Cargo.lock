@@ -401,6 +401,15 @@ dependencies = [
 [[package]]
 name = "clipcore-encoder-win"
 version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "clipcore-capture",
+ "clipcore-common",
+ "clipcore-encoder",
+ "tokio",
+ "tracing",
+ "windows",
+]
 
 [[package]]
 name = "clipcore-engine"

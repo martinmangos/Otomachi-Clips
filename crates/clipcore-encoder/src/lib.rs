@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use clipcore_capture::CapturedFrame;
 use clipcore_common::ClipCoreError;
+use std::time::Duration;
 
 /// The core trait for any encoder implementation (Media Foundation, FFmpeg, etc.).
 #[async_trait]
@@ -28,11 +29,101 @@ impl Encoder for MockEncoder {
     }
 }
 
+/// One encoded video access unit (ADR-008). Time base: nanoseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedPacket {
+    /// Presentation timestamp in nanoseconds.
+    pub pts_ns: i64,
+    /// Duration of the packet.
+    pub duration: Duration,
+    /// Annex-B H.264 data.
+    pub data: Vec<u8>,
+    /// Whether this packet is a random access point (IDR).
+    pub is_keyframe: bool,
+}
+
+/// Video encoder producing timestamped packets (ADR-008).
+///
+/// A call to `encode` may return 0..N packets (encoder latency).
+#[async_trait]
+pub trait VideoEncoder: Send {
+    /// Feeds one frame and returns any packets that became available.
+    async fn encode(&mut self, frame: CapturedFrame) -> Result<Vec<EncodedPacket>, ClipCoreError>;
+
+    /// Drains the encoder and returns all remaining packets.
+    async fn drain(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError>;
+
+    /// Codec configuration (SPS/PPS), if available.
+    fn codec_config(&self) -> Option<&[u8]>;
+}
+
+/// Mock `VideoEncoder`: one packet per frame, keyframe every `keyframe_interval` frames.
+pub struct MockVideoEncoder {
+    keyframe_interval: u64,
+    count: u64,
+}
+
+impl MockVideoEncoder {
+    /// Creates a mock; an interval of 0 is treated as 1.
+    #[must_use]
+    pub fn new(keyframe_interval: u64) -> Self {
+        Self {
+            keyframe_interval: keyframe_interval.max(1),
+            count: 0,
+        }
+    }
+}
+
+#[async_trait]
+impl VideoEncoder for MockVideoEncoder {
+    async fn encode(&mut self, frame: CapturedFrame) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        let is_keyframe = self.count % self.keyframe_interval == 0;
+        self.count += 1;
+        Ok(vec![EncodedPacket {
+            pts_ns: frame.meta.pts,
+            duration: frame.meta.duration,
+            data: vec![0, 0, 0, 1, 0xDE, 0xAD],
+            is_keyframe,
+        }])
+    }
+
+    async fn drain(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        Ok(vec![])
+    }
+
+    fn codec_config(&self) -> Option<&[u8]> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clipcore_common::capture::FrameMeta;
-    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_mock_video_encoder() {
+        let mut enc = MockVideoEncoder::new(3);
+        let mut flags = vec![];
+        for i in 0..6 {
+            let frame = CapturedFrame {
+                meta: FrameMeta::new(
+                    std::time::Instant::now(),
+                    i * 33_000_000,
+                    Duration::from_millis(33),
+                    false,
+                ),
+                data: vec![0; 4],
+            };
+            let pkts = enc.encode(frame).await.unwrap();
+            assert_eq!(pkts.len(), 1);
+            assert_eq!(pkts[0].pts_ns, i * 33_000_000);
+            flags.push(pkts[0].is_keyframe);
+        }
+        assert_eq!(flags, [true, false, false, true, false, false]);
+        assert!(enc.drain().await.unwrap().is_empty());
+        assert!(enc.codec_config().is_none());
+    }
 
     #[tokio::test]
     async fn test_mock_encoder() {
