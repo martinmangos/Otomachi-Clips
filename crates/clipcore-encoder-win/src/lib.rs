@@ -1,17 +1,22 @@
 //! Windows encoder backends.
 //!
-//! Currently: [`MfH264Encoder`], an H.264 encoder on top of Media Foundation
+//! [`MfH264Encoder`] is an H.264 encoder on top of Media Foundation
 //! implementing the `VideoEncoder` contract of ADR-008 (PTS in nanoseconds,
 //! Annex-B output, `codec_config()` = SPS/PPS).
 //!
-//! Backend selection: a **synchronous** MFT (normally Microsoft's software
-//! "H264 Encoder MFT") is used for simplicity and robustness.
+//! Backend selection ([`MfH264Encoder::with_preference`]):
 //!
-//! Next step (not implemented): hardware encoders (NVENC/AMF/QuickSync MFTs)
-//! are *asynchronous* MFTs. Supporting them requires enumerating with
-//! `MFT_ENUM_FLAG_HARDWARE`, setting `MF_TRANSFORM_ASYNC_UNLOCK`, and driving
-//! the MFT from `IMFMediaEventGenerator` events (`METransformNeedInput` /
-//! `METransformHaveOutput`) instead of the ProcessInput/ProcessOutput loop.
+//! 1. If hardware is preferred, the hardware H.264 MFTs (NVENC, AMF, QuickSync)
+//!    are tried in enumeration order. They are *asynchronous*: they are unlocked
+//!    with `MF_TRANSFORM_ASYNC_UNLOCK` and driven by the events of
+//!    `IMFMediaEventGenerator` (`METransformNeedInput`, `METransformHaveOutput`,
+//!    `METransformDrainComplete`) instead of the synchronous ProcessInput /
+//!    ProcessOutput loop.
+//! 2. If hardware is not preferred, or every hardware candidate fails during
+//!    initialization, the synchronous Microsoft software "H264 Encoder MFT" is
+//!    used.
+//!
+//! [`list_h264_encoders`] reports every H.264 encoder MFT with its vendor.
 //!
 //! Colour conversion: BGRA → NV12 on the CPU using BT.709, limited (studio)
 //! range. See [`bgra_to_nv12`].
@@ -21,27 +26,31 @@
 #![allow(unsafe_code)]
 
 use std::mem::ManuallyDrop;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use clipcore_capture::CapturedFrame;
-use clipcore_common::ClipCoreError;
+use clipcore_common::{ClipCoreError, Vendor};
 use clipcore_encoder::{EncodedPacket, VideoEncoder};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFSTARTUP_FULL, MFSampleExtension_CleanPoint, MFShutdown,
-    MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
+    MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Video, MFSTARTUP_FULL, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
     MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
-    MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
+    MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -49,7 +58,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::{
     VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_UI4,
 };
-use windows::core::Interface;
+use windows::core::{GUID, Interface};
 
 /// `MFT_OUTPUT_STREAM_PROVIDES_SAMPLES` | `MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES`.
 const MFT_PROVIDES_SAMPLES_MASK: u32 = 0x100 | 0x200;
@@ -59,6 +68,14 @@ const INTERLACE_PROGRESSIVE: u32 = 2;
 const H264_PROFILE_MAIN: u32 = 77;
 /// MF time unit: 100 ns.
 const NS_PER_HNS: i64 = 100;
+/// Raw `MediaEventType` values of the events driving asynchronous MFTs.
+const EVT_NEED_INPUT: u32 = METransformNeedInput.0 as u32;
+const EVT_HAVE_OUTPUT: u32 = METransformHaveOutput.0 as u32;
+const EVT_DRAIN_COMPLETE: u32 = METransformDrainComplete.0 as u32;
+/// Upper bound for waiting on an asynchronous encoder before reporting an error.
+const ASYNC_TIMEOUT: Duration = Duration::from_secs(5);
+/// Sleep between polls when an asynchronous encoder has no event pending.
+const ASYNC_POLL_SLEEP: Duration = Duration::from_micros(200);
 
 /// Encoder configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +90,82 @@ pub struct EncoderSettings {
     pub bitrate_kbps: u32,
     /// Keyframe interval in frames (ADR-008: `fps` = 1 s GOP).
     pub gop_frames: u32,
+}
+
+/// An H.264 encoder MFT found by [`list_h264_encoders`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderInfo {
+    /// Friendly name, e.g. "NVIDIA H.264 Encoder MFT".
+    pub name: String,
+    /// True for hardware MFTs (they report a hardware vendor id).
+    pub hardware: bool,
+    /// Vendor of the MFT. `clipcore_common::Vendor` has no "unknown" variant, so
+    /// hardware MFTs of an unrecognised vendor are reported as
+    /// `Vendor::Software`; check `hardware` first.
+    pub vendor: Vendor,
+}
+
+/// Lists the H.264 encoder MFTs on this machine, hardware ones first.
+///
+/// # Errors
+/// Fails if Media Foundation cannot start or cannot enumerate MFTs.
+pub fn list_h264_encoders() -> Result<Vec<EncoderInfo>, ClipCoreError> {
+    let _mf = MfRuntime::start()?;
+    let mut seen: Vec<GUID> = Vec::new();
+    let mut out = Vec::new();
+    for flags in [hardware_enum_flags(), all_enum_flags()] {
+        for act in MfH264Encoder::enumerate_h264(flags)? {
+            // SAFETY: CLSID query on an activation object from MFTEnumEx.
+            if let Ok(clsid) = unsafe { act.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) } {
+                if seen.contains(&clsid) {
+                    continue;
+                }
+                seen.push(clsid);
+            }
+            let vendor_id = allocated_string(&act, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+            out.push(EncoderInfo {
+                name: allocated_string(&act, &MFT_FRIENDLY_NAME_Attribute)
+                    .unwrap_or_else(|| "unnamed H.264 MFT".into()),
+                hardware: vendor_id.is_some(),
+                vendor: vendor_id
+                    .as_deref()
+                    .map_or(Vendor::Software, vendor_from_id),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Maps a PCI vendor id string (e.g. `VEN_10DE`) to a [`Vendor`].
+fn vendor_from_id(id: &str) -> Vendor {
+    let id = id.to_ascii_uppercase();
+    if id.contains("VEN_10DE") {
+        Vendor::Nvenc
+    } else if id.contains("VEN_1002") {
+        Vendor::Amf
+    } else if id.contains("VEN_8086") {
+        Vendor::Intel
+    } else {
+        Vendor::Software
+    }
+}
+
+/// Hardware H.264 MFTs, synchronous or asynchronous.
+fn hardware_enum_flags() -> MFT_ENUM_FLAG {
+    MFT_ENUM_FLAG_HARDWARE
+        | MFT_ENUM_FLAG_SYNCMFT
+        | MFT_ENUM_FLAG_ASYNCMFT
+        | MFT_ENUM_FLAG_SORTANDFILTER
+}
+
+/// Synchronous H.264 MFTs (the Microsoft software encoder).
+fn software_enum_flags() -> MFT_ENUM_FLAG {
+    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER
+}
+
+/// Every H.264 MFT, hardware or software, synchronous or asynchronous.
+fn all_enum_flags() -> MFT_ENUM_FLAG {
+    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER
 }
 
 fn variant_u32(v: u32) -> VARIANT {
@@ -107,6 +200,19 @@ fn variant_bool(v: bool) -> VARIANT {
 
 fn enc_err(ctx: &str, e: &windows::core::Error) -> ClipCoreError {
     ClipCoreError::Encoding(format!("{ctx}: {e}"))
+}
+
+/// Reads a string attribute of an activation object (CoTaskMem-allocated).
+fn allocated_string(activate: &IMFActivate, key: &GUID) -> Option<String> {
+    let mut pwstr = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    // SAFETY: out-pointers valid; on success the string is CoTaskMem-allocated.
+    unsafe { activate.GetAllocatedString(key, &mut pwstr, &mut len) }.ok()?;
+    // SAFETY: pwstr is a valid NUL-terminated string returned just above.
+    let s = unsafe { pwstr.to_string() }.ok();
+    // SAFETY: allocated by GetAllocatedString with CoTaskMemAlloc.
+    unsafe { CoTaskMemFree(Some(pwstr.0.cast_const().cast())) };
+    s
 }
 
 /// Converts tightly packed BGRA (`w*4` bytes per row) to NV12
@@ -188,6 +294,24 @@ fn chroma_cr([r, g, b]: [i32; 3]) -> u8 {
     (v + 128).clamp(0, 255) as u8
 }
 
+/// Copies an NV12 frame into a system-memory Media Foundation buffer.
+fn nv12_memory_buffer(nv12: &[u8]) -> Result<IMFMediaBuffer, ClipCoreError> {
+    let len =
+        u32::try_from(nv12.len()).map_err(|_| ClipCoreError::Encoding("frame too large".into()))?;
+    // SAFETY: the buffer is locked, written within its `len` capacity and unlocked.
+    unsafe {
+        let buf = MFCreateMemoryBuffer(len).map_err(|e| enc_err("MFCreateMemoryBuffer", &e))?;
+        let mut ptr = std::ptr::null_mut::<u8>();
+        buf.Lock(&mut ptr, None, None)
+            .map_err(|e| enc_err("buffer Lock", &e))?;
+        std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, nv12.len());
+        buf.Unlock().map_err(|e| enc_err("buffer Unlock", &e))?;
+        buf.SetCurrentLength(len)
+            .map_err(|e| enc_err("SetCurrentLength", &e))?;
+        Ok(buf)
+    }
+}
+
 /// Returns true if an Annex-B stream contains a NAL unit of type `nal_type`.
 #[must_use]
 pub fn contains_nal(data: &[u8], nal_type: u8) -> bool {
@@ -205,35 +329,113 @@ pub fn contains_nal(data: &[u8], nal_type: u8) -> bool {
     false
 }
 
-/// H.264 encoder backed by a synchronous Media Foundation transform.
+/// Owns the process-level COM / Media Foundation initialization.
+///
+/// `MFStartup` is refcounted and `MFShutdown` / `CoUninitialize` are balanced
+/// in `Drop`.
+struct MfRuntime {
+    com_initialized: bool,
+}
+
+impl MfRuntime {
+    fn start() -> Result<Self, ClipCoreError> {
+        // SAFETY: plain COM init; HRESULT is inspected below.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let com_initialized = if hr.is_ok() {
+            true // S_OK or S_FALSE: balanced by CoUninitialize.
+        } else if hr == RPC_E_CHANGED_MODE {
+            false // Thread already in STA; MF still works, do not uninitialize.
+        } else {
+            return Err(ClipCoreError::Encoding(format!("CoInitializeEx: {hr:?}")));
+        };
+
+        // SAFETY: MFStartup is refcounted; balanced by MFShutdown in Drop.
+        if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
+            if com_initialized {
+                // SAFETY: balances the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
+            return Err(enc_err("MFStartup", &e));
+        }
+        Ok(Self { com_initialized })
+    }
+}
+
+impl Drop for MfRuntime {
+    fn drop(&mut self) {
+        // SAFETY: balances the MFStartup / CoInitializeEx done in `start`; the
+        // COM objects that depend on them are released before this runs.
+        unsafe {
+            let _ = MFShutdown();
+            if self.com_initialized {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Result of asking an MFT for one output sample.
+enum OutputStep {
+    Packet(EncodedPacket),
+    /// Nothing to emit right now; ask again (e.g. after a stream change).
+    Continue,
+    /// The MFT needs more input before it can produce output.
+    Idle,
+}
+
+/// H.264 encoder backed by a Media Foundation transform (hardware async or
+/// software sync, see the module docs).
 pub struct MfH264Encoder {
     settings: EncoderSettings,
-    // Declared before nothing else matters: released explicitly in `Drop`
-    // before `MFShutdown`.
+    // Field order matters: `Drop` shuts the transform down first, the other
+    // COM objects are released in declaration order, and `_mf` (MFShutdown)
+    // is last.
     transform: Option<IMFTransform>,
+    /// Event source; `Some` only for asynchronous MFTs.
+    events: Option<IMFMediaEventGenerator>,
     codec_api: Option<ICodecAPI>,
     backend_name: String,
+    is_hardware: bool,
     codec_config: Option<Vec<u8>>,
     /// True when the GOP could not be configured via ICodecAPI and keyframes
     /// are forced manually every `gop_frames` frames.
     manual_gop: bool,
     frame_index: u64,
-    com_initialized: bool,
+    /// Input slots granted by `METransformNeedInput` and not yet used.
+    input_credits: u32,
+    /// True while frames were submitted since the last drain.
+    pending_input: bool,
+    _mf: MfRuntime,
 }
 
-// SAFETY: the COM objects (an MTA-created MFT and its ICodecAPI) are only ever
+// SAFETY: the COM objects (the MFT, its event generator and ICodecAPI) are only
 // used through `&mut self`/`&self` of this struct, so access is serialized and
-// never concurrent. Synchronous MFTs created in the MTA are free-threaded
-// enough to be moved between threads under that discipline.
+// never concurrent. They are created in the MTA and may be moved between
+// threads under that discipline.
 unsafe impl Send for MfH264Encoder {}
 
 impl MfH264Encoder {
-    /// Creates and starts the encoder.
+    /// Creates and starts the encoder, preferring hardware (see
+    /// [`MfH264Encoder::with_preference`]).
     ///
     /// # Errors
-    /// `ClipCoreError::Config`-like problems are reported as `Encoding`
-    /// (odd/zero dimensions); a missing MFT as `Unsupported`.
+    /// Odd/zero dimensions and zero fps are reported as `Encoding`; if no
+    /// encoder MFT can be started at all, as `Unsupported`.
     pub fn new(settings: EncoderSettings) -> Result<Self, ClipCoreError> {
+        Self::with_preference(settings, true)
+    }
+
+    /// Creates and starts the encoder.
+    ///
+    /// With `prefer_hardware`, hardware H.264 MFTs are tried first; any failure
+    /// during their initialization is logged and the software MFT is used.
+    ///
+    /// # Errors
+    /// Same as [`MfH264Encoder::new`].
+    pub fn with_preference(
+        settings: EncoderSettings,
+        prefer_hardware: bool,
+    ) -> Result<Self, ClipCoreError> {
         if settings.width == 0
             || settings.height == 0
             || settings.width % 2 != 0
@@ -248,44 +450,36 @@ impl MfH264Encoder {
             return Err(ClipCoreError::Encoding("fps must be > 0".into()));
         }
 
-        // SAFETY: plain COM init; HRESULT is inspected below.
-        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let com_initialized = if hr.is_ok() {
-            true // S_OK or S_FALSE: balanced by CoUninitialize.
-        } else if hr == RPC_E_CHANGED_MODE {
-            false // Thread already in STA; MF still works, do not uninitialize.
-        } else {
-            return Err(ClipCoreError::Encoding(format!("CoInitializeEx: {hr:?}")));
-        };
-
-        // SAFETY: MFStartup is refcounted; balanced by MFShutdown in Drop (or below on error).
-        if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
-            if com_initialized {
-                // SAFETY: balances the successful CoInitializeEx above.
-                unsafe { CoUninitialize() };
-            }
-            return Err(enc_err("MFStartup", &e));
-        }
-
+        let mf = MfRuntime::start()?;
         // From here on, Drop performs cleanup if construction fails.
         let mut enc = Self {
             settings,
             transform: None,
+            events: None,
             codec_api: None,
             backend_name: String::from("unknown"),
+            is_hardware: false,
             codec_config: None,
             manual_gop: false,
             frame_index: 0,
-            com_initialized,
+            input_credits: 0,
+            pending_input: false,
+            _mf: mf,
         };
-        enc.init_transform()?;
+        enc.init_transform(prefer_hardware)?;
         Ok(enc)
     }
 
-    /// Friendly name of the MFT in use (e.g. "H264 Encoder MFT").
+    /// Friendly name of the MFT in use (e.g. "NVIDIA H.264 Encoder MFT").
     #[must_use]
     pub fn backend_name(&self) -> &str {
         &self.backend_name
+    }
+
+    /// True when the encoder runs on a hardware MFT.
+    #[must_use]
+    pub const fn is_hardware(&self) -> bool {
+        self.is_hardware
     }
 
     /// Settings in use.
@@ -300,7 +494,8 @@ impl MfH264Encoder {
             .ok_or_else(|| ClipCoreError::Encoding("encoder not initialized".into()))
     }
 
-    fn enumerate_sync_mfts() -> Result<Vec<IMFActivate>, ClipCoreError> {
+    /// Activation objects of the H.264 MFTs matching `flags` (NV12 → H.264).
+    fn enumerate_h264(flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>, ClipCoreError> {
         let input = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: MFVideoFormat_NV12,
@@ -316,7 +511,7 @@ impl MfH264Encoder {
         unsafe {
             MFTEnumEx(
                 MFT_CATEGORY_VIDEO_ENCODER,
-                MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                flags,
                 Some(&raw const input),
                 Some(&raw const output),
                 &mut array,
@@ -342,41 +537,99 @@ impl MfH264Encoder {
         Ok(activates)
     }
 
-    fn friendly_name(activate: &IMFActivate) -> Option<String> {
-        let mut pwstr = windows::core::PWSTR::null();
-        let mut len = 0u32;
-        // SAFETY: out-pointers valid; on success the string is CoTaskMem-allocated.
-        unsafe { activate.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut pwstr, &mut len) }
-            .ok()?;
-        // SAFETY: pwstr is a valid NUL-terminated string returned just above.
-        let s = unsafe { pwstr.to_string() }.ok();
-        // SAFETY: allocated by GetAllocatedString with CoTaskMemAlloc.
-        unsafe { CoTaskMemFree(Some(pwstr.0.cast_const().cast())) };
-        s
-    }
-
-    fn init_transform(&mut self) -> Result<(), ClipCoreError> {
-        let activates = Self::enumerate_sync_mfts()?;
-        let mut last_err = None;
-        for act in &activates {
-            // SAFETY: activating a transform from a valid IMFActivate.
-            match unsafe { act.ActivateObject::<IMFTransform>() } {
-                Ok(t) => {
-                    self.backend_name =
-                        Self::friendly_name(act).unwrap_or_else(|| "unnamed H.264 MFT".into());
-                    self.transform = Some(t);
-                    break;
+    /// Picks an MFT: hardware first when preferred, then the software MFT.
+    fn init_transform(&mut self, prefer_hardware: bool) -> Result<(), ClipCoreError> {
+        if prefer_hardware {
+            match Self::enumerate_h264(hardware_enum_flags()) {
+                Ok(acts) => {
+                    for act in &acts {
+                        match self.try_activate(act, true) {
+                            Ok(()) => return Ok(()),
+                            Err(e) => tracing::warn!(
+                                error = %e,
+                                mft = %allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
+                                    .unwrap_or_default(),
+                                "hardware H.264 MFT unavailable; trying the next one"
+                            ),
+                        }
+                    }
                 }
+                Err(e) => tracing::warn!(error = %e, "hardware H.264 enumeration failed"),
+            }
+            tracing::warn!("no usable hardware H.264 encoder; falling back to software");
+        }
+
+        let acts = Self::enumerate_h264(software_enum_flags())?;
+        let mut last_err = None;
+        for act in acts
+            .iter()
+            .filter(|a| allocated_string(a, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).is_none())
+        {
+            match self.try_activate(act, false) {
+                Ok(()) => return Ok(()),
                 Err(e) => last_err = Some(e),
             }
         }
-        if self.transform.is_none() {
-            return Err(ClipCoreError::Unsupported(format!(
-                "no synchronous H.264 encoder MFT available{}",
-                last_err.map(|e| format!(" ({e})")).unwrap_or_default()
-            )));
-        }
+        Err(ClipCoreError::Unsupported(format!(
+            "no usable H.264 encoder MFT available{}",
+            last_err.map(|e| format!(" ({e})")).unwrap_or_default()
+        )))
+    }
 
+    /// Activates one candidate and starts it. On failure the candidate is
+    /// shut down and the encoder is left without a transform.
+    fn try_activate(&mut self, act: &IMFActivate, hardware: bool) -> Result<(), ClipCoreError> {
+        // SAFETY: activating a transform from a valid IMFActivate.
+        let t: IMFTransform = unsafe { act.ActivateObject::<IMFTransform>() }
+            .map_err(|e| enc_err("ActivateObject", &e))?;
+        let events = Self::async_events(&t, hardware)?;
+        self.backend_name = allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
+            .unwrap_or_else(|| "unnamed H.264 MFT".into());
+        self.is_hardware = hardware;
+        self.transform = Some(t);
+        self.events = events;
+
+        if let Err(e) = self.start_stream() {
+            self.shutdown_transform();
+            self.codec_config = None;
+            self.manual_gop = false;
+            self.backend_name = String::from("unknown");
+            self.is_hardware = false;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Unlocks an asynchronous MFT (hardware only) and returns its event
+    /// generator if the MFT is asynchronous.
+    fn async_events(
+        t: &IMFTransform,
+        hardware: bool,
+    ) -> Result<Option<IMFMediaEventGenerator>, ClipCoreError> {
+        // SAFETY: attribute store of a valid transform; a missing store means
+        // a synchronous MFT.
+        let Ok(attrs) = (unsafe { t.GetAttributes() }) else {
+            return Ok(None);
+        };
+        if hardware {
+            // SAFETY: documented unlock attribute, set before media types.
+            unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) }
+                .map_err(|e| enc_err("MF_TRANSFORM_ASYNC_UNLOCK", &e))?;
+        }
+        // SAFETY: read-only attribute query.
+        let is_async = unsafe { attrs.GetUINT32(&MF_TRANSFORM_ASYNC) }.is_ok_and(|v| v != 0);
+        if !is_async {
+            return Ok(None);
+        }
+        // SAFETY: asynchronous MFTs implement IMFMediaEventGenerator.
+        let events = t
+            .cast::<IMFMediaEventGenerator>()
+            .map_err(|e| enc_err("IMFMediaEventGenerator", &e))?;
+        Ok(Some(events))
+    }
+
+    /// Configures the activated transform and starts streaming.
+    fn start_stream(&mut self) -> Result<(), ClipCoreError> {
         self.configure_codec_api();
         self.set_types()?;
         let t = self.transform()?;
@@ -388,8 +641,29 @@ impl MfH264Encoder {
                 .map_err(|e| enc_err("START_OF_STREAM", &e))?;
         }
         self.refresh_codec_config();
-        tracing::info!(backend = %self.backend_name, ?self.settings, "MF H.264 encoder ready");
+        tracing::info!(
+            backend = %self.backend_name,
+            hardware = self.is_hardware,
+            asynchronous = self.events.is_some(),
+            settings = ?self.settings,
+            "MF H.264 encoder ready"
+        );
         Ok(())
+    }
+
+    /// Releases the transform (best-effort end-of-stream messages first).
+    fn shutdown_transform(&mut self) {
+        self.events = None;
+        self.codec_api = None;
+        self.input_credits = 0;
+        self.pending_input = false;
+        if let Some(t) = self.transform.take() {
+            // SAFETY: best-effort shutdown messages on a valid MFT.
+            unsafe {
+                let _ = t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                let _ = t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            }
+        }
     }
 
     /// Best-effort ICodecAPI tuning: GOP size, no B-frames, low latency.
@@ -423,7 +697,7 @@ impl MfH264Encoder {
 
     fn make_type(
         &self,
-        subtype: &windows::core::GUID,
+        subtype: &GUID,
         with_bitrate: bool,
         profile: bool,
     ) -> Result<IMFMediaType, ClipCoreError> {
@@ -496,19 +770,9 @@ impl MfH264Encoder {
         pts_ns: i64,
         duration: Duration,
     ) -> Result<IMFSample, ClipCoreError> {
-        let len = u32::try_from(nv12.len())
-            .map_err(|_| ClipCoreError::Encoding("frame too large".into()))?;
-        // SAFETY: the buffer is locked, written within its `len` capacity and unlocked.
+        let buf = nv12_memory_buffer(nv12)?;
+        // SAFETY: sample creation and time stamping on valid objects.
         unsafe {
-            let buf = MFCreateMemoryBuffer(len).map_err(|e| enc_err("MFCreateMemoryBuffer", &e))?;
-            let mut ptr = std::ptr::null_mut::<u8>();
-            buf.Lock(&mut ptr, None, None)
-                .map_err(|e| enc_err("buffer Lock", &e))?;
-            std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, nv12.len());
-            buf.Unlock().map_err(|e| enc_err("buffer Unlock", &e))?;
-            buf.SetCurrentLength(len)
-                .map_err(|e| enc_err("SetCurrentLength", &e))?;
-
             let sample = MFCreateSample().map_err(|e| enc_err("MFCreateSample", &e))?;
             sample
                 .AddBuffer(&buf)
@@ -564,71 +828,153 @@ impl MfH264Encoder {
         })
     }
 
-    /// Calls ProcessOutput until the MFT needs more input.
-    fn collect_outputs(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError> {
-        let mut packets = Vec::new();
+    /// Performs one `ProcessOutput` call on stream 0.
+    fn process_output(&mut self) -> Result<OutputStep, ClipCoreError> {
+        let t = self.transform()?.clone();
+        // SAFETY: stream info query on a configured MFT.
+        let info =
+            unsafe { t.GetOutputStreamInfo(0) }.map_err(|e| enc_err("GetOutputStreamInfo", &e))?;
+        let provides = info.dwFlags & MFT_PROVIDES_SAMPLES_MASK != 0;
+
+        let own_sample = if provides {
+            None
+        } else {
+            // SAFETY: allocating an output sample + buffer of the size the MFT asked for.
+            Some(unsafe {
+                let buf = MFCreateMemoryBuffer(info.cbSize.max(1))
+                    .map_err(|e| enc_err("MFCreateMemoryBuffer(out)", &e))?;
+                let s = MFCreateSample().map_err(|e| enc_err("MFCreateSample(out)", &e))?;
+                s.AddBuffer(&buf)
+                    .map_err(|e| enc_err("AddBuffer(out)", &e))?;
+                s
+            })
+        };
+
+        let mut out = MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: 0,
+            pSample: ManuallyDrop::new(own_sample),
+            dwStatus: 0,
+            pEvents: ManuallyDrop::new(None),
+        };
+        let mut status = 0u32;
+        // SAFETY: `out` is a single valid MFT_OUTPUT_DATA_BUFFER; `status` is a valid out pointer.
+        let res = unsafe { t.ProcessOutput(0, std::slice::from_mut(&mut out), &mut status) };
+
+        // SAFETY: after the call, ownership of pSample/pEvents (ours or
+        // MFT-provided) is ours; taking them exactly once releases them
+        // when the locals drop.
+        let (sample, _events) = unsafe {
+            (
+                ManuallyDrop::take(&mut out.pSample),
+                ManuallyDrop::take(&mut out.pEvents),
+            )
+        };
+
+        match res {
+            Ok(()) => match sample {
+                Some(s) => Ok(OutputStep::Packet(self.sample_to_packet(&s)?)),
+                None => Ok(OutputStep::Continue),
+            },
+            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(OutputStep::Idle),
+            Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                // SAFETY: renegotiate with the first type the MFT offers.
+                unsafe {
+                    let ty = t
+                        .GetOutputAvailableType(0, 0)
+                        .map_err(|e| enc_err("GetOutputAvailableType", &e))?;
+                    t.SetOutputType(0, &ty, 0)
+                        .map_err(|e| enc_err("SetOutputType(change)", &e))?;
+                }
+                self.refresh_codec_config();
+                Ok(OutputStep::Continue)
+            }
+            Err(e) => Err(enc_err("ProcessOutput", &e)),
+        }
+    }
+
+    /// Calls ProcessOutput until the MFT needs more input, appending packets.
+    fn collect_outputs(&mut self, packets: &mut Vec<EncodedPacket>) -> Result<(), ClipCoreError> {
         loop {
-            let t = self.transform()?.clone();
-            // SAFETY: stream info query on a configured MFT.
-            let info = unsafe { t.GetOutputStreamInfo(0) }
-                .map_err(|e| enc_err("GetOutputStreamInfo", &e))?;
-            let provides = info.dwFlags & MFT_PROVIDES_SAMPLES_MASK != 0;
-
-            let own_sample = if provides {
-                None
-            } else {
-                // SAFETY: allocating an output sample + buffer of the size the MFT asked for.
-                Some(unsafe {
-                    let buf = MFCreateMemoryBuffer(info.cbSize.max(1))
-                        .map_err(|e| enc_err("MFCreateMemoryBuffer(out)", &e))?;
-                    let s = MFCreateSample().map_err(|e| enc_err("MFCreateSample(out)", &e))?;
-                    s.AddBuffer(&buf)
-                        .map_err(|e| enc_err("AddBuffer(out)", &e))?;
-                    s
-                })
-            };
-
-            let mut out = MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: ManuallyDrop::new(own_sample),
-                dwStatus: 0,
-                pEvents: ManuallyDrop::new(None),
-            };
-            let mut status = 0u32;
-            // SAFETY: `out` is a single valid MFT_OUTPUT_DATA_BUFFER; `status` is a valid out pointer.
-            let res = unsafe { t.ProcessOutput(0, std::slice::from_mut(&mut out), &mut status) };
-
-            // SAFETY: after the call, ownership of pSample/pEvents (ours or
-            // MFT-provided) is ours; taking them exactly once releases them
-            // when the locals drop.
-            let (sample, _events) = unsafe {
-                (
-                    ManuallyDrop::take(&mut out.pSample),
-                    ManuallyDrop::take(&mut out.pEvents),
-                )
-            };
-
-            match res {
-                Ok(()) => {
-                    if let Some(s) = sample {
-                        packets.push(self.sample_to_packet(&s)?);
-                    }
-                }
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    // SAFETY: renegotiate with the first type the MFT offers.
-                    unsafe {
-                        let ty = t
-                            .GetOutputAvailableType(0, 0)
-                            .map_err(|e| enc_err("GetOutputAvailableType", &e))?;
-                        t.SetOutputType(0, &ty, 0)
-                            .map_err(|e| enc_err("SetOutputType(change)", &e))?;
-                    }
-                    self.refresh_codec_config();
-                }
-                Err(e) => return Err(enc_err("ProcessOutput", &e)),
+            match self.process_output()? {
+                OutputStep::Packet(p) => packets.push(p),
+                OutputStep::Continue => {}
+                OutputStep::Idle => return Ok(()),
             }
         }
+    }
+
+    /// Polls one event without blocking. Returns the event type if one was
+    /// handled, or `None` if no event was pending.
+    fn poll_event(
+        &mut self,
+        packets: &mut Vec<EncodedPacket>,
+    ) -> Result<Option<u32>, ClipCoreError> {
+        let event = match self.events.as_ref() {
+            // SAFETY: non-blocking poll on a live event generator.
+            Some(generator) => unsafe { generator.GetEvent(MF_EVENT_FLAG_NO_WAIT) },
+            None => return Ok(None),
+        };
+        let event = match event {
+            Ok(ev) => ev,
+            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(None),
+            Err(e) => return Err(enc_err("GetEvent", &e)),
+        };
+        // SAFETY: querying the type of a live event object.
+        let kind = unsafe { event.GetType() }.map_err(|e| enc_err("IMFMediaEvent::GetType", &e))?;
+        match kind {
+            EVT_NEED_INPUT => self.input_credits += 1,
+            EVT_HAVE_OUTPUT => {
+                // Asynchronous MFTs: exactly one ProcessOutput per
+                // METransformHaveOutput; any other call returns E_UNEXPECTED.
+                if let OutputStep::Packet(p) = self.process_output()? {
+                    packets.push(p);
+                }
+            }
+            _ => {}
+        }
+        Ok(Some(kind))
+    }
+
+    /// Handles one event, or sleeps briefly if none is pending. Fails after
+    /// `deadline`.
+    fn wait_for_event(
+        &mut self,
+        packets: &mut Vec<EncodedPacket>,
+        deadline: Instant,
+    ) -> Result<(), ClipCoreError> {
+        if self.poll_event(packets)?.is_none() {
+            if Instant::now() >= deadline {
+                return Err(ClipCoreError::Encoding(
+                    "timed out waiting for the asynchronous encoder".into(),
+                ));
+            }
+            std::thread::sleep(ASYNC_POLL_SLEEP);
+        }
+        Ok(())
+    }
+
+    /// Asynchronous encode: waits for an input slot (METransformNeedInput),
+    /// submits the sample and collects whatever outputs are already available.
+    fn encode_async(&mut self, sample: &IMFSample) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        let mut packets = Vec::new();
+        let deadline = Instant::now() + ASYNC_TIMEOUT;
+        while self.input_credits == 0 {
+            self.wait_for_event(&mut packets, deadline)?;
+        }
+        let t = self.transform()?.clone();
+        loop {
+            // SAFETY: valid sample for input stream 0; an input slot was granted.
+            match unsafe { t.ProcessInput(0, sample, 0) } {
+                Ok(()) => break,
+                Err(e) if e.code() == MF_E_NOTACCEPTING => {
+                    self.wait_for_event(&mut packets, deadline)?;
+                }
+                Err(e) => return Err(enc_err("ProcessInput", &e)),
+            }
+        }
+        self.input_credits -= 1;
+        self.pending_input = true;
+        while self.poll_event(&mut packets)?.is_some() {}
         Ok(packets)
     }
 
@@ -667,22 +1013,70 @@ impl MfH264Encoder {
         }
         self.frame_index += 1;
 
+        if self.events.is_some() {
+            return self.encode_async(&sample);
+        }
+
         let t = self.transform()?;
         // SAFETY: valid sample for input stream 0.
         unsafe { t.ProcessInput(0, &sample, 0) }.map_err(|e| enc_err("ProcessInput", &e))?;
-        self.collect_outputs()
+        let mut packets = Vec::new();
+        self.collect_outputs(&mut packets)?;
+        Ok(packets)
     }
 
-    /// Synchronous drain.
+    /// Drains the encoder and returns all remaining packets.
     ///
     /// # Errors
-    /// Fails if Media Foundation reports an error.
+    /// Fails if Media Foundation reports an error or an asynchronous encoder
+    /// does not finish draining in time.
     pub fn drain_sync(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        if self.events.is_some() {
+            return self.drain_async();
+        }
         let t = self.transform()?;
         // SAFETY: message send on a streaming MFT.
         unsafe { t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
             .map_err(|e| enc_err("COMMAND_DRAIN", &e))?;
-        self.collect_outputs()
+        let mut packets = Vec::new();
+        self.collect_outputs(&mut packets)?;
+        Ok(packets)
+    }
+
+    /// Asynchronous drain: waits for `METransformDrainComplete`, then re-arms
+    /// the stream so later frames are accepted.
+    fn drain_async(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        let mut packets = Vec::new();
+        if !self.pending_input {
+            // Nothing was submitted since the last drain.
+            return Ok(packets);
+        }
+        let t = self.transform()?.clone();
+        // SAFETY: message send on a streaming MFT.
+        unsafe { t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
+            .map_err(|e| enc_err("COMMAND_DRAIN", &e))?;
+        let deadline = Instant::now() + ASYNC_TIMEOUT;
+        loop {
+            match self.poll_event(&mut packets)? {
+                Some(EVT_DRAIN_COMPLETE) => break,
+                Some(_) => {}
+                None => {
+                    if Instant::now() >= deadline {
+                        return Err(ClipCoreError::Encoding(
+                            "timed out draining the asynchronous encoder".into(),
+                        ));
+                    }
+                    std::thread::sleep(ASYNC_POLL_SLEEP);
+                }
+            }
+        }
+        // Every output arrived with its METransformHaveOutput event above.
+        self.pending_input = false;
+        self.input_credits = 0;
+        // SAFETY: re-arms the stream so the encoder accepts input after a drain.
+        unsafe { t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0) }
+            .map_err(|e| enc_err("START_OF_STREAM (after drain)", &e))?;
+        Ok(packets)
     }
 }
 
@@ -703,22 +1097,7 @@ impl VideoEncoder for MfH264Encoder {
 
 impl Drop for MfH264Encoder {
     fn drop(&mut self) {
-        if let Some(t) = self.transform.take() {
-            // SAFETY: best-effort shutdown messages on a valid MFT.
-            unsafe {
-                let _ = t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-                let _ = t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-            }
-        }
-        self.codec_api = None;
-        // SAFETY: balances the MFStartup / CoInitializeEx done in `new`
-        // (all COM objects have been released above).
-        unsafe {
-            let _ = MFShutdown();
-            if self.com_initialized {
-                CoUninitialize();
-            }
-        }
+        self.shutdown_transform();
     }
 }
 
@@ -860,16 +1239,14 @@ mod tests {
         assert!(!contains_nal(&[0, 0, 0, 1, 0x41, 9], 7));
     }
 
-    #[test]
-    fn rejects_odd_dimensions() {
-        let r = MfH264Encoder::new(EncoderSettings {
-            width: 641,
-            height: 360,
+    fn settings(width: u32, height: u32) -> EncoderSettings {
+        EncoderSettings {
+            width,
+            height,
             fps: 30,
-            bitrate_kbps: 2000,
+            bitrate_kbps: 8000,
             gop_frames: 30,
-        });
-        assert!(r.is_err());
+        }
     }
 
     fn synthetic(w: usize, h: usize, i: usize) -> Vec<u8> {
@@ -898,22 +1275,72 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn encodes_real_h264() {
-        let settings = EncoderSettings {
-            width: 640,
+    /// Checks the ADR-008 output contract of a complete encoded stream.
+    fn assert_valid_stream(packets: &[EncodedPacket], codec_config: Option<&[u8]>) {
+        assert!(!packets.is_empty(), "no packets produced");
+        assert!(packets[0].is_keyframe, "first packet must be a keyframe");
+        for p in packets {
+            assert!(
+                p.data.starts_with(&[0, 0, 0, 1]) || p.data.starts_with(&[0, 0, 1]),
+                "packet must start with an Annex-B start code"
+            );
+        }
+        let has_sps = packets.iter().any(|p| contains_nal(&p.data, 7))
+            || codec_config.is_some_and(|c| contains_nal(c, 7));
+        assert!(has_sps, "SPS NAL not found");
+        assert!(
+            packets.windows(2).all(|w| w[0].pts_ns <= w[1].pts_ns),
+            "PTS not monotonic"
+        );
+    }
+
+    #[test]
+    fn maps_vendor_ids() {
+        assert_eq!(vendor_from_id("VEN_10DE&DEV_2504"), Vendor::Nvenc);
+        assert_eq!(vendor_from_id("ven_1002"), Vendor::Amf);
+        assert_eq!(vendor_from_id("VEN_8086"), Vendor::Intel);
+        assert_eq!(vendor_from_id("VEN_1234"), Vendor::Software);
+        assert_eq!(vendor_from_id(""), Vendor::Software);
+    }
+
+    #[test]
+    fn rejects_odd_dimensions() {
+        let r = MfH264Encoder::new(EncoderSettings {
+            width: 641,
             height: 360,
             fps: 30,
             bitrate_kbps: 2000,
             gop_frames: 30,
-        };
-        let mut enc = match MfH264Encoder::new(settings) {
+        });
+        assert!(matches!(r, Err(ClipCoreError::Encoding(_))));
+    }
+
+    #[test]
+    fn lists_h264_encoders() {
+        let list = list_h264_encoders().expect("enumeration must not fail");
+        for e in &list {
+            eprintln!("encoder: {e:?}");
+        }
+        assert!(!list.is_empty(), "no H.264 encoder MFT found");
+        assert!(
+            list.iter().all(|e| !e.name.is_empty()),
+            "encoder without a name"
+        );
+    }
+
+    #[tokio::test]
+    async fn encodes_real_h264_software() {
+        let mut enc = match MfH264Encoder::with_preference(settings(640, 360), false) {
             Ok(e) => e,
             Err(e) => {
                 eprintln!("SKIP: no H.264 MFT available: {e}");
                 return;
             }
         };
+        assert!(
+            !enc.is_hardware(),
+            "software preference must not use hardware"
+        );
         eprintln!("backend: {}", enc.backend_name());
 
         let mut packets = Vec::new();
@@ -921,50 +1348,92 @@ mod tests {
             packets.extend(enc.encode(frame(640, 360, i)).await.unwrap());
         }
         packets.extend(enc.drain().await.unwrap());
+        assert_valid_stream(&packets, enc.codec_config());
 
-        assert!(!packets.is_empty(), "no packets produced");
-        assert!(packets[0].is_keyframe, "first packet must be a keyframe");
-        for p in &packets {
-            assert!(
-                p.data.starts_with(&[0, 0, 0, 1]) || p.data.starts_with(&[0, 0, 1]),
-                "packet must start with an Annex-B start code"
-            );
-        }
-        let has_sps = packets.iter().any(|p| contains_nal(&p.data, 7))
-            || enc.codec_config().is_some_and(|c| contains_nal(c, 7));
-        assert!(has_sps, "SPS NAL not found");
-        assert!(
-            packets.windows(2).all(|w| w[0].pts_ns <= w[1].pts_ns),
-            "PTS not monotonic"
-        );
-
-        let total: usize = packets.iter().map(|p| p.data.len()).sum();
-        let keyframes = packets.iter().filter(|p| p.is_keyframe).count();
-        eprintln!(
-            "packets={} keyframes={} avg_bytes={} codec_config={:?}B",
-            packets.len(),
-            keyframes,
-            total / packets.len(),
-            enc.codec_config().map(<[u8]>::len)
-        );
         // A second drain must not fail.
         enc.drain().await.unwrap();
     }
 
     #[tokio::test]
-    async fn rejects_mismatched_frame() {
-        let settings = EncoderSettings {
-            width: 640,
-            height: 360,
-            fps: 30,
-            bitrate_kbps: 2000,
-            gop_frames: 30,
+    async fn encodes_60_frames_720p_hardware_preferred() {
+        let listed_hw = list_h264_encoders()
+            .map(|l| l.iter().any(|e| e.hardware))
+            .unwrap_or(false);
+        let mut enc = match MfH264Encoder::with_preference(settings(1280, 720), true) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("SKIP: no H.264 MFT available: {e}");
+                return;
+            }
         };
-        let Ok(mut enc) = MfH264Encoder::new(settings) else {
+        eprintln!(
+            "backend: {} (hardware={}, hardware listed={listed_hw})",
+            enc.backend_name(),
+            enc.is_hardware()
+        );
+        if listed_hw {
+            assert!(
+                enc.is_hardware(),
+                "a hardware MFT is listed but was not used"
+            );
+        }
+
+        let mut packets = Vec::new();
+        for i in 0..60 {
+            packets.extend(enc.encode(frame(1280, 720, i)).await.unwrap());
+        }
+        packets.extend(enc.drain().await.unwrap());
+        assert_valid_stream(&packets, enc.codec_config());
+        eprintln!(
+            "packets={} keyframes={} codec_config={:?}B",
+            packets.len(),
+            packets.iter().filter(|p| p.is_keyframe).count(),
+            enc.codec_config().map(<[u8]>::len)
+        );
+        assert_eq!(packets.len(), 60, "every input frame must yield one packet");
+    }
+
+    #[tokio::test]
+    async fn rejects_mismatched_frame() {
+        let Ok(mut enc) = MfH264Encoder::with_preference(settings(640, 360), false) else {
             eprintln!("SKIP: no H.264 MFT available");
             return;
         };
         let err = enc.encode(frame(320, 240, 0)).await.unwrap_err();
         assert!(matches!(err, ClipCoreError::Encoding(m) if m.contains("mismatch")));
+    }
+
+    /// Benchmark: `cargo test --release -p clipcore-encoder-win -- --ignored bench --nocapture`.
+    #[tokio::test]
+    #[ignore = "benchmark; run with --release --ignored"]
+    async fn bench_software_vs_hardware_1080p_120_frames() {
+        for (label, prefer_hw) in [("software", false), ("hardware", true)] {
+            let mut enc = match MfH264Encoder::with_preference(settings(1920, 1080), prefer_hw) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("{label}: SKIP ({e})");
+                    continue;
+                }
+            };
+            let mut encode_time = Duration::ZERO;
+            let mut packets = 0usize;
+            for i in 0..120 {
+                // Frame synthesis is excluded from the timing.
+                let f = frame(1920, 1080, i);
+                let t0 = Instant::now();
+                packets += enc.encode(f).await.unwrap().len();
+                encode_time += t0.elapsed();
+            }
+            let t0 = Instant::now();
+            packets += enc.drain().await.unwrap().len();
+            encode_time += t0.elapsed();
+            let fps = 120.0 / encode_time.as_secs_f64();
+            eprintln!(
+                "BENCH {label}: backend='{}' hardware={} frames=120 packets={packets} time={:.3}s fps={fps:.1}",
+                enc.backend_name(),
+                enc.is_hardware(),
+                encode_time.as_secs_f64()
+            );
+        }
     }
 }
