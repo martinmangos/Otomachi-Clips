@@ -12,12 +12,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clipcore_common::{ClipCoreError, ClipMetadata, EngineConfig, EngineState, TransitionError};
 use clipcore_ipc::{CaptureSourceInfo, EngineStatus, SourceKind};
-use clipcore_media::Mp4Writer;
+use clipcore_media::{AudioTrackConfig, Mp4Writer};
 use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
 use clipcore_storage::StorageManager;
 use tracing::{error, info, warn};
 
 use crate::pipeline::{CaptureRunner, PipelineEvent};
+
+/// Upper bound of AAC frames per second (48 kHz / 1024 = 46.9). Sizes the audio ring.
+const AAC_FRAMES_PER_SECOND_MAX: usize = 50;
 
 /// Size of a simulated compressed frame (2 KiB). Real H.264 packets will vary.
 const SIMULATED_PACKET_BYTES: usize = 2048;
@@ -44,6 +47,8 @@ pub struct EngineService {
     config: EngineConfig,
     state: EngineState,
     replay: ReplayBuffer,
+    /// AAC frames of the current pipeline, on the video timeline (ADR-012).
+    audio_replay: ReplayBuffer,
     storage: StorageManager,
     output_dir: PathBuf,
     frame_index: u64,
@@ -55,6 +60,8 @@ pub struct EngineService {
     codec_config: Option<Vec<u8>>,
     /// Resolution of the current encoded stream (real pipeline only).
     stream_resolution: Option<(u32, u32)>,
+    /// AAC track of the current pipeline, once its audio stream started.
+    audio_config: Option<AudioTrackConfig>,
     /// Owner of the real capture pipeline (`attach_capture_runner`).
     runner: Option<Box<dyn CaptureRunner>>,
     /// File that receives the config after successful IPC changes. `None`
@@ -85,11 +92,14 @@ impl EngineService {
         let capacity = replay_capacity(&config);
         let replay = ReplayBuffer::new(capacity, EvictionPolicy::Fifo)
             .map_err(|e| ClipCoreError::Replay(e.to_string()))?;
+        let audio_replay = ReplayBuffer::new(audio_capacity(&config), EvictionPolicy::Fifo)
+            .map_err(|e| ClipCoreError::Replay(e.to_string()))?;
 
         Ok(Self {
             config,
             state: EngineState::Stopped,
             replay,
+            audio_replay,
             storage,
             output_dir,
             frame_index: 0,
@@ -97,6 +107,7 @@ impl EngineService {
             capture_source_id,
             codec_config: None,
             stream_resolution: None,
+            audio_config: None,
             runner: None,
             config_path: None,
         })
@@ -218,8 +229,10 @@ impl EngineService {
     /// Forgets the state of the previous encoded stream and drops its packets.
     fn reset_stream(&mut self) {
         self.replay.clear();
+        self.audio_replay.clear();
         self.stream_resolution = None;
         self.codec_config = None;
+        self.audio_config = None;
     }
 
     /// Current state.
@@ -421,6 +434,7 @@ impl EngineService {
                         "stream resolution changed; clearing replay buffer"
                     );
                     self.replay.clear();
+                    self.audio_replay.clear();
                 }
                 info!(
                     width = info.width,
@@ -454,8 +468,61 @@ impl EngineService {
                 };
                 self.config.performance_governor.update(usage);
             }
+            PipelineEvent::AudioStream(info) => {
+                info!(
+                    sample_rate = info.sample_rate,
+                    channels = info.channels,
+                    "audio stream started"
+                );
+                self.audio_config = Some(AudioTrackConfig {
+                    sample_rate: info.sample_rate,
+                    channels: info.channels,
+                    audio_specific_config: info.audio_specific_config,
+                    average_bitrate: info.average_bitrate,
+                });
+            }
+            PipelineEvent::Audio(packet) => {
+                if !self.is_recording() {
+                    return;
+                }
+                // AAC frames are all sync samples. Their pts is on the video timeline,
+                // so the clip window is chosen by pts (see `audio_window`).
+                let packet = CompressedPacket::new(
+                    Instant::now(),
+                    packet.pts_ns,
+                    packet.duration,
+                    packet.data,
+                    true,
+                );
+                if let Err(err) = self.audio_replay.append(packet) {
+                    warn!("audio replay append failed: {err}");
+                }
+            }
             PipelineEvent::Fatal(message) => self.fail(&message),
         }
+    }
+
+    /// Audio frames for a clip whose video is `video` (keyframe-trimmed, in pts
+    /// order): the frames whose pts lies in `[first pts, last pts + duration)`.
+    ///
+    /// Empty when there is no audio stream or no video. The window is taken by
+    /// pts, not by arrival time, so the audio is cut at exactly the video range.
+    fn audio_window(&self, video: &[CompressedPacket]) -> Vec<CompressedPacket> {
+        if self.audio_config.is_none() {
+            return Vec::new();
+        }
+        let (Some(first), Some(last)) = (video.first(), video.last()) else {
+            return Vec::new();
+        };
+        let start = first.pts;
+        let end = last
+            .pts
+            .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX));
+        (0..self.audio_replay.len())
+            .filter_map(|i| self.audio_replay.get(i))
+            .filter(|p| p.pts >= start && p.pts < end)
+            .cloned()
+            .collect()
     }
 
     /// Move to `Failed` after a fatal error, respecting the state machine.
@@ -535,7 +602,20 @@ impl EngineService {
                 ClipCoreError::Media("stream resolution unknown; cannot write MP4".into())
             })?;
             let mp4_path = file_path.with_extension("mp4");
-            write_mp4_file(&mp4_path, width, height, codec_config, &packets)?;
+            let audio = self.audio_window(&packets);
+            // Video-only clip when audio is absent or produced no frames in the window.
+            let track = self.audio_config.as_ref().filter(|_| !audio.is_empty());
+            if track.is_none() && self.audio_config.is_some() {
+                warn!("no audio frames in the clip window; writing a video-only MP4");
+            }
+            write_mp4_file(
+                &mp4_path,
+                width,
+                height,
+                codec_config,
+                &packets,
+                track.map(|config| (config, audio.as_slice())),
+            )?;
             mp4_path
         } else {
             file_path.clone()
@@ -636,6 +716,13 @@ fn replay_capacity(config: &EngineConfig) -> usize {
         .max(30)
 }
 
+/// Audio ring capacity: the replay window at the AAC frame rate, plus headroom.
+fn audio_capacity(config: &EngineConfig) -> usize {
+    (config.replay_duration_seconds as usize)
+        .saturating_mul(AAC_FRAMES_PER_SECOND_MAX)
+        .saturating_add(64)
+}
+
 fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -715,12 +802,15 @@ fn write_clip_file(
 
 /// Writes the playable MP4 export of the clip. A partial file is removed on
 /// failure so no broken `.mp4` is left in the library folder.
+/// Writes the `.mp4`. With `audio`, adds the AAC track; its frames are merged
+/// with the video by pts (video first on ties), as the muxer expects.
 fn write_mp4_file(
     path: &Path,
     width: u32,
     height: u32,
     codec_config: &[u8],
     packets: &[CompressedPacket],
+    audio: Option<(&AudioTrackConfig, &[CompressedPacket])>,
 ) -> Result<(), ClipCoreError> {
     let result = (|| -> Result<(), ClipCoreError> {
         let file = std::fs::File::create(path).map_err(|e| {
@@ -728,13 +818,31 @@ fn write_mp4_file(
         })?;
         let mut writer =
             Mp4Writer::new(std::io::BufWriter::new(file), width, height, codec_config)?;
+        let audio_frames: &[CompressedPacket] = match audio {
+            Some((config, frames)) => {
+                writer.add_audio_track(config.clone())?;
+                frames
+            }
+            None => &[],
+        };
+        let mut next_audio = 0;
         for packet in packets {
+            while let Some(frame) = audio_frames
+                .get(next_audio)
+                .filter(|frame| frame.pts < packet.pts)
+            {
+                writer.write_audio_sample(&frame.data, frame.pts, frame.duration)?;
+                next_audio += 1;
+            }
             writer.write_sample(
                 &packet.data,
                 packet.pts,
                 packet.duration,
                 packet.is_keyframe,
             )?;
+        }
+        for frame in &audio_frames[next_audio..] {
+            writer.write_audio_sample(&frame.data, frame.pts, frame.duration)?;
         }
         writer.finish().map(drop)
     })();
@@ -1093,6 +1201,115 @@ mod tests {
         assert_eq!(service.state(), EngineState::Failed);
     }
 
+    fn has_bytes(data: &[u8], needle: &[u8]) -> bool {
+        data.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// Video packet for the audio tests: 33 ms long, data irrelevant to the window.
+    fn video_at(pts: i64) -> CompressedPacket {
+        CompressedPacket::new(
+            Instant::now(),
+            pts,
+            Duration::from_millis(33),
+            vec![0, 0, 0, 1, 0x41, 1],
+            false,
+        )
+    }
+
+    #[tokio::test]
+    async fn audio_window_selects_frames_by_pts_and_needs_an_audio_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::default();
+        config.replay_duration_seconds = 5;
+        let mut service = EngineService::new(config, dir.path()).unwrap();
+        service.set_real_pipeline("monitor:0");
+        service.start_replay().unwrap();
+
+        let frame = |pts: i64| {
+            PipelineEvent::Audio(clipcore_encoder::EncodedAudioPacket {
+                pts_ns: pts,
+                duration: Duration::from_nanos(21_333_333),
+                data: vec![0x21, 1, 2],
+            })
+        };
+        // Frames every 21.333 ms from -40 ms, i.e. some before the clip starts.
+        let mut pts = -40_000_000i64;
+        for _ in 0..30 {
+            service.handle_pipeline_event(frame(pts));
+            pts += 21_333_333;
+        }
+
+        // Without an AudioStream event the clip has no audio at all.
+        let video = [video_at(0), video_at(33_000_000)];
+        assert!(service.audio_window(&video).is_empty());
+
+        service.handle_pipeline_event(PipelineEvent::AudioStream(
+            crate::pipeline::AudioStreamInfo {
+                sample_rate: 48_000,
+                channels: 2,
+                audio_specific_config: vec![0x11, 0x90],
+                average_bitrate: 160_000,
+            },
+        ));
+        // The video span is [0, 66 ms): frames k = 2, 3, 4 of -40 ms + k * 21.333333 ms.
+        let window = service.audio_window(&video);
+        let pts: Vec<i64> = window.iter().map(|p| p.pts).collect();
+        assert_eq!(pts, vec![2_666_666, 23_999_999, 45_333_332]);
+        assert!(
+            window.iter().all(|p| p.is_keyframe),
+            "AAC frames are sync samples"
+        );
+    }
+
+    #[test]
+    fn write_mp4_file_adds_the_audio_track_when_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("av.mp4");
+        let mut codec_config = vec![0, 0, 0, 1];
+        codec_config.extend_from_slice(&TEST_SPS);
+        codec_config.extend_from_slice(&[0, 0, 0, 1]);
+        codec_config.extend_from_slice(&TEST_PPS);
+        let video = vec![
+            pkt(0, true, vec![0, 0, 0, 1, 0x65, 1, 2, 3]),
+            pkt(33_000_000, false, vec![0, 0, 0, 1, 0x41, 4, 5]),
+        ];
+        let audio: Vec<CompressedPacket> = (0..3)
+            .map(|i| {
+                CompressedPacket::new(
+                    Instant::now(),
+                    i * 21_333_333,
+                    Duration::from_nanos(21_333_333),
+                    vec![0x21, i as u8],
+                    true,
+                )
+            })
+            .collect();
+        let config = AudioTrackConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            audio_specific_config: vec![0x11, 0x90],
+            average_bitrate: 160_000,
+        };
+        write_mp4_file(
+            &path,
+            640,
+            360,
+            &codec_config,
+            &video,
+            Some((&config, &audio)),
+        )
+        .unwrap();
+        let mp4 = std::fs::read(&path).unwrap();
+        assert!(has_bytes(&mp4, b"soun"), "audio handler missing");
+        assert!(has_bytes(&mp4, b"mp4a"), "mp4a sample entry missing");
+
+        // Without audio the same call writes a video-only file.
+        let video_only = dir.path().join("v.mp4");
+        write_mp4_file(&video_only, 640, 360, &codec_config, &video, None).unwrap();
+        let mp4 = std::fs::read(&video_only).unwrap();
+        assert!(!has_bytes(&mp4, b"soun"));
+    }
+
     #[tokio::test]
     async fn simulated_save_keeps_clip_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -1118,7 +1335,7 @@ mod tests {
         let path = dir.path().join("bad.mp4");
         // Codec config without SPS/PPS: the muxer refuses and no file is left.
         let packets = vec![pkt(0, true, vec![0, 0, 0, 1, 0x65, 1])];
-        assert!(write_mp4_file(&path, 640, 360, &[0, 0, 0, 1, 0x65], &packets).is_err());
+        assert!(write_mp4_file(&path, 640, 360, &[0, 0, 0, 1, 0x65], &packets, None).is_err());
         assert!(!path.exists());
     }
 

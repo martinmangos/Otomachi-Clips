@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-11-23
 
-**Estado:** M0/M1/M2/M4/M5/M8/M9 completos (M1/M2 con encoder software y muxer MP4). M6 funcional. M3 (WASAPI) pendiente.
+**Estado:** M0/M1/M2/M4/M5/M8/M9 completos (M1/M2 con encoder software y muxer MP4). M6 funcional. M3 completo (WASAPI loopback, AAC-LC y pista de audio en el MP4; ADR-011 y ADR-012).
 
 ## Procesos
 
@@ -29,7 +29,7 @@ clipcore-capture       ← trait Capture + implementación mock
 clipcore-capture-win   ← WGC / DXGI (stub, M1)
 clipcore-encoder       ← trait Encoder + implementación mock
 clipcore-encoder-win   ← Media Foundation / NVENC / AMF (stub, M2)
-clipcore-audio         ← WASAPI loopback (stub, M3)
+clipcore-audio         ← WASAPI loopback y microfono (M3)
 clipcore-replay        ← buffer circular + snapshots
 clipcore-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
 clipcore-storage       ← SQLite + rutas por defecto
@@ -174,6 +174,7 @@ CLI:
 --hotkey <COMBO>      hotkey global de guardado (default: Ctrl+Shift+F9, EngineConfig::hotkey_save)
 --no-hotkey           desactiva el hotkey global de guardado
 --config <PATH>       config.toml (default %APPDATA%\ClipCore\config.toml)
+--no-audio            no captura audio del sistema (clips solo video)
 ```
 
 ### Pipeline real (`pipeline.rs`)
@@ -181,6 +182,9 @@ CLI:
 ```text
 WgcCapture -> recorte a pares -> MfH264Encoder -> canal (mpsc 512) -> EngineService -> ReplayBuffer
   (hilo dedicado `clipcore-pipeline`, runtime tokio current_thread propio)
+
+WASAPI loopback -> AudioTimeline -> AacEncoder -> mismo canal (generacion del pipeline) -> EngineService -> ReplayBuffer de audio
+  (hilo `clipcore-audio-enc`, dentro de la generacion; el silencio rellena los huecos; ADR-012)
 ```
 
 - El hilo arranca con el proceso y sigue vivo; `StartReplay`/`StopCapture` solo deciden si el servicio *guarda* paquetes (`is_recording()`). Se detiene y une en el shutdown (`PipelineHandle::stop`).
@@ -221,6 +225,7 @@ moov   mvhd (timescale 1000)
 - **avcC:** profile, compatibility y level copiados del SPS; para perfiles High se añade la extensión de croma y profundidad (parseada del SPS).
 - **Tiempo:** `stts` sale de las diferencias de PTS (la línea temporal empieza en 0); el último paquete usa su duración. Defensa: todo delta es ≥ 1 tick de 90 kHz; si dos PTS colisionan tras redondear (o son iguales), el dts almacenado de la muestra se empuja 1 tick, de modo que los dts del fichero son estrictamente crecientes.
 - **Chunks:** uno por GOP, siempre empezando en keyframe.
+- **Pista de audio (ADR-012, opcional):** segunda `trak` con `soun`, `smhd`, `mp4a` + `esds` (AudioSpecificConfig de AAC-LC), `mdhd` con timescale = sample rate y sin `stss` (todas las tramas son sync). Las tramas se acumulan y se escriben como un chunk justo antes del siguiente keyframe de vídeo (y en `finish`), de modo que cada GOP de vídeo va seguido del audio de su mismo intervalo. El origen es la primera muestra de vídeo: el audio debe tener `pts >= ese origen`. Sin pista, el fichero es idéntico al de solo vídeo.
 - **Restricciones:** sin B-frames (no hay `ctts`; el muxer exige PTS no decrecientes); primera muestra keyframe; `moov` al final (sin faststart).
 - **Errores:** si la escritura falla, el `.mp4` parcial se borra.
 
@@ -262,6 +267,20 @@ Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha re
 Causa del bug original (medida, release 1920x1080, 60 fps): los PTS eran los instantes reales de WGC (el pacer acepta frames hasta medio intervalo antes), así que los deltas de `stts` iban de ~595 a ~2414 ticks de 90 kHz (CFR sería 1500). `ffprobe` daba `r_frame_rate=120/1`, `avg_frame_rate=630000/10529` y el muxer null de ffmpeg emitía 39 avisos "non monotonically increasing dts" porque, al cuantizar a su rejilla, dos muestras caían en el mismo dts. Los PTS que devuelve el MFT async coinciden con los de entrada (SampleTime en unidades de 100 ns, ±100 ns), por lo que no eran la causa.
 
 Después: `avg_frame_rate=60/1`, `r_frame_rate=60/1`, 280 frames en 4.667 s, 0 avisos.
+
+### Audio (ADR-012)
+
+El audio tiene **su propio reloj de captura** (QPC) y se lleva al **mismo origen** que el vídeo, de modo que las dos pistas comparten un único eje en nanosegundos:
+
+- **Origen del vídeo:** el `Instant` de WGC del primer frame aceptado (`t0`). El vídeo se mide como `pts = slot · 1e9 / fps` desde ese origen (CFR, arriba).
+- **Origen en QPC:** en ese mismo instante se calcula `origen_qpc = QPC_ahora − (Instant::now() − t0)`, con `clipcore_audio::qpc_now_ns()`. Es el reloj de `AudioChunk::pts_ns` (WASAPI da la posición QPC en unidades de 100 ns, que se pasan a ns).
+- **Conversión:** cada chunk se traduce a `pts_video = pts_qpc − origen_qpc`. El hilo de audio no empieza hasta que el origen existe, así que nada se captura antes del origen. Los chunks anteriores se recortan (solapamiento).
+- **Codificación:** el encoder AAC no usa los timestamps del MFT. Cuenta muestras: la trama `k` empieza en `base + k·1024` muestras (`base` = inicio del timeline, 0). Para ello el timeline (`AudioTimeline`) entrega entrada contigua.
+- **Huecos y silencio:** un bloque que llega más de 1024 muestras (~21 ms) después de la posición recibe silencio por la diferencia. Un retraso menor se tolera y se corrige cuando supera ese umbral, así el desfase está acotado. Mientras el loopback no entrega nada (timeout de 50 ms), el timeline se rellena con silencio hasta `ahora − 50 ms`. Así la pista sigue al vídeo también con el sistema en silencio.
+- **Retardo:** el primer frame AAC corresponde al inicio del timeline; el decodificador añade ~1024 muestras de retardo, sin compensar (no hay `edts`).
+- **Recorte del clip:** el audio se selecciona **por pts** en `[pts del primer keyframe, pts del último + duración)`, no por hora de llegada (las ráfagas de chunks y el silencio no permiten usar la hora de llegada). Así ambas pistas empiezan en el mismo instante.
+
+Medido con los tests reales: `h264 + aac` en un MP4 de 3 s, desfase A/V de 8 ms (muxado con encoders MF reales) y 11 ms (engine completo con WGC y loopback).
 
 ## Almacenamiento
 
@@ -355,7 +374,7 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - Encoder H.264 **software** (MFT sincrono de Microsoft); el camino hardware async (NVENC/AMF/QuickSync) esta pendiente.
 - Conversion BGRA->NV12 en CPU; la captura WGC copia a RAM (sin zero-copy GPU).
 - MP4 sin B-frames (`ctts`), sin `edts` y con `moov` al final (no faststart).
-- `clipcore-audio` es un stub (sin audio).
+- Audio: sin audio por proceso ni micrófono como pista; sin reconexión si el dispositivo desaparece (la pista termina antes que el vídeo); el encoder AAC añade ~21 ms de retardo sin compensar (el MP4 no tiene `edts`); el `.clip` no contiene audio.
 - Fuentes de tipo `application` no soportadas por WGC todavia.
 - El pipeline sigue activo en `Ready` (consume CPU/GPU sin grabar al buffer).
 - Cambiar de fuente o de ajustes descarta el buffer; no hay transición suave entre fuentes.
@@ -367,6 +386,8 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - `docs/adr/001-encoding-backend.md` — Media Foundation como encoder inicial.
 - `docs/adr/006-ui-tauri2.md` — Tauri 2 como framework de UI.
 - `docs/adr/007-ipc-named-pipes.md` — Named Pipes + Tokio como transporte IPC.
+- `docs/adr/011-audio-wasapi.md` - captura WASAPI loopback (M3).
+- `docs/adr/012-audio-aac-mux.md` - AAC-LC y pista de audio en el MP4 (M3).
 - `docs/adr/010-mp4-muxer.md` — Muxer MP4 propio en Rust puro; `.mp4` como salida reproducible.
 - `docs/adr/013-global-hotkey.md` — Hotkey global de guardado en el engine (`RegisterHotKey`).
 - `docs/adr/014-persistent-config.md` — Configuración persistente del engine en TOML.

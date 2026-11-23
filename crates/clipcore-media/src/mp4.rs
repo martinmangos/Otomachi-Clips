@@ -16,16 +16,34 @@
 //!         stbl: stsd(avc1(avcC)), stts, stss, stsc, stsz, stco | co64
 //! ```
 //!
+//! Optional audio track (ADR-012), added with [`Mp4Writer::add_audio_track`]:
+//!
+//! ```text
+//! trak #2: tkhd (track 2, volume 1.0) mdia: mdhd (timescale = sample rate)
+//!          hdlr "soun" minf: smhd, dinf, stbl: stsd(mp4a + esds), stts, stsc,
+//!          stsz, stco | co64 (no stss: every AAC frame is a sync sample)
+//! ```
+//!
 //! The file is written in a single pass: samples go straight to the output and
 //! `moov` (which needs the whole sample table) is appended by
-//! [`Mp4Writer::finish`], which then patches the `mdat` size. Every chunk starts
-//! at a keyframe, so one chunk is one GOP. `co64` is used when chunk offsets
-//! do not fit in 32 bits.
+//! [`Mp4Writer::finish`], which then patches the `mdat` size. Every video chunk
+//! starts at a keyframe, so one chunk is one GOP. `co64` is used when chunk
+//! offsets do not fit in 32 bits.
+//!
+//! Audio is interleaved at GOP granularity: audio samples are buffered and
+//! written as one chunk just before the next video keyframe (and at `finish`),
+//! so each video GOP is followed by the audio that covers the same time span
+//! and the video chunks stay contiguous.
 //!
 //! Requirements on the input (ADR-008):
 //! - decode order equals presentation order (no B-frames), so `ctts` is not
 //!   written and `pts` must be non-decreasing;
 //! - the first sample is a keyframe.
+//!
+//! Audio requirements: all tracks share one clock (ns). The timeline starts at
+//! the first video sample, so audio samples must have `pts >= that instant`
+//! and be written after the first video sample. The caller trims audio to the
+//! clip window.
 
 use std::io::{Seek, SeekFrom, Write};
 use std::time::Duration;
@@ -36,6 +54,12 @@ use crate::annexb::{annexb_to_avcc, build_avcc};
 
 /// Media timescale of the video track: 90 kHz.
 const MEDIA_TIMESCALE: u32 = 90_000;
+/// Track id of the video track (`tkhd`/`trak` order).
+const VIDEO_TRACK_ID: u32 = 1;
+/// Track id of the optional audio track.
+const AUDIO_TRACK_ID: u32 = 2;
+/// Largest sample rate representable in the 16.16 `samplerate` field of `mp4a`.
+const MAX_AUDIO_SAMPLE_RATE: u32 = 65_535;
 /// Movie timescale (`mvhd`/`tkhd`): milliseconds.
 const MOVIE_TIMESCALE: u32 = 1_000;
 /// Length of the `mdat` header written by [`Mp4Writer::new`] (`size == 1` + `largesize`).
@@ -67,11 +91,38 @@ struct ChunkRecord {
     samples: u32,
 }
 
-/// Streaming MP4 writer for one H.264 video track.
+/// Configuration of the optional AAC audio track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioTrackConfig {
+    /// Sampling rate in Hz; also the media timescale of the track.
+    pub sample_rate: u32,
+    /// Channel count (1 or 2 for AAC-LC).
+    pub channels: u16,
+    /// AudioSpecificConfig (`esds` decoder specific info), e.g. `[0x11, 0x90]`.
+    pub audio_specific_config: Vec<u8>,
+    /// Average bitrate in bit/s, written to `esds` (0 = unknown).
+    pub average_bitrate: u32,
+}
+
+/// Audio track state: samples are buffered until the next video GOP boundary.
+struct AudioTrack {
+    config: AudioTrackConfig,
+    /// Samples already written, in decode order.
+    samples: Vec<SampleRecord>,
+    chunks: Vec<ChunkRecord>,
+    /// Encoded frames waiting for the next GOP boundary.
+    pending: Vec<u8>,
+    pending_samples: Vec<SampleRecord>,
+    last_pts: Option<i64>,
+}
+
+/// Streaming MP4 writer: one H.264 video track and an optional AAC track.
 ///
-/// Create it with [`Mp4Writer::new`], feed access units in decode order with
-/// [`Mp4Writer::write_sample`], and call [`Mp4Writer::finish`] to append the
-/// `moov` box. Dropping the writer without `finish` leaves an unplayable file.
+/// Create it with [`Mp4Writer::new`], optionally call
+/// [`Mp4Writer::add_audio_track`], feed access units in decode order with
+/// [`Mp4Writer::write_sample`] and audio frames with
+/// [`Mp4Writer::write_audio_sample`], and call [`Mp4Writer::finish`] to append
+/// the `moov` box. Dropping the writer without `finish` leaves an unplayable file.
 pub struct Mp4Writer<W: Write + Seek> {
     out: W,
     width: u16,
@@ -85,6 +136,7 @@ pub struct Mp4Writer<W: Write + Seek> {
     last_pts: i64,
     samples: Vec<SampleRecord>,
     chunks: Vec<ChunkRecord>,
+    audio: Option<AudioTrack>,
 }
 
 impl<W: Write + Seek> Mp4Writer<W> {
@@ -123,13 +175,137 @@ impl<W: Write + Seek> Mp4Writer<W> {
             last_pts: 0,
             samples: Vec::new(),
             chunks: Vec::new(),
+            audio: None,
         })
     }
 
-    /// Number of samples written so far.
+    /// Number of video samples written so far.
     #[must_use]
     pub fn sample_count(&self) -> usize {
         self.samples.len()
+    }
+
+    /// Number of audio samples written so far (0 without an audio track).
+    #[must_use]
+    pub fn audio_sample_count(&self) -> usize {
+        self.audio.as_ref().map_or(0, |a| a.samples.len())
+    }
+
+    /// Adds the AAC audio track. Must be called before the first video sample.
+    ///
+    /// # Errors
+    /// `Media` if a track was already added, video samples were already
+    /// written, the sample rate is outside `1..=65535`, the channel count is
+    /// 0, or the AudioSpecificConfig is empty.
+    pub fn add_audio_track(&mut self, config: AudioTrackConfig) -> Result<(), ClipCoreError> {
+        if self.audio.is_some() {
+            return Err(ClipCoreError::Media("audio track already added".into()));
+        }
+        if !self.samples.is_empty() {
+            return Err(ClipCoreError::Media(
+                "audio track must be added before the first video sample".into(),
+            ));
+        }
+        if config.sample_rate == 0 || config.sample_rate > MAX_AUDIO_SAMPLE_RATE {
+            return Err(ClipCoreError::Media(format!(
+                "invalid MP4 audio sample rate: {}",
+                config.sample_rate
+            )));
+        }
+        if config.channels == 0 {
+            return Err(ClipCoreError::Media(
+                "audio needs at least one channel".into(),
+            ));
+        }
+        if config.audio_specific_config.is_empty() {
+            return Err(ClipCoreError::Media("empty AudioSpecificConfig".into()));
+        }
+        self.audio = Some(AudioTrack {
+            config,
+            samples: Vec::new(),
+            chunks: Vec::new(),
+            pending: Vec::new(),
+            pending_samples: Vec::new(),
+            last_pts: None,
+        });
+        Ok(())
+    }
+
+    /// Appends one raw AAC frame to the audio track.
+    ///
+    /// Frames are buffered and written at the next video GOP boundary, so they
+    /// must be fed in time order relative to the video (the caller merges both
+    /// streams by pts).
+    ///
+    /// # Errors
+    /// `Media` if there is no audio track, no video sample was written yet,
+    /// `pts_ns` precedes the video timeline start or goes backwards, or the
+    /// frame is empty.
+    pub fn write_audio_sample(
+        &mut self,
+        frame: &[u8],
+        pts_ns: i64,
+        duration: Duration,
+    ) -> Result<(), ClipCoreError> {
+        let origin = self.first_pts.ok_or_else(|| {
+            ClipCoreError::Media("audio sample before the first video sample".into())
+        })?;
+        let audio = self
+            .audio
+            .as_mut()
+            .ok_or_else(|| ClipCoreError::Media("no audio track in this MP4".into()))?;
+        if frame.is_empty() {
+            return Err(ClipCoreError::Media("empty audio frame".into()));
+        }
+        if pts_ns < origin {
+            return Err(ClipCoreError::Media(format!(
+                "audio pts {pts_ns} precedes the video start {origin}"
+            )));
+        }
+        if let Some(last) = audio.last_pts.filter(|&last| pts_ns < last) {
+            return Err(ClipCoreError::Media(format!(
+                "non-monotonic audio pts: {pts_ns} after {last}"
+            )));
+        }
+        let size = u32::try_from(frame.len())
+            .map_err(|_| ClipCoreError::Media("audio frame too large".into()))?;
+        let rate = audio.config.sample_rate;
+        let dts = nanos_to_ticks_at(i128::from(pts_ns) - i128::from(origin), rate);
+        let duration = nanos_to_ticks_at(
+            i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX),
+            rate,
+        )
+        .max(1);
+
+        audio.pending.extend_from_slice(frame);
+        audio.pending_samples.push(SampleRecord {
+            size,
+            dts,
+            duration,
+            sync: true,
+        });
+        audio.last_pts = Some(pts_ns);
+        Ok(())
+    }
+
+    /// Writes the buffered audio frames as one chunk. Called before each video
+    /// keyframe after the first and by `finish`.
+    fn flush_audio(&mut self) -> Result<(), ClipCoreError> {
+        let Some(audio) = self.audio.as_mut() else {
+            return Ok(());
+        };
+        if audio.pending_samples.is_empty() {
+            return Ok(());
+        }
+        let bytes = std::mem::take(&mut audio.pending);
+        self.out.write_all(&bytes).map_err(io_err)?;
+        audio.chunks.push(ChunkRecord {
+            offset: self.data_pos,
+            samples: count_u32(audio.pending_samples.len()),
+        });
+        self.data_pos += bytes.len() as u64;
+        audio.samples.append(&mut audio.pending_samples);
+        Ok(())
     }
 
     /// Appends one Annex-B access unit.
@@ -168,6 +344,11 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let duration =
             nanos_to_ticks(i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)).max(1);
 
+        // A new GOP closes the audio that precedes it: write that audio now, so
+        // the previous video GOP and its audio sit side by side in the file.
+        if is_keyframe && !self.samples.is_empty() {
+            self.flush_audio()?;
+        }
         self.out.write_all(&avcc).map_err(io_err)?;
         if is_keyframe || self.chunks.is_empty() {
             self.chunks.push(ChunkRecord {
@@ -202,7 +383,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
             ));
         }
 
-        let deltas = self.sample_deltas();
+        self.flush_audio()?;
+        let deltas = sample_deltas(&self.samples);
         let total_ticks: u64 = deltas.iter().map(|&d| u64::from(d)).sum();
         let moov = self.build_moov(&deltas, total_ticks)?;
 
@@ -219,64 +401,110 @@ impl<W: Write + Seek> Mp4Writer<W> {
         Ok(self.out)
     }
 
-    /// Decode-time deltas per sample. Uses pts differences, so the timeline
-    /// matches the capture timing; the last sample (and any zero delta) uses
-    /// its packet duration.
-    ///
-    /// Every delta is at least 1 tick: samples whose rounded dts would not
-    /// advance (equal pts, or pts closer than one 90 kHz tick) are pushed one
-    /// tick forward so the stored dts stay strictly increasing.
-    fn sample_deltas(&self) -> Vec<u32> {
-        let mut deltas = Vec::with_capacity(self.samples.len());
-        // Strictly increasing dts actually stored in the file.
-        let mut cur = 0i64;
-        for (i, s) in self.samples.iter().enumerate() {
-            let delta = match self.samples.get(i + 1) {
-                Some(next) => {
-                    // Next stored dts: its nominal dts, but always after `cur`.
-                    let next_dts = next.dts.max(cur + 1);
-                    // Nominal gaps keep the timeline aligned with pts; only
-                    // collisions are nudged.
-                    let d = next_dts - cur;
-                    if d > 0 { d } else { 1 }
-                }
-                None => s.duration.max(1),
-            };
-            cur += delta;
-            deltas.push(u32::try_from(delta).unwrap_or(u32::MAX));
-        }
-        deltas
-    }
-
     fn build_moov(&self, deltas: &[u32], total_ticks: u64) -> Result<Vec<u8>, ClipCoreError> {
-        let duration_ms =
-            u32::try_from(total_ticks * u64::from(MOVIE_TIMESCALE) / u64::from(MEDIA_TIMESCALE))
-                .unwrap_or(u32::MAX);
+        let video_ms = ticks_to_ms(total_ticks, MEDIA_TIMESCALE);
         let media_duration = u32::try_from(total_ticks).unwrap_or(u32::MAX);
 
-        let stbl = stbl_box(
-            &self.avcc,
-            self.width,
-            self.height,
+        let video_stbl = sample_table(
+            stsd_box(&self.avcc, self.width, self.height),
             &self.samples,
             deltas,
             &self.chunks,
+            true,
         );
-        let minf = minf_box(&stbl);
-        let mdia = boxed(
+        let video_mdia = boxed(
             b"mdia",
-            &[mdhd_box(media_duration), hdlr_box(), minf].concat(),
+            &[
+                mdhd_box(MEDIA_TIMESCALE, media_duration),
+                hdlr_box(b"vide", "VideoHandler"),
+                minf_box(vmhd_box(), &video_stbl),
+            ]
+            .concat(),
         );
-        let trak = boxed(
+        let video_trak = boxed(
             b"trak",
-            &[tkhd_box(duration_ms, self.width, self.height), mdia].concat(),
+            &[
+                tkhd_box(VIDEO_TRACK_ID, video_ms, self.width, self.height, 0),
+                video_mdia,
+            ]
+            .concat(),
         );
-        let moov = boxed(b"moov", &[mvhd_box(duration_ms), trak].concat());
+
+        let mut traks = video_trak;
+        let mut movie_ms = video_ms;
+        let mut next_track_id = VIDEO_TRACK_ID + 1;
+        if let Some(audio) = &self.audio {
+            let rate = audio.config.sample_rate;
+            let audio_deltas = sample_deltas(&audio.samples);
+            let audio_ticks: u64 = audio_deltas.iter().map(|&d| u64::from(d)).sum();
+            let audio_ms = ticks_to_ms(audio_ticks, rate);
+            let audio_stbl = sample_table(
+                stsd_audio_box(&audio.config),
+                &audio.samples,
+                &audio_deltas,
+                &audio.chunks,
+                false,
+            );
+            let audio_mdia = boxed(
+                b"mdia",
+                &[
+                    mdhd_box(rate, u32::try_from(audio_ticks).unwrap_or(u32::MAX)),
+                    hdlr_box(b"soun", "SoundHandler"),
+                    minf_box(smhd_box(), &audio_stbl),
+                ]
+                .concat(),
+            );
+            traks.extend(boxed(
+                b"trak",
+                &[tkhd_box(AUDIO_TRACK_ID, audio_ms, 0, 0, 0x0100), audio_mdia].concat(),
+            ));
+            movie_ms = movie_ms.max(audio_ms);
+            next_track_id = AUDIO_TRACK_ID + 1;
+        }
+
+        let moov = boxed(
+            b"moov",
+            &[mvhd_box(movie_ms, next_track_id), traks].concat(),
+        );
         if u32::try_from(moov.len()).is_err() {
             return Err(ClipCoreError::Media("movie metadata exceeds 4 GiB".into()));
         }
         Ok(moov)
     }
+}
+
+/// Decode-time deltas per sample. Uses dts differences, so the timeline matches
+/// the capture timing; the last sample (and any zero delta) uses its packet
+/// duration.
+///
+/// Every delta is at least 1 tick: samples whose rounded dts would not advance
+/// (equal pts, or pts closer than one tick) are pushed one tick forward so the
+/// stored dts stay strictly increasing.
+fn sample_deltas(samples: &[SampleRecord]) -> Vec<u32> {
+    let mut deltas = Vec::with_capacity(samples.len());
+    // Strictly increasing dts actually stored in the file.
+    let mut cur = 0i64;
+    for (i, s) in samples.iter().enumerate() {
+        let delta = match samples.get(i + 1) {
+            Some(next) => {
+                // Next stored dts: its nominal dts, but always after `cur`.
+                let next_dts = next.dts.max(cur + 1);
+                // Nominal gaps keep the timeline aligned with pts; only
+                // collisions are nudged.
+                let d = next_dts - cur;
+                if d > 0 { d } else { 1 }
+            }
+            None => s.duration.max(1),
+        };
+        cur += delta;
+        deltas.push(u32::try_from(delta).unwrap_or(u32::MAX));
+    }
+    deltas
+}
+
+fn ticks_to_ms(ticks: u64, timescale: u32) -> u32 {
+    u32::try_from(ticks * u64::from(MOVIE_TIMESCALE) / u64::from(timescale.max(1)))
+        .unwrap_or(u32::MAX)
 }
 
 fn io_err(error: std::io::Error) -> ClipCoreError {
@@ -290,10 +518,15 @@ fn dimension(value: u32, what: &str) -> Result<u16, ClipCoreError> {
         .ok_or_else(|| ClipCoreError::Media(format!("invalid MP4 {what}: {value}")))
 }
 
-/// Converts nanoseconds to media ticks, rounding to nearest.
+/// Converts nanoseconds to media ticks of the video track (90 kHz).
 fn nanos_to_ticks(nanos: i128) -> i64 {
+    nanos_to_ticks_at(nanos, MEDIA_TIMESCALE)
+}
+
+/// Converts nanoseconds to ticks of `timescale`, rounding to nearest.
+fn nanos_to_ticks_at(nanos: i128, timescale: u32) -> i64 {
     let scaled = nanos
-        .saturating_mul(i128::from(MEDIA_TIMESCALE))
+        .saturating_mul(i128::from(timescale))
         .saturating_add(500_000_000);
     i64::try_from(scaled / 1_000_000_000).unwrap_or(i64::MAX)
 }
@@ -337,7 +570,8 @@ fn ftyp_box() -> Vec<u8> {
     boxed(b"ftyp", &body)
 }
 
-fn mvhd_box(duration_ms: u32) -> Vec<u8> {
+/// `mvhd`. `next_track_id` is 2 for video only, 3 with an audio track.
+fn mvhd_box(duration_ms: u32, next_track_id: u32) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(&0u32.to_be_bytes()); // creation_time
     b.extend_from_slice(&0u32.to_be_bytes()); // modification_time
@@ -348,21 +582,22 @@ fn mvhd_box(duration_ms: u32) -> Vec<u8> {
     b.extend_from_slice(&[0; 10]); // reserved
     push_u32s(&mut b, &UNITY_MATRIX);
     b.extend_from_slice(&[0; 24]); // pre_defined
-    b.extend_from_slice(&2u32.to_be_bytes()); // next_track_ID
+    b.extend_from_slice(&next_track_id.to_be_bytes());
     full_box(b"mvhd", 0, 0, &b)
 }
 
-fn tkhd_box(duration_ms: u32, width: u16, height: u16) -> Vec<u8> {
+/// `tkhd`. `volume` is 0 for video and 0x0100 (1.0) for audio.
+fn tkhd_box(track_id: u32, duration_ms: u32, width: u16, height: u16, volume: u16) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(&0u32.to_be_bytes()); // creation_time
     b.extend_from_slice(&0u32.to_be_bytes()); // modification_time
-    b.extend_from_slice(&1u32.to_be_bytes()); // track_ID
+    b.extend_from_slice(&track_id.to_be_bytes());
     b.extend_from_slice(&0u32.to_be_bytes()); // reserved
     b.extend_from_slice(&duration_ms.to_be_bytes());
     b.extend_from_slice(&[0; 8]); // reserved
     b.extend_from_slice(&0u16.to_be_bytes()); // layer
     b.extend_from_slice(&0u16.to_be_bytes()); // alternate_group
-    b.extend_from_slice(&0u16.to_be_bytes()); // volume (video track)
+    b.extend_from_slice(&volume.to_be_bytes());
     b.extend_from_slice(&0u16.to_be_bytes()); // reserved
     push_u32s(&mut b, &UNITY_MATRIX);
     b.extend_from_slice(&(u32::from(width) << 16).to_be_bytes());
@@ -371,52 +606,115 @@ fn tkhd_box(duration_ms: u32, width: u16, height: u16) -> Vec<u8> {
     full_box(b"tkhd", 0, 0x0000_0003, &b)
 }
 
-fn mdhd_box(duration: u32) -> Vec<u8> {
+/// `mdhd` with the given media timescale.
+fn mdhd_box(timescale: u32, duration: u32) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(&0u32.to_be_bytes()); // creation_time
     b.extend_from_slice(&0u32.to_be_bytes()); // modification_time
-    b.extend_from_slice(&MEDIA_TIMESCALE.to_be_bytes());
+    b.extend_from_slice(&timescale.to_be_bytes());
     b.extend_from_slice(&duration.to_be_bytes());
     b.extend_from_slice(&LANGUAGE_UND.to_be_bytes());
     b.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
     full_box(b"mdhd", 0, 0, &b)
 }
 
-fn hdlr_box() -> Vec<u8> {
+/// `hdlr` for `handler` ("vide" or "soun") with a NUL-terminated name.
+fn hdlr_box(handler: &[u8; 4], name: &str) -> Vec<u8> {
     let mut b = Vec::new();
     b.extend_from_slice(&0u32.to_be_bytes()); // pre_defined
-    b.extend_from_slice(b"vide");
+    b.extend_from_slice(handler);
     b.extend_from_slice(&[0; 12]); // reserved
-    b.extend_from_slice(b"VideoHandler\0");
+    b.extend_from_slice(name.as_bytes());
+    b.push(0);
     full_box(b"hdlr", 0, 0, &b)
 }
 
-fn minf_box(stbl: &[u8]) -> Vec<u8> {
-    // vmhd: graphicsmode (u16) + opcolor (3 x u16); flags = 1.
-    let vmhd = full_box(b"vmhd", 0, 1, &[0; 8]);
+/// `vmhd`: graphicsmode (u16) + opcolor (3 x u16); flags = 1.
+fn vmhd_box() -> Vec<u8> {
+    full_box(b"vmhd", 0, 1, &[0; 8])
+}
+
+/// `smhd`: balance (i16) + reserved (u16).
+fn smhd_box() -> Vec<u8> {
+    full_box(b"smhd", 0, 0, &[0; 4])
+}
+
+/// `minf` with a media header (`vmhd` or `smhd`), a self-contained `dinf` and `stbl`.
+fn minf_box(media_header: Vec<u8>, stbl: &[u8]) -> Vec<u8> {
     // dinf/dref with one self-contained "url " entry (flags = 1).
     let url = full_box(b"url ", 0, 1, &[]);
     let mut dref_body = 1u32.to_be_bytes().to_vec();
     dref_body.extend_from_slice(&url);
     let dinf = boxed(b"dinf", &full_box(b"dref", 0, 0, &dref_body));
-    boxed(b"minf", &[vmhd, dinf, stbl.to_vec()].concat())
+    boxed(b"minf", &[media_header, dinf, stbl.to_vec()].concat())
 }
 
-fn stbl_box(
-    avcc: &[u8],
-    width: u16,
-    height: u16,
+/// `stbl` from its sample description and the per-sample tables. `sync` adds
+/// `stss` (video: only keyframes are sync samples; audio omits it).
+fn sample_table(
+    stsd: Vec<u8>,
     samples: &[SampleRecord],
     deltas: &[u32],
     chunks: &[ChunkRecord],
+    sync: bool,
 ) -> Vec<u8> {
-    let stsd = stsd_box(avcc, width, height);
     let stts = stts_box(deltas);
-    let stss = stss_box(samples);
     let stsc = stsc_box(chunks);
     let stsz = stsz_box(samples);
     let stco = chunk_offset_box(chunks);
-    boxed(b"stbl", &[stsd, stts, stss, stsc, stsz, stco].concat())
+    let mut parts = vec![stsd, stts];
+    if sync {
+        parts.push(stss_box(samples));
+    }
+    parts.extend([stsc, stsz, stco]);
+    boxed(b"stbl", &parts.concat())
+}
+
+/// MPEG-4 descriptor: tag, expandable length (7 bits per byte), body.
+fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut len = body.len();
+    let mut size = vec![(len & 0x7f) as u8];
+    len >>= 7;
+    while len > 0 {
+        size.push((len & 0x7f) as u8 | 0x80);
+        len >>= 7;
+    }
+    size.reverse();
+    let mut out = vec![tag];
+    out.extend_from_slice(&size);
+    out.extend_from_slice(body);
+    out
+}
+
+/// `esds` (ISO/IEC 14496-1): ES descriptor with an MPEG-4 audio decoder config
+/// (object type 0x40, stream type audio) carrying the AudioSpecificConfig.
+fn esds_box(config: &AudioTrackConfig) -> Vec<u8> {
+    let mut decoder = vec![0x40, 0x15]; // Audio ISO/IEC 14496-3; streamType 5 << 2 | reserved 1
+    decoder.extend_from_slice(&[0, 0, 0]); // bufferSizeDB
+    decoder.extend_from_slice(&config.average_bitrate.to_be_bytes()); // maxBitrate
+    decoder.extend_from_slice(&config.average_bitrate.to_be_bytes()); // avgBitrate
+    decoder.extend_from_slice(&descriptor(0x05, &config.audio_specific_config));
+    let mut es = vec![0, 0, 0]; // ES_ID 0, flags 0
+    es.extend_from_slice(&descriptor(0x04, &decoder));
+    es.extend_from_slice(&descriptor(0x06, &[0x02])); // SLConfig: predefined MP4
+    full_box(b"esds", 0, 0, &descriptor(0x03, &es))
+}
+
+/// `stsd` with one `mp4a` AudioSampleEntry (ISO/IEC 14496-12 §12.2.3).
+fn stsd_audio_box(config: &AudioTrackConfig) -> Vec<u8> {
+    // 28 bytes before the child boxes.
+    let mut mp4a = vec![0u8; 6]; // reserved
+    mp4a.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+    mp4a.extend_from_slice(&[0; 8]); // reserved
+    mp4a.extend_from_slice(&config.channels.to_be_bytes());
+    mp4a.extend_from_slice(&16u16.to_be_bytes()); // samplesize
+    mp4a.extend_from_slice(&[0; 4]); // pre_defined + reserved
+    mp4a.extend_from_slice(&(config.sample_rate << 16).to_be_bytes()); // 16.16 samplerate
+    mp4a.extend_from_slice(&esds_box(config));
+
+    let mut body = 1u32.to_be_bytes().to_vec(); // entry_count
+    body.extend_from_slice(&boxed(b"mp4a", &mp4a));
+    full_box(b"stsd", 0, 0, &body)
 }
 
 fn stsd_box(avcc: &[u8], width: u16, height: u16) -> Vec<u8> {
@@ -912,5 +1210,269 @@ mod tests {
         assert_eq!(big_box.len(), 8 + 4 + 4 + 16);
         assert_eq!(&big_box[16..24], &48u64.to_be_bytes());
         assert_eq!(&big_box[24..32], &5_000_000_000u64.to_be_bytes());
+    }
+
+    /// AAC-LC frame duration at 48 kHz (1024 samples).
+    const AAC_FRAME_NS: i64 = 21_333_333;
+    const ASC_48K_STEREO: [u8; 2] = [0x11, 0x90];
+
+    fn audio_config() -> AudioTrackConfig {
+        AudioTrackConfig {
+            sample_rate: 48_000,
+            channels: 2,
+            audio_specific_config: ASC_48K_STEREO.to_vec(),
+            average_bitrate: 160_000,
+        }
+    }
+
+    /// Stand-in for a raw AAC frame: distinct bytes per frame, 4 bytes long.
+    fn aac_frame(i: usize) -> Vec<u8> {
+        vec![0x21, i as u8, 0x55, 0xAA]
+    }
+
+    /// Writes `video_frames` H.264 frames (keyframe every `gop`) and
+    /// `audio_frames` AAC frames, merged by pts with video first on ties,
+    /// the way the engine feeds the writer.
+    fn write_av(video_frames: usize, gop: usize, audio_frames: usize) -> Vec<u8> {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        w.add_audio_track(audio_config()).unwrap();
+        let (mut v, mut a) = (0usize, 0usize);
+        while v < video_frames || a < audio_frames {
+            let v_pts = v as i64 * FRAME_NS;
+            let a_pts = a as i64 * AAC_FRAME_NS;
+            if a >= audio_frames || (v < video_frames && v_pts <= a_pts) {
+                let key = v % gop == 0;
+                w.write_sample(
+                    &sample_au(v, key),
+                    v_pts,
+                    Duration::from_nanos(FRAME_NS as u64),
+                    key,
+                )
+                .unwrap();
+                v += 1;
+            } else {
+                w.write_audio_sample(
+                    &aac_frame(a),
+                    a_pts,
+                    Duration::from_nanos(AAC_FRAME_NS as u64),
+                )
+                .unwrap();
+                a += 1;
+            }
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    /// Payloads of the `trak` boxes of a file, in order.
+    fn traks(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let moov = child(bytes, b"moov");
+        boxes(moov)
+            .into_iter()
+            .filter(|(k, _)| k == b"trak")
+            .map(|(_, p)| p.to_vec())
+            .collect()
+    }
+
+    /// Total decode duration in ticks from `stts`.
+    fn stts_total(stbl: &[u8]) -> u64 {
+        let stts = child(stbl, b"stts");
+        let count = u32_at(stts, 4) as usize;
+        (0..count)
+            .map(|i| u64::from(u32_at(stts, 8 + i * 8)) * u64::from(u32_at(stts, 12 + i * 8)))
+            .sum()
+    }
+
+    fn stsz_sizes(stbl: &[u8]) -> Vec<u32> {
+        let stsz = child(stbl, b"stsz");
+        let count = u32_at(stsz, 8) as usize;
+        (0..count).map(|i| u32_at(stsz, 12 + i * 4)).collect()
+    }
+
+    /// Chunk offsets of `stco` or `co64`.
+    fn chunk_offsets(stbl: &[u8]) -> Vec<u64> {
+        if let Some(stco) = boxes(stbl).into_iter().find(|(k, _)| k == b"stco") {
+            let p = stco.1;
+            (0..u32_at(p, 4) as usize)
+                .map(|i| u64::from(u32_at(p, 8 + i * 4)))
+                .collect()
+        } else {
+            let p = child(stbl, b"co64");
+            (0..u32_at(p, 4) as usize)
+                .map(|i| u64::from_be_bytes(p[8 + i * 8..16 + i * 8].try_into().unwrap()))
+                .collect()
+        }
+    }
+
+    fn stbl_of(trak: &[u8]) -> Vec<u8> {
+        child(child(child(trak, b"mdia"), b"minf"), b"stbl").to_vec()
+    }
+
+    #[test]
+    fn audio_track_is_a_second_soun_trak_with_mp4a_and_esds() {
+        let bytes = write_av(60, 30, 100);
+        assert_eq!(names(&bytes), ["ftyp", "mdat", "moov"]);
+        let tracks = traks(&bytes);
+        assert_eq!(tracks.len(), 2);
+
+        let video = &tracks[0];
+        let audio = &tracks[1];
+        assert_eq!(&child(child(video, b"mdia"), b"hdlr")[8..12], b"vide");
+        assert_eq!(&child(child(audio, b"mdia"), b"hdlr")[8..12], b"soun");
+
+        // mdhd timescale: 90 kHz for video, the sample rate for audio.
+        assert_eq!(u32_at(child(child(audio, b"mdia"), b"mdhd"), 12), 48_000);
+        assert_eq!(u32_at(child(child(video, b"mdia"), b"mdhd"), 12), 90_000);
+
+        // Media headers and sample tables: smhd and no stss for audio.
+        let audio_minf = child(child(audio, b"mdia"), b"minf");
+        assert_eq!(names(audio_minf), ["smhd", "dinf", "stbl"]);
+        assert_eq!(
+            names(&stbl_of(audio)),
+            ["stsd", "stts", "stsc", "stsz", "stco"]
+        );
+        assert_eq!(
+            names(&stbl_of(video)),
+            ["stsd", "stts", "stss", "stsc", "stsz", "stco"]
+        );
+
+        // stsd -> mp4a (channels, samplerate 48000.0) -> esds with the ASC.
+        let stbl = stbl_of(audio);
+        let stsd = child(&stbl, b"stsd");
+        let mp4a = child(&stsd[8..], b"mp4a");
+        assert_eq!(u16::from_be_bytes([mp4a[16], mp4a[17]]), 2, "channelcount");
+        assert_eq!(u32_at(mp4a, 24), 48_000 << 16, "samplerate 16.16");
+        let esds = child(&mp4a[28..], b"esds");
+        // DecoderSpecificInfo: tag 0x05, length 2, then the ASC.
+        assert!(
+            esds.windows(4).any(|w| w == [0x05, 0x02, 0x11, 0x90]),
+            "ASC missing from esds: {esds:02x?}"
+        );
+        // Object type 0x40 (MPEG-4 audio) is the first byte of the decoder config.
+        assert!(esds.contains(&0x40));
+    }
+
+    #[test]
+    fn audio_sample_table_counts_sizes_and_ticks() {
+        let bytes = write_av(60, 30, 100);
+        let audio = traks(&bytes).remove(1);
+        let stbl = stbl_of(&audio);
+        let sizes = stsz_sizes(&stbl);
+        assert_eq!(sizes, vec![4; 100]);
+        // Every frame is 1024 samples at 48 kHz, so the track is 100 * 1024 ticks.
+        assert_eq!(stts_total(&stbl), 100 * 1024);
+        // The stts runs use 1024-tick deltas only (no collisions).
+        let stts = child(&stbl, b"stts");
+        assert_eq!(u32_at(stts, 4), 1, "one stts run");
+        assert_eq!(u32_at(stts, 12), 1024);
+    }
+
+    #[test]
+    fn audio_chunks_follow_the_video_gop_they_cover() {
+        let bytes = write_av(60, 30, 100);
+        let tracks = traks(&bytes);
+        let video_stbl = stbl_of(&tracks[0]);
+        let audio_stbl = stbl_of(&tracks[1]);
+        let v_offsets = chunk_offsets(&video_stbl);
+        let a_offsets = chunk_offsets(&audio_stbl);
+        assert_eq!(v_offsets.len(), 2, "one chunk per GOP");
+        assert_eq!(
+            a_offsets.len(),
+            2,
+            "audio: one chunk per GOP boundary + tail"
+        );
+
+        let v_sizes = stsz_sizes(&video_stbl);
+        let a_sizes = stsz_sizes(&audio_stbl);
+        let v0_len: u64 = v_sizes[..30].iter().map(|&s| u64::from(s)).sum();
+        let v1_len: u64 = v_sizes[30..].iter().map(|&s| u64::from(s)).sum();
+        // Audio before video frame 30 (pts < 1.0 s): 47 frames; the rest is the tail.
+        let a0_len: u64 = a_sizes[..47].iter().map(|&s| u64::from(s)).sum();
+        let a1_len: u64 = a_sizes[47..].iter().map(|&s| u64::from(s)).sum();
+
+        // File order: V0 | A0 | V1 | A1, each chunk directly after the previous one.
+        assert_eq!(v_offsets[0] + v0_len, a_offsets[0], "A0 directly after V0");
+        assert_eq!(a_offsets[0] + a0_len, v_offsets[1], "V1 directly after A0");
+        assert_eq!(v_offsets[1] + v1_len, a_offsets[1], "A1 directly after V1");
+        // The tail ends exactly at the end of mdat (moov follows it).
+        let top = boxes(&bytes);
+        let ftyp_len = u64::from(u32_at(&bytes, 0));
+        let mdat_data_end = ftyp_len + 16 + top[1].1.len() as u64;
+        assert_eq!(a_offsets[1] + a1_len, mdat_data_end);
+    }
+
+    #[test]
+    fn audio_only_before_video_or_out_of_order_is_rejected() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        // No audio track yet.
+        assert!(
+            w.write_audio_sample(&aac_frame(0), 0, Duration::from_nanos(AAC_FRAME_NS as u64))
+                .is_err()
+        );
+        w.add_audio_track(audio_config()).unwrap();
+        // Audio before the first video sample has no origin.
+        assert!(
+            w.write_audio_sample(&aac_frame(0), 0, Duration::from_nanos(AAC_FRAME_NS as u64))
+                .is_err()
+        );
+        // Origin is the first video sample, here 1 s.
+        w.write_sample(
+            &sample_au(0, true),
+            1_000_000_000,
+            Duration::from_nanos(FRAME_NS as u64),
+            true,
+        )
+        .unwrap();
+        let dur = Duration::from_nanos(AAC_FRAME_NS as u64);
+        assert!(
+            w.write_audio_sample(&aac_frame(0), 999_999_999, dur)
+                .is_err()
+        );
+        assert!(w.write_audio_sample(&[], 1_000_000_000, dur).is_err());
+        w.write_audio_sample(&aac_frame(0), 1_000_000_000, dur)
+            .unwrap();
+        w.write_audio_sample(&aac_frame(1), 1_021_333_333, dur)
+            .unwrap();
+        assert!(
+            w.write_audio_sample(&aac_frame(2), 1_010_000_000, dur)
+                .is_err()
+        );
+        assert_eq!(w.audio_sample_count(), 0, "frames are counted once flushed");
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn add_audio_track_validates_config_and_order() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        let mut bad = audio_config();
+        bad.sample_rate = 0;
+        assert!(w.add_audio_track(bad).is_err());
+        let mut bad = audio_config();
+        bad.sample_rate = 70_000;
+        assert!(w.add_audio_track(bad).is_err());
+        let mut bad = audio_config();
+        bad.channels = 0;
+        assert!(w.add_audio_track(bad).is_err());
+        let mut bad = audio_config();
+        bad.audio_specific_config.clear();
+        assert!(w.add_audio_track(bad).is_err());
+        w.add_audio_track(audio_config()).unwrap();
+        assert!(w.add_audio_track(audio_config()).is_err(), "second track");
+
+        let mut late = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        late.write_sample(
+            &sample_au(0, true),
+            0,
+            Duration::from_nanos(FRAME_NS as u64),
+            true,
+        )
+        .unwrap();
+        assert!(late.add_audio_track(audio_config()).is_err(), "after video");
+    }
+
+    #[test]
+    fn audio_only_writer_without_frames_still_fails_finish() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        w.add_audio_track(audio_config()).unwrap();
+        assert!(w.finish().is_err(), "video is mandatory");
     }
 }

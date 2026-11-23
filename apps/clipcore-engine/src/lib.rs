@@ -8,6 +8,7 @@ use clipcore_encoder::{Encoder, MockEncoder};
 use clipcore_media::{MockMuxer, Muxer};
 use tracing::{error, info, warn};
 
+pub mod audio;
 pub mod pipeline;
 pub mod service;
 

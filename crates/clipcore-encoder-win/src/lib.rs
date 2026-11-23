@@ -25,6 +25,9 @@
 // below carries a `// SAFETY:` justification.
 #![allow(unsafe_code)]
 
+mod aac;
+pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
+
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 

@@ -33,6 +33,7 @@ struct Args {
     no_hotkey: bool,
     /// `--config`; default `%APPDATA%\ClipCore\config.toml`.
     config_path: PathBuf,
+    no_audio: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -45,6 +46,7 @@ fn parse_args() -> Result<Args, String> {
         hotkey: None,
         no_hotkey: false,
         config_path: default_config_path(),
+        no_audio: false,
     };
 
     let mut iter = std::env::args().skip(1);
@@ -70,6 +72,7 @@ fn parse_args() -> Result<Args, String> {
             "--config" => {
                 args.config_path = PathBuf::from(iter.next().ok_or("--config requires a value")?);
             }
+            "--no-audio" => args.no_audio = true,
             "--help" | "-h" => {
                 println!(
                     "clipcore-engine {}\n\n\
@@ -83,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
                      --hotkey <COMBO>      Global save-replay hotkey, e.g. Ctrl+Shift+F9 (default: config)\n    \
                      --no-hotkey           Do not register the global save-replay hotkey\n    \
                      --config <PATH>       Engine config file (default: %APPDATA%\\ClipCore\\config.toml)\n    \
+                     --no-audio            Do not capture system audio (video-only MP4 clips)\n    \
                      -h, --help            Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -131,6 +135,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .hotkey
         .clone()
         .unwrap_or_else(|| config.hotkey_save.clone());
+    // `--no-audio` wins over the config file's `audio_enabled`.
+    let audio = config.audio_enabled && !args.no_audio;
     let mut service = EngineService::new(config, &output_dir)?;
     service.set_config_path(persist_path);
 
@@ -138,7 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut events = None;
     if !args.simulated {
         let (tx, rx) = tokio::sync::mpsc::channel(512);
-        service.attach_capture_runner(Box::new(PipelineRunner::new(tx)));
+        service.attach_capture_runner(Box::new(PipelineRunner::new(tx).with_audio(audio)));
         match service.set_source(&source) {
             Ok(()) => {}
             // A bad source from the config file must not stop the engine.

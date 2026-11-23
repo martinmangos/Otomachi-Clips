@@ -423,6 +423,7 @@ dependencies = [
 name = "clipcore-engine"
 version = "0.1.0-alpha"
 dependencies = [
+ "clipcore-audio",
  "clipcore-capture",
  "clipcore-capture-win",
  "clipcore-common",

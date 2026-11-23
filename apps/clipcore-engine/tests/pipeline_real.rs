@@ -39,6 +39,8 @@ async fn real_pipeline_saves_playable_mp4() {
             source,
             fps,
             bitrate_kbps,
+            // This test checks the video path only; see `av_real.rs` for audio.
+            audio: false,
         },
         tx,
         1,
@@ -64,7 +66,9 @@ async fn real_pipeline_saves_playable_mp4() {
                 match &event {
                     PipelineEvent::Packet(_) => packets += 1,
                     PipelineEvent::Stream(info) => resolution = Some((info.width, info.height)),
-                    PipelineEvent::Fatal(_) => {}
+                    PipelineEvent::Fatal(_)
+                    | PipelineEvent::AudioStream(_)
+                    | PipelineEvent::Audio(_) => {}
                 }
                 service.handle_pipeline_event(event);
             }

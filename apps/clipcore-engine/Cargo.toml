@@ -24,6 +24,7 @@ tokio = { version = "1", features = ["full"] }
 thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
+clipcore-audio = { path = "../../crates/clipcore-audio" }
 clipcore-capture-win = { path = "../../crates/clipcore-capture-win" }
 clipcore-encoder-win = { path = "../../crates/clipcore-encoder-win" }
 windows = { version = "0.61", features = [
