@@ -448,7 +448,11 @@ name = "clipcore-media"
 version = "0.1.0-alpha"
 dependencies = [
  "async-trait",
+ "clipcore-capture",
  "clipcore-common",
+ "clipcore-encoder",
+ "clipcore-encoder-win",
+ "tempfile",
  "tokio",
 ]
 

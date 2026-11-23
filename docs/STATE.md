@@ -8,7 +8,7 @@
 |------|--------|-------|
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
 | M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, zero-copy GPU, captura por aplicación. |
-| M2 — Codificación H.264 | 🟡 Software integrado | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT") + contrato ADR-008. Pendiente: camino hardware async (NVENC/AMF/QSV), muxer MP4. |
+| M2 — Codificación H.264 | 🟡 Software integrado + MP4 | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT"), contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-009). El engine guarda `.mp4` en modo real. Pendiente: camino hardware async (NVENC/AMF/QSV). |
 | M3 — Audio WASAPI | ⬜ Pendiente | Loopback + micrófono + audio por proceso. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
@@ -58,18 +58,19 @@ cargo test --workspace
 | clipcore-replay | 11 |
 | clipcore-ipc (unit) | 10 |
 | clipcore-ipc (pipe_roundtrip) | 1 |
-| clipcore-engine (unit + service + pipeline) | 14 |
+| clipcore-engine (unit + service + pipeline) | 15 |
 | clipcore-engine (ipc_server E2E) | 1 |
 | clipcore-engine (pipeline_real, captura real) | 1 |
 | clipcore-storage | 1 |
 | clipcore-capture | 1 |
 | clipcore-encoder | 2 |
 | clipcore-encoder-win | 5 |
-| clipcore-media | 1 |
+| clipcore-media (unit) | 22 |
+| clipcore-media (mp4_real_h264, ffprobe) | 1 |
 | clipcore-performance | 0 (re-export; 4 tests viven en common) |
 | clipcore-ui-components | 2 |
 | clipcore-test-support | 1 |
-| **Total** | **93** |
+| **Total** | **116** |
 
 También validado:
 
@@ -98,12 +99,20 @@ También validado:
 - `clipcore-ipc::transport`: API nueva (Windows-only).
 - `ReplayBuffer`: `Timestamp::from_nanos()` y `saturating_sub()` (aditivo).
 
+## Muxer MP4 (M2, 2026-11-23)
+
+- `clipcore-media::mp4::Mp4Writer`: MP4 H.264 en Rust puro, escritura en una pasada (`ftyp`, `mdat` largesize, `moov` con `mvhd/tkhd/mdhd(90 kHz)/hdlr/vmhd/dinf/stbl`; `stsd(avc1+avcC)`, `stts`, `stss`, `stsc`, `stsz`, `stco`/`co64`).
+- `clipcore-media::annexb`: split Annex-B, conversión a AVCC (quita SPS/PPS/AUD), `avcC` desde el SPS (profile/compat/level + extensión High).
+- Engine (modo real): `<base>.clip` **y** `<base>.mp4`; `file_path` y `ReplaySaved.path` apuntan al `.mp4`. Se retira el `.h264`. Modo `--simulated` sin cambios (solo `.clip`). ADR-009.
+- Validación real: `mp4_real_h264` (encoder MF, 640x360, 60 frames) → `ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of compact` = `stream|codec_name=h264|width=640|height=360|nb_frames=60`; `ffmpeg -v error -i x.mp4 -f null -` sin errores.
+- Captura real WGC 1920x1080 → `.mp4` del engine: `ffprobe` = h264, Main, 1920x1080; `ffmpeg` sin errores.
+
 ## Bloqueos / deuda conocida
 
 - El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy); no hay audio.
-- Los clips son `.clip` (formato binario propio), no MP4; falta el muxer real.
+- El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - `clipcore-audio` sigue siendo un stub; el camino hardware async del encoder está sin implementar.
-- `Reconfigure` por IPC no reinicia el pipeline; borrar un clip no elimina su `.h264`.
+- `Reconfigure` por IPC no reinicia el pipeline; borrar un clip no elimina sus ficheros (`.mp4` / `.clip`).
 - El hotkey es interno del WebView; falta `RegisterHotKey` global.
 - El instalador (MSI/NSIS) no se ha generado todavía.
 - El engine no restaura configuración desde TOML; usa `EngineConfig::default()`.
@@ -111,6 +120,6 @@ También validado:
 ## Próxima acción concreta
 
 1. **M3:** audio WASAPI (loopback + micrófono) y su muxing.
-2. **M2b:** camino hardware async (NVENC/AMF/QSV) y muxer MP4.
+2. **M2b:** camino hardware async (NVENC/AMF/QSV).
 3. Reiniciar el pipeline en `Reconfigure` y pausar captura/codificación en `Ready`.
 4. Añadir hotkey global y build de instalador (M10).
