@@ -23,7 +23,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{HMODULE, HWND, LPARAM, RECT},
+        Foundation::{HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
@@ -191,9 +191,33 @@ pub fn enumerate_windows() -> Result<Vec<WindowInfo>, ClipCoreError> {
         BOOL(1)
     }
     let mut out: Vec<WindowInfo> = Vec::new();
-    // SAFETY: the callback only dereferences the Vec pointer, valid for the call.
-    unsafe { EnumWindows(Some(cb), LPARAM(&mut out as *mut Vec<WindowInfo> as isize)) }
-        .map_err(|e| cap_err("EnumWindows", e))?;
+    // MSDN: before calling EnumWindows, an application must call SetLastError(0).
+    // If EnumWindows returns 0 but GetLastError() is 0, the enumeration simply completed.
+    // In multi-threaded test runs, user32 can occasionally report transient errors
+    // (e.g. ERROR_SEM_NOT_FOUND 0x800700BB); retry briefly if that happens.
+    let mut last_err = None;
+    for attempt in 0..3 {
+        out.clear();
+        unsafe {
+            SetLastError(WIN32_ERROR(0));
+        }
+        // SAFETY: the callback only dereferences the Vec pointer, valid for the call.
+        let res =
+            unsafe { EnumWindows(Some(cb), LPARAM(&mut out as *mut Vec<WindowInfo> as isize)) };
+        match res {
+            Ok(()) => return Ok(out),
+            Err(e) if e.code().0 == 0 => return Ok(out),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+    if let Some(e) = last_err {
+        return Err(cap_err("EnumWindows", e));
+    }
     Ok(out)
 }
 

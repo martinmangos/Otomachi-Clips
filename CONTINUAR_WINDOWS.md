@@ -139,17 +139,20 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 
 - [x] Migrar workspace a Windows
 - [x] Validar `cargo check --workspace --all-targets`
-- [x] Validar `cargo test --workspace` (73 tests)
+- [x] Validar `cargo test --workspace` (189 tests)
 - [x] Implementar UI Tauri 2
 - [x] Implementar transporte IPC Named Pipes
 - [x] Escribir integration tests (pipe + engine E2E)
 - [x] Build `--release` de engine y desktop
-- [ ] Implementar captura WGC real (M1)
-- [ ] Implementar enumerador real de ventanas/monitores
-- [ ] Validar Media Foundation encoding (M2)
-- [ ] Implementar audio WASAPI (M3)
+- [x] Implementar captura WGC real (M1)
+- [x] Implementar enumerador real de ventanas/monitores
+- [x] Validar Media Foundation encoding + MP4 muxer (M2)
+- [x] Implementar audio WASAPI loopback + AAC-LC muxing (M3)
 - [x] Hotkey global con `RegisterHotKey` en el engine (M10, ADR-013)
-- [ ] Generar instalador MSI/NSIS (M10)
+- [x] Configuración persistente en TOML (M10, ADR-014)
+- [x] Generar instalador NSIS (M10, ADR-015)
+- [x] Pausar captura y codificación en estado `Ready` (0% CPU/GPU en reposo)
+- [x] Autoarranque con Windows configurable en Ajustes (`HKCU\...\Run`)
 
 ---
 

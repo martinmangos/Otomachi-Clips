@@ -69,6 +69,9 @@ pub struct EngineConfig {
     /// Whether audio capture is enabled. Stored for the audio integration (M3);
     /// the engine does not consume it yet.
     pub audio_enabled: bool,
+    /// Allow the CPU H.264 encoder when no hardware encoder works (ADR-017).
+    /// Off by default: the engine fails loudly instead of silently using the CPU.
+    pub allow_software_encoder: bool,
     /// Clip output directory. `None` means the default
     /// (`%USERPROFILE%\Videos\ClipCore`). `--output-dir` overrides it per session.
     pub output_dir: Option<PathBuf>,
@@ -91,6 +94,7 @@ impl Default for EngineConfig {
             performance_governor: default_performance_governor(),
             capture_source_id: "monitor:0".to_string(),
             audio_enabled: true,
+            allow_software_encoder: false,
             output_dir: None,
         }
     }
@@ -239,6 +243,7 @@ mod tests {
             target_bitrate_kbps: 25_000,
             capture_source_id: "window:131350".to_string(),
             audio_enabled: false,
+            allow_software_encoder: true,
             output_dir: Some(PathBuf::from(r"D:\Clips")),
             ..EngineConfig::default()
         }
@@ -260,6 +265,7 @@ mod tests {
         assert_eq!(loaded.hotkey_save, "Ctrl+Shift+F9");
         assert_eq!(loaded.capture_source_id, "window:131350");
         assert!(!loaded.audio_enabled);
+        assert!(loaded.allow_software_encoder);
         assert_eq!(loaded.output_dir, Some(PathBuf::from(r"D:\Clips")));
     }
 
@@ -302,6 +308,7 @@ mod tests {
         );
         assert_eq!(config.capture_source_id, "monitor:0");
         assert!(config.audio_enabled);
+        assert!(!config.allow_software_encoder);
         assert_eq!(config.output_dir, None);
         // The file is not rewritten on load.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "target_fps = 30\n");

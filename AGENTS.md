@@ -6,7 +6,7 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 181 tests unitarios + integración
+cargo test --workspace                  # 189 tests unitarios + integración
 cargo build --release -p clipcore-engine -p clipcore-desktop
 cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
 cargo run -p clipcore-desktop           # Dashboard Tauri 2
@@ -28,10 +28,9 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
 
 ## Puntos de extensión
-- **M1:** reemplazar `EngineService::record_tick()` por captura WGC real (`clipcore-capture-win`).
-- **M2:** sustituir paquetes simulados por H.264 de Media Foundation (`clipcore-encoder-win`).
-- **M3:** añadir WASAPI (`clipcore-audio`).
-- **M10:** instalador (hotkey global ADR-013, configuración TOML ADR-014 y muxer MP4 ADR-010 ya están).
+- **M1/M2/M3:** Pipeline integrado (WGC + H.264 Media Foundation + WASAPI loopback con audio AAC-LC en contenedor MP4). Pausa de captura/encode en `Ready`.
+- **M10:** instalador NSIS (ADR-015), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016).
+- **Pendiente:** control desde bandeja del sistema (tray), firma de código, soporte NVENC/AMF async directo.
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`clipcore-ipc`) y framing `[u32 BE][JSON]`.
@@ -42,14 +41,14 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (181 tests; incluye Named Pipes reales).
+- `cargo test --workspace` pasa (189 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
 
 ## Limitaciones conocidas
-- Pipeline real por defecto (WGC + H.264 por MFT hardware/NVENC con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
-- `clipcore-audio` captura WASAPI pero aún no está integrado en el engine ni en el MP4.
+- Pipeline real por defecto (WGC + H.264 por MFT con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
+- `clipcore-audio` captura WASAPI loopback y muxea a AAC en MP4; pendiente audio por proceso y reconexión de endpoint al desenchufar.
 - Sin fallback DXGI Desktop Duplication.
 
 ## Documentos detallados

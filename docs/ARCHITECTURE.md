@@ -187,7 +187,7 @@ WASAPI loopback -> AudioTimeline -> AacEncoder -> mismo canal (generacion del pi
   (hilo `clipcore-audio-enc`, dentro de la generacion; el silencio rellena los huecos; ADR-012)
 ```
 
-- El hilo arranca con el proceso y sigue vivo; `StartReplay`/`StopCapture` solo deciden si el servicio *guarda* paquetes (`is_recording()`). Se detiene y une en el shutdown (`PipelineHandle::stop`).
+- El hilo arranca con el proceso y se coordina con el estado del servicio: en `Ready` (o al arrancar con `--no-autostart`), `CaptureRunner::pause()` suspende la captura WGC, la copia D3D11 y la codificación H.264/AAC (0% CPU/GPU en reposo), conservando el buffer acumulado para guardar clips. Al reanudar (`StartReplay`), `CaptureRunner::resume()` reajusta el reloj CFR (`pts = 0`), fuerza un keyframe IDR inmediato en el encoder MFT (`request_keyframe`) y sincroniza el audio WASAPI con el nuevo origen. Se detiene y une en el shutdown (`PipelineHandle::stop`).
 - `FramePacer` limita al fps configurado (descarta sobrantes, sin rafagas tras una parada). Si la fuente esta inactiva (WGC solo entrega frames cuando cambia la pantalla) se repite el ultimo frame para mantener CFR y keyframes cada GOP (`gop = fps`).
 - Backpressure: canal acotado; si el consumidor va lento el hilo espera y el pool de WGC descarta frames.
 - Cambio de resolucion: se drena y recrea el encoder; el servicio vacia el buffer (clip con una sola resolucion).

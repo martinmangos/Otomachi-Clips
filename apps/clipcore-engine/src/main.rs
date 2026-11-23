@@ -34,6 +34,7 @@ struct Args {
     /// `--config`; default `%APPDATA%\ClipCore\config.toml`.
     config_path: PathBuf,
     no_audio: bool,
+    allow_software_encoder: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -47,6 +48,7 @@ fn parse_args() -> Result<Args, String> {
         no_hotkey: false,
         config_path: default_config_path(),
         no_audio: false,
+        allow_software_encoder: false,
     };
 
     let mut iter = std::env::args().skip(1);
@@ -73,6 +75,7 @@ fn parse_args() -> Result<Args, String> {
                 args.config_path = PathBuf::from(iter.next().ok_or("--config requires a value")?);
             }
             "--no-audio" => args.no_audio = true,
+            "--allow-software-encoder" => args.allow_software_encoder = true,
             "--help" | "-h" => {
                 println!(
                     "clipcore-engine {}\n\n\
@@ -87,7 +90,8 @@ fn parse_args() -> Result<Args, String> {
                      --no-hotkey           Do not register the global save-replay hotkey\n    \
                      --config <PATH>       Engine config file (default: %APPDATA%\\ClipCore\\config.toml)\n    \
                      --no-audio            Do not capture system audio (video-only MP4 clips)\n    \
-                     -h, --help            Print this help",
+                     --allow-software-encoder  Accept the CPU H.264 encoder if no hardware encoder works (default: fail)\n    \
+                     -h, --help           Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -101,17 +105,12 @@ fn parse_args() -> Result<Args, String> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     let args = parse_args().map_err(|message| {
         eprintln!("error: {message}\nTry `clipcore-engine --help`.");
         message
     })?;
+
+    let log_path = init_logging(&args.config_path);
 
     // Priority: command line > config file > built-in defaults.
     let (config, persist_path) = load_config(&args.config_path);
@@ -128,6 +127,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!(
         version = env!("CARGO_PKG_VERSION"),
         output = %output_dir.display(),
+        log_file = %log_path.display(),
         "starting ClipCore engine"
     );
 
@@ -137,6 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| config.hotkey_save.clone());
     // `--no-audio` wins over the config file's `audio_enabled`.
     let audio = config.audio_enabled && !args.no_audio;
+    let allow_software = config.allow_software_encoder || args.allow_software_encoder;
     let mut service = EngineService::new(config, &output_dir)?;
     service.set_config_path(persist_path);
 
@@ -144,7 +145,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut events = None;
     if !args.simulated {
         let (tx, rx) = tokio::sync::mpsc::channel(512);
-        service.attach_capture_runner(Box::new(PipelineRunner::new(tx).with_audio(audio)));
+        service.attach_capture_runner(Box::new(
+            PipelineRunner::new(tx)
+                .with_audio(audio)
+                .with_allow_software_encoder(allow_software),
+        ));
         match service.set_source(&source) {
             Ok(()) => {}
             // A bad source from the config file must not stop the engine.
@@ -204,6 +209,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     service.lock().await.shutdown_capture();
     warn!("engine stopped");
     Ok(())
+}
+
+/// Logs to stdout and to `<config dir>/logs/engine.log`; returns the log path.
+///
+/// The previous run's log is kept as `engine.log.1`. A log file that cannot
+/// be opened never stops the engine: stdout logging stays and one warning is
+/// emitted.
+fn init_logging(config_path: &Path) -> PathBuf {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let log_path = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("logs")
+        .join("engine.log");
+    let file = (|| {
+        let dir = log_path.parent().expect("log path has a parent");
+        std::fs::create_dir_all(dir)?;
+        // shortcut: no size cap within a run, add rotation if logs grow large in long sessions
+        if log_path.exists() {
+            std::fs::rename(&log_path, dir.join("engine.log.1"))?;
+        }
+        std::fs::File::create(&log_path)
+    })();
+    let (file_layer, file_error) = match file {
+        Ok(file) => (
+            Some(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(file)),
+            ),
+            None,
+        ),
+        Err(err) => (None, Some(err)),
+    };
+
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with(tracing_subscriber::fmt::layer())
+        .with(file_layer)
+        .init();
+
+    if let Some(err) = file_error {
+        warn!(path = %log_path.display(), "cannot open engine log file, logging to stdout only: {err}");
+    }
+    log_path
 }
 
 /// Reads the engine config file and returns the path IPC changes are saved to.

@@ -72,6 +72,7 @@
       </header>
 
       <section class="view active" id="view-dashboard">
+        <div class="problem" id="engine-problem" role="alert" hidden></div>
         <div class="stats-grid">
           <article class="card stat">
             <span class="stat-label">Engine state</span>
@@ -82,6 +83,7 @@
             <span class="stat-label">Capture</span>
             <strong id="stat-fps">—</strong>
             <small id="stat-bitrate">—</small>
+            <small id="stat-encoder">Encoder: —</small>
           </article>
           <article class="card stat">
             <span class="stat-label">Replay window</span>
@@ -182,6 +184,10 @@
                 <span>Output folder</span>
                 <strong id="set-output">—</strong>
               </div>
+              <label class="field checkbox">
+                <input id="set-autostart-win" type="checkbox" />
+                <span>Iniciar con Windows</span>
+              </label>
               <button class="btn primary" type="submit" id="btn-apply" disabled>Apply changes</button>
             </form>
           </article>

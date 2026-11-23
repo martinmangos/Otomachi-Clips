@@ -71,6 +71,7 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             fps,
             bitrate_kbps,
             audio: true,
+            allow_software_encoder: false,
         },
         tx,
         1,

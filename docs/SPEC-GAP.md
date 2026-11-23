@@ -1,0 +1,90 @@
+# ClipCore — Brechas frente a la especificación maestra
+
+**Fecha:** 2026-11-23. Auditoría de solo lectura del código (no de la documentación). Las referencias de línea son de esa fecha.
+Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
+
+## Criterios de aceptación del MVP (§33)
+
+| Criterio | Estado | Evidencia / nota |
+|---|---|---|
+| Engine arranca sin UI | ✅ | `apps/clipcore-engine` |
+| Captura real (WGC) | ✅ | `crates/clipcore-capture-win` |
+| Encoder de hardware efectivo identificado | ✅ | `EngineStatus.encoder`/`encoder_hardware` + dashboard (ADR-017) |
+| Vídeo reproducible | ✅ | ffprobe/ffmpeg en tests reales |
+| Audio del sistema | ✅ | loopback WASAPI + AAC |
+| Sincronización medida | ✅ | desfase 8–11 ms (STATE.md) |
+| Replay configurable | ✅ | |
+| Hotkey guarda clip | ✅ | ADR-013 (falta validar en pantalla completa exclusiva) |
+| Clip sin detener captura | ✅ | |
+| UI se cierra sin parar engine | ✅ | |
+| Configuración persiste | ✅ | ADR-014 |
+| Errores no silenciosos | 🟡 | software solo con `allow_software_encoder`; `last_error` visible en el dashboard. Fallos de captura → `Failed` sin recuperación |
+| Recursos liberados al cerrar | 🟡 | apagado ordenado del pipeline; sin `ShutdownEngine` |
+| Tests del buffer | ✅ | 11 tests (sin property-based) |
+| Benchmark inicial | ✅ | `docs/PERFORMANCE.md`: Fortnite (lobby, ~240 fps): sin pérdida de FPS medible, P95 +3.6 %; motor 4.5 % CPU / ~160 MB. Falta partida sin límite de FPS |
+| Limitaciones documentadas | ✅ | STATE.md |
+
+## Motor
+
+### IPC (§5, §19)
+- ❌ Versión de protocolo: solo en un comentario (`clipcore-ipc/src/lib.rs:8`); `IpcMessage` sin campo de versión.
+- 🟡 Timeouts: solo la sonda de 750 ms (`engine_launcher.rs:20`); `one_shot` y `call()` sin timeout; `IpcError::Timeout` nunca se construye.
+- ❌ Cancelación.
+- 🟡 Seguridad del pipe: `first_pipe_instance` sí; sin DACL propia (depende del DACL por defecto de Windows y de `reject_remote_clients` por defecto de tokio; sin verificar).
+- ❌ Eventos push al UI: el dashboard sondea cada 1.5 s (`ui/main.js:166`).
+- ❌ Comandos: `ListEncoders`, `GetCapabilities`, `GetPerformanceSnapshot`, `GetRecentClips` (el desktop lee SQLite directo), `ShutdownEngine`.
+
+### Codificación y captura (§7, §8, §9)
+- ❌ Zero-copy: copia GPU→CPU (`clipcore-capture-win/src/lib.rs:500`) + `bgra_to_nv12` en CPU (`clipcore-encoder-win/src/lib.rs:228`). Cuello de botella probable (~10–20 fps reales a 1080p en tests).
+- 🟡 `EncoderCapabilities` existe (`clipcore-common/src/encoder.rs:55`) pero solo se usa en tests.
+- 🟡 Presets de calidad: `QualityPreset` sin efecto en el encoder.
+- 🟡 GOP fijo a 1 s, no configurable.
+- ❌ HDR (detección/aviso), fallback DXGI Desktop Duplication, device lost / access lost.
+- 🟡 `Microsoft AVC DX12 Encoder` aparece como `hardware: true, vendor: Software`.
+
+### Replay buffer (§10)
+- 🟡 Límite por bytes: `total_bytes` se mide pero no se limita.
+- ❌ Modo disco, metadatos de discontinuidad, property-based tests.
+- 🟡 Protección durante el guardado: solo el mutex del servicio.
+
+### Audio (§11)
+- ❌ Micrófono en el engine (el crate lo soporta; el engine solo abre loopback, `audio.rs:175`).
+- ❌ Audio por proceso, reconexión de dispositivo, ganancia/mute.
+- 🟡 Drift: timeline QPC sin medición ni corrección.
+
+### Pipeline y rendimiento (§12, §13, §22)
+- 🟡 Colas acotadas (512); `frames_dropped` no se expone.
+- ❌ Governor sin efecto: `allowed_growth()` sin llamadas.
+- ❌ Métricas por IPC, exportación de diagnóstico, eventos estructurados (`EncoderOverloaded`, `CaptureLost`, …).
+
+## Escritorio (§16, §17)
+- 🟡 Dashboard: falta GPU/encoder, estimación de RAM, problemas detectados; hotkey mostrada como texto fijo.
+- 🟡 Biblioteca: sin miniaturas, búsqueda, filtros, orden, renombrar, exportar, acciones por lotes.
+- ❌ Pantalla de grabación (micrófono, audio, encoder, presets) y pantalla de diagnósticos.
+- ❌ Hotkey configurable desde la UI.
+- ❌ Bandeja del sistema y parada del engine desde la UI.
+- 🟡 Notificación de clip: solo toast interno.
+- 🟡 Accesibilidad: foco visible solo en inputs; sin `aria-label` en botones de icono.
+
+## Persistencia (§18)
+- ❌ Migraciones versionadas de SQLite.
+- ❌ Recuperación al arrancar.
+- ❌ Publicación atómica de clips (se escribe directo al destino, `service.rs:614`, `:834`).
+- ❌ Detección de disco lleno / límite de espacio.
+- ❌ Logs a archivo (solo stdout).
+- 🟡 Metadatos: faltan juego, códec, pistas de audio, etiquetas.
+
+## Calidad, distribución y documentación (§21, §23–§25, §32)
+- ❌ CI (`.github/workflows/` vacío); clippy sin verificar.
+- ❌ Firma de código; opción de conservar clips al desinstalar.
+- ❌ Test de 30 min; `tests/integration`, `tests/performance`, `tests/hardware` vacíos.
+- ❌ Docs: `PRODUCT_SPEC.md`, `PLAN.md`, `DECISIONS.md`, `PERFORMANCE.md`, `COMPATIBILITY.md`, `CLAUDE.md`, risk register.
+- ✅ Rechazo de GPUI documentado (ADR-006), sin prototipo.
+
+## Orden sugerido
+
+1. **Cerrar el MVP:** encoder efectivo y fallback en IPC/UI (sin software silencioso); benchmark inicial con PresentMon → `docs/PERFORMANCE.md`.
+2. **Robustez:** publicación atómica de clips, logs a archivo, migraciones SQLite, disco lleno, recuperación tras device lost.
+3. **Rendimiento:** ruta GPU (conversión NV12 en GPU + `IMFDXGIDeviceManager`), medida antes y después.
+4. **Producto:** bandeja + `ShutdownEngine`, micrófono, hotkey desde la UI, pantalla de diagnósticos.
+5. **Calidad:** CI (fmt, clippy, tests), docs que faltan, risk register.

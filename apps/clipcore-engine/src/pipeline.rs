@@ -57,6 +57,27 @@ pub struct StreamInfo {
     pub codec_config: Option<Vec<u8>>,
     /// Encoder backend name (e.g. "H264 Encoder MFT").
     pub backend: String,
+    /// True when `backend` is a hardware MFT; false means the CPU encoder.
+    pub hardware: bool,
+}
+
+/// Decides whether a freshly created encoder may be used (spec §8: never fall
+/// back to software silently).
+///
+/// # Errors
+/// A user-facing message when the encoder is software and `allow_software` is false.
+pub fn check_encoder_allowed(
+    backend: &str,
+    hardware: bool,
+    allow_software: bool,
+) -> Result<(), String> {
+    if hardware || allow_software {
+        return Ok(());
+    }
+    Err(format!(
+        "No hardware H.264 encoder available (the CPU encoder \"{backend}\" was the only option). \
+         Enable allow_software_encoder (or run the engine with --allow-software-encoder) to use the CPU encoder."
+    ))
 }
 
 /// Messages from the pipeline thread to the engine.
@@ -274,6 +295,8 @@ pub struct PipelineConfig {
     pub bitrate_kbps: u32,
     /// Capture system audio (WASAPI loopback) next to the video.
     pub audio: bool,
+    /// Accept the CPU H.264 encoder when no hardware encoder works.
+    pub allow_software_encoder: bool,
 }
 
 /// Longest the thread waits for a fresh frame before repeating the last one.
@@ -310,6 +333,17 @@ pub trait CaptureRunner: Send {
 
     /// Stops the current pipeline, if any, and waits for it to finish.
     fn stop(&mut self);
+
+    /// Pauses capture and encoding without stopping the pipeline thread.
+    fn pause(&mut self) {}
+
+    /// Resumes capture and encoding after a pause.
+    fn resume(&mut self) {}
+
+    /// True when capture and encoding are currently paused.
+    fn is_paused(&self) -> bool {
+        false
+    }
 }
 
 /// Feeds tagged pipeline events into the service until the channel closes.
@@ -333,8 +367,7 @@ pub use win::{PipelineHandle, PipelineRunner, real_sources, resolve_source, spaw
 #[cfg(windows)]
 mod win {
     use std::sync::Arc;
-    use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -348,7 +381,8 @@ mod win {
 
     use super::{
         CaptureRunner, CfrClock, FramePacer, PipelineConfig, PipelineEvent, PipelineStats,
-        StreamInfo, TaggedEvent, crop_bgra_to_even, parse_source, repeat_timeout,
+        StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, parse_source,
+        repeat_timeout,
     };
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `window:HWND`).
@@ -400,6 +434,7 @@ mod win {
     /// Handle to the running pipeline thread.
     pub struct PipelineHandle {
         stop: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
         stats: Arc<PipelineStats>,
         join: Option<JoinHandle<()>>,
     }
@@ -409,6 +444,21 @@ mod win {
         #[must_use]
         pub fn stats(&self) -> Arc<PipelineStats> {
             Arc::clone(&self.stats)
+        }
+
+        /// Pauses frame capture and encoding.
+        pub fn pause(&self) {
+            self.paused.store(true, Ordering::SeqCst);
+        }
+
+        /// Resumes frame capture and encoding.
+        pub fn resume(&self) {
+            self.paused.store(false, Ordering::SeqCst);
+        }
+
+        /// Whether capture is currently paused.
+        pub fn is_paused(&self) -> bool {
+            self.paused.load(Ordering::SeqCst)
         }
 
         /// Signals the thread to stop and joins it (idempotent).
@@ -435,18 +485,30 @@ mod win {
         generation: u64,
     }
 
-    /// Starts the pipeline thread. Failures during startup or later are
-    /// reported through `tx` as [`PipelineEvent::Fatal`], tagged with
-    /// `generation`.
+    /// Starts the pipeline thread (unpaused by default). Failures during
+    /// startup or later are reported through `tx` as [`PipelineEvent::Fatal`],
+    /// tagged with `generation`.
     #[must_use]
     pub fn spawn_pipeline(
         config: PipelineConfig,
         tx: Sender<TaggedEvent>,
         generation: u64,
     ) -> PipelineHandle {
+        spawn_pipeline_with_paused(config, tx, generation, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Starts the pipeline thread with an explicit `paused` flag.
+    #[must_use]
+    pub fn spawn_pipeline_with_paused(
+        config: PipelineConfig,
+        tx: Sender<TaggedEvent>,
+        generation: u64,
+        paused: Arc<AtomicBool>,
+    ) -> PipelineHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(PipelineStats::default());
-        let (t_stop, t_stats) = (Arc::clone(&stop), Arc::clone(&stats));
+        let (t_stop, t_paused, t_stats) =
+            (Arc::clone(&stop), Arc::clone(&paused), Arc::clone(&stats));
         let sink = Sink {
             sender: tx,
             generation,
@@ -455,7 +517,7 @@ mod win {
             .name("clipcore-pipeline".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&config, &sink, &t_stop, &t_stats)
+                    run(&config, &sink, &t_stop, &t_paused, &t_stats)
                 }));
                 let failure = match outcome {
                     Ok(Ok(())) => None,
@@ -469,7 +531,12 @@ mod win {
             })
             .map_err(|e| error!("failed to spawn pipeline thread: {e}"))
             .ok();
-        PipelineHandle { stop, stats, join }
+        PipelineHandle {
+            stop,
+            paused,
+            stats,
+            join,
+        }
     }
 
     /// Sends an event, waiting while the channel is full but giving up when
@@ -527,6 +594,8 @@ mod win {
         generation: u64,
         current: Option<PipelineHandle>,
         audio: bool,
+        allow_software_encoder: bool,
+        paused: Arc<AtomicBool>,
     }
 
     impl PipelineRunner {
@@ -539,7 +608,16 @@ mod win {
                 generation: 0,
                 current: None,
                 audio: true,
+                allow_software_encoder: false,
+                paused: Arc::new(AtomicBool::new(false)),
             }
+        }
+
+        /// Allows the CPU H.264 encoder for the pipelines started later.
+        #[must_use]
+        pub fn with_allow_software_encoder(mut self, allow: bool) -> Self {
+            self.allow_software_encoder = allow;
+            self
         }
 
         /// Enables or disables system audio for the pipelines started later.
@@ -562,21 +640,24 @@ mod win {
                 old.stop();
             }
             self.generation += 1;
-            self.current = Some(spawn_pipeline(
+            self.current = Some(spawn_pipeline_with_paused(
                 PipelineConfig {
                     source,
                     fps,
                     bitrate_kbps,
                     audio: self.audio,
+                    allow_software_encoder: self.allow_software_encoder,
                 },
                 self.tx.clone(),
                 self.generation,
+                Arc::clone(&self.paused),
             ));
             info!(
                 generation = self.generation,
                 source = source_id,
                 fps,
                 bitrate_kbps,
+                paused = self.paused.load(Ordering::SeqCst),
                 "capture pipeline started"
             );
             Ok(())
@@ -590,6 +671,24 @@ mod win {
             if let Some(mut handle) = self.current.take() {
                 handle.stop();
             }
+        }
+
+        fn pause(&mut self) {
+            self.paused.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.current.as_mut() {
+                handle.pause();
+            }
+        }
+
+        fn resume(&mut self) {
+            self.paused.store(false, Ordering::SeqCst);
+            if let Some(handle) = self.current.as_mut() {
+                handle.resume();
+            }
+        }
+
+        fn is_paused(&self) -> bool {
+            self.paused.load(Ordering::SeqCst)
         }
     }
 
@@ -629,6 +728,7 @@ mod win {
         config: &PipelineConfig,
         tx: &Sink,
         stop: &AtomicBool,
+        paused: &AtomicBool,
         stats: &PipelineStats,
     ) -> Result<(), ClipCoreError> {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -653,8 +753,9 @@ mod win {
         // System audio runs on its own thread (ADR-012). Its packets are placed on
         // the video timeline: the origin is the first video frame, expressed on the
         // QPC clock of the audio chunks.
-        let origin_ns: Arc<OnceLock<i64>> = Arc::new(OnceLock::new());
+        let origin_ns: Arc<AtomicI64> = Arc::new(AtomicI64::new(i64::MIN));
         let audio_stop = Arc::new(AtomicBool::new(false));
+        let audio_paused = Arc::new(AtomicBool::new(paused.load(Ordering::SeqCst)));
         let audio_worker = if config.audio {
             let sink = tx.clone();
             let stop_audio = Arc::clone(&audio_stop);
@@ -663,6 +764,7 @@ mod win {
             match crate::audio::spawn_worker(
                 Arc::clone(&origin_ns),
                 Arc::clone(&audio_stop),
+                Arc::clone(&audio_paused),
                 send_audio,
             ) {
                 Ok(handle) => Some(handle),
@@ -676,7 +778,29 @@ mod win {
         };
 
         let result = (|| -> Result<(), ClipCoreError> {
+            let mut was_paused = false;
             while !stop.load(Ordering::SeqCst) {
+                let is_paused = paused.load(Ordering::SeqCst);
+                audio_paused.store(is_paused, Ordering::SeqCst);
+                if is_paused {
+                    if !was_paused {
+                        was_paused = true;
+                        origin_ns.store(i64::MIN, Ordering::SeqCst);
+                        t0 = None;
+                        held = None;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                if was_paused {
+                    was_paused = false;
+                    pacer = FramePacer::new(config.fps);
+                    clock = CfrClock::new(config.fps);
+                    if let Some(enc) = encoder.as_mut() {
+                        enc.request_keyframe();
+                    }
+                }
+
                 // Wait until the next frame is due; if nothing new arrives by
                 // then, the last frame is repeated (idle source).
                 let wait = match (t0, pacer.next_due_ns()) {
@@ -704,7 +828,7 @@ mod win {
                         None => {
                             let base = f.meta.timestamp;
                             t0 = Some(base);
-                            let _ = origin_ns.set(crate::audio::qpc_origin_of(base));
+                            origin_ns.store(crate::audio::qpc_origin_of(base), Ordering::SeqCst);
                             base
                         }
                     };
@@ -773,12 +897,23 @@ mod win {
                         bitrate_kbps: config.bitrate_kbps,
                         gop_frames: config.fps,
                     })?;
+                    if let Err(message) = check_encoder_allowed(
+                        enc.backend_name(),
+                        enc.is_hardware(),
+                        config.allow_software_encoder,
+                    ) {
+                        return Err(ClipCoreError::Encoding(message));
+                    }
+                    if !enc.is_hardware() {
+                        warn!(backend = %enc.backend_name(), "using the CPU H.264 encoder (allowed by config)");
+                    }
                     let info = StreamInfo {
                         width: h.width,
                         height: h.height,
                         codec_config: clipcore_encoder::VideoEncoder::codec_config(&enc)
                             .map(<[u8]>::to_vec),
                         backend: enc.backend_name().to_string(),
+                        hardware: enc.is_hardware(),
                     };
                     if !send(tx, PipelineEvent::Stream(info), stop) {
                         return Ok(());
@@ -834,6 +969,14 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_encoder_needs_opt_in() {
+        assert!(check_encoder_allowed("NVENC", true, false).is_ok());
+        assert!(check_encoder_allowed("CPU", false, true).is_ok());
+        let msg = check_encoder_allowed("CPU", false, false).unwrap_err();
+        assert!(msg.contains("allow_software_encoder"), "{msg}");
+    }
 
     #[test]
     fn parse_source_variants() {

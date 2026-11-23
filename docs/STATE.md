@@ -8,7 +8,7 @@
 |------|--------|-------|
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
 | M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, zero-copy GPU, captura por aplicación. |
-| M2 — Codificación H.264 | 🟡 Software integrado + MP4 | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT"), contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-010). El engine guarda `.mp4` en modo real. Pendiente: camino hardware async (NVENC/AMF/QSV). |
+| M2 — Codificación H.264 | 🟡 Software integrado + MP4 | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT"), contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-010). El engine guarda `.mp4` en modo real. Pendiente: camino hardware async (NVENC/AMF/QSV). ADR-017: el encoder activo (nombre + hardware/CPU) se expone en `EngineStatus` y el engine falla en vez de caer en software salvo `allow_software_encoder` / `--allow-software-encoder`. |
 | M3 — Audio WASAPI | ✅ Completo | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). AAC-LC en `AacEncoder` (MF), pista `soun` en el MP4 e integración en el engine con silencio de huecos y `--no-audio` (ADR-012). Pendiente: audio por proceso y reconexión de dispositivo. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
@@ -16,7 +16,7 @@
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`/`.mp4`, listado, borrado completo (fila + ficheros, restringido a la carpeta de clips) y consulta por id. |
-| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013) y configuración TOML persistente (ADR-014) e instalador NSIS con el motor como sidecar y arranque automático desde el dashboard (ADR-015) hechos. Pendiente: autoarranque con Windows, firma, auto-update, telemetría local. |
+| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013), configuración TOML persistente (ADR-014), instalador NSIS (ADR-015), autoarranque en registro HKCU y pausa de captura en `Ready` hechos. Pendiente: firma de código, auto-update, telemetría local, bandeja del sistema. |
 
 ## Completado en la sesión de Windows (2026-11-23)
 
@@ -222,20 +222,37 @@ Bugs resueltos:
 
 `cargo test --workspace` → **168 tests**, 0 fallos, sin warnings (163 + 5 nuevos).
 
+## Pausa en Ready y Autoarranque con Windows (2026-11-23)
+
+- **Fix `EnumWindows`:** Win32 requiere `SetLastError(0)` antes de invocar `EnumWindows`; se añadió manejo de `0x00000000` (completado con éxito) y reintentos para errores transitorios de semáforo (`0x800700BB`), estabilizando las ejecuciones paralelas de tests multihilo.
+- **Pausa de captura/codificación en `Ready`:**
+  - `CaptureRunner` ampliado con `pause(&mut self)`, `resume(&mut self)` y `is_paused(&self) -> bool`.
+  - El hilo de pipeline (`clipcore-engine::pipeline`) se duerme en intervalos de 50 ms mientras está en pausa; no realiza polling de WGC, copias de texturas D3D11 a CPU, conversión de color NV12 ni codificación H.264.
+  - El hilo de audio (`clipcore-engine::audio`) igualmente purga buffers y se duerme sin generar silencio ni procesar AAC mientras está en pausa.
+  - Al reanudar (`start_replay`): el reloj CFR y el pacer de video se reinicializan para arrancar en `pts = 0`, el encoder MFT fuerza un keyframe IDR (`request_keyframe`), y el hilo de audio readquiere el nuevo origen de tiempo sincronizado con el primer frame de video reanudado.
+  - El buffer de replay existente en `Ready` se preserva para permitir guardar clips tras detener la grabación.
+  - Al reanudar, `start_replay` vacía los buffers de video y audio (con runner real): los pts se reinician en 0 y mezclarlos con paquetes previos a la pausa rompería la línea temporal del MP4.
+- **Autoarranque con Windows (M10):**
+  - Módulo `autostart.rs` en `clipcore-desktop` gestionando la clave de registro `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con el valor `"ClipCore"`.
+  - Comandos Tauri `get_autostart` y `set_autostart`.
+  - Toggle en la vista de Ajustes ("Iniciar con Windows") conectado con feedback visual e inicialización al cargar.
+  - Tests unitarios de roundtrip del registro en Windows (`autostart_toggle_roundtrip`) y tests de pausa/reanudación en `EngineService`.
+- **Clips atómicos y log a archivo (ADR-018):** `.clip`/`.mp4` se escriben como `.part` y se renombran al terminar; si falla el MP4 o la BD se borran los archivos publicados; al arrancar se borran los `*.part` huérfanos. El motor escribe `<dir de config>/logs/engine.log` (el anterior queda como `engine.log.1`).
+
+`cargo test --workspace` → **189 tests**, 0 fallos, sin warnings (3 ignorados).
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
-
 - El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy).
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Reproductor: sin miniaturas; los FPS mostrados son los configurados, no los medidos del MP4.
 - El instalador NSIS no está firmado (SmartScreen avisa) y no hay auto-update.
-- El motor no tiene control desde la UI ni bandeja: se detiene desde el Administrador de tareas. No se arranca con Windows.
+- El motor no tiene control desde la UI ni bandeja: se detiene desde el Administrador de tareas.
 - Audio: sin audio por proceso; `clipcore-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo). El camino hardware async del encoder está sin implementar.
 
 ## Próxima acción concreta
 
 1. **M3 (cerrado):** pendiente solo audio por proceso y reconexión de dispositivo.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV).
-3. Pausar captura/codificación en `Ready`.
-4. M10: autoarranque con Windows (clave `HKCU\...\Run`, toggle en Ajustes), y firma del instalador.
+3. Firma del instalador NSIS y control desde la bandeja del sistema (system tray).

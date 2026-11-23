@@ -491,6 +491,14 @@ impl MfH264Encoder {
         self.settings
     }
 
+    /// Requests that the next encoded frame be an IDR keyframe.
+    pub fn request_keyframe(&mut self) {
+        if let Some(api) = &self.codec_api {
+            // SAFETY: valid GUID/VARIANT; failure is non-fatal.
+            let _ = unsafe { api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &variant_u32(1u32)) };
+        }
+    }
+
     fn transform(&self) -> Result<&IMFTransform, ClipCoreError> {
         self.transform
             .as_ref()

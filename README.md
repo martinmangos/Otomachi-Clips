@@ -2,7 +2,7 @@
 
 Aplicación nativa de escritorio para Windows que captura gameplay de forma continua y guarda los últimos N segundos con un solo atajo (replay retroactivo).
 
-> **Estado:** alpha. Captura real (WGC) y codificacion H.264 (Media Foundation, software) integradas en el motor; la UI y el protocolo IPC son funcionales. Falta audio, aceleracion por hardware y muxer MP4.
+> **Estado:** beta/funcional. Captura real (WGC), codificación H.264 (Media Foundation), captura de audio WASAPI con pista AAC-LC en contenedor MP4 propio, buffer circular de replay retroactivo, UI Tauri 2, hotkey global (`Ctrl+Shift+F9`), persistencia TOML, pausa en reposo (`Ready`) y autoarranque con Windows integrados.
 
 ---
 
@@ -12,7 +12,7 @@ Aplicación nativa de escritorio para Windows que captura gameplay de forma cont
 - **Tauri 2** para el dashboard (HTML/CSS/JS sin bundler).
 - **Named Pipes** de Windows + JSON con framing length-prefixed.
 - **SQLite** para la biblioteca de clips.
-- **Media Foundation / WGC / WASAPI** planificados para captura y audio reales.
+- **Media Foundation / WGC / WASAPI** para captura y audio reales.
 
 ## Requisitos (Windows)
 
@@ -58,7 +58,8 @@ Detalles:
 - **Primera build:** Tauri descarga NSIS automáticamente; requiere conexión.
 - **Sin firma de código:** Windows SmartScreen puede avisar al ejecutar el instalador.
 - **Motor:** el instalador deja `clipcore-engine.exe` junto a `ClipCore.exe`. Una build de `cargo tauri build` sin el overlay `tauri.installer.conf.json` genera un instalador **sin motor**; usa siempre el script.
-- **Pendiente:** autoarranque con Windows y control del motor desde la bandeja.
+- **Autoarranque con Windows:** configurable con un toggle en los Ajustes del dashboard (escribe en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- **Pendiente:** control del motor desde la bandeja del sistema (system tray) y firma de código.
 - El hotkey global ya no forma parte de M10 (ver AGENTS.md).
 
 ### Opciones del motor
@@ -81,6 +82,8 @@ Variables de entorno del dashboard:
 ### Configuración persistente
 
 El motor lee `config.toml` al arrancar. Prioridad: CLI > archivo > valores por defecto. Los cambios de fps, bitrate y fuente hechos desde el dashboard se guardan en ese archivo, así que sobreviven a un reinicio. Si el archivo no es válido, se renombra a `config.toml.bak` y el motor arranca con los valores por defecto. Detalle en `docs/adr/014-persistent-config.md`.
+
+El motor escribe su log en `logs\engine.log` junto al `config.toml` (por defecto `%APPDATA%\ClipCore\logs\engine.log`); el log de la ejecución anterior queda como `engine.log.1`.
 
 Ejemplo real (salida del motor tras `Reconfigure` 30/9000 y `SetSource window:desktop`):
 

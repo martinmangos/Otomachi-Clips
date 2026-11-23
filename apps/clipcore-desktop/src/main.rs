@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod engine_launcher;
 
 use std::path::{Path, PathBuf};
@@ -278,6 +279,17 @@ fn reveal_clip(path: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn get_autostart() -> Result<bool, String> {
+    autostart::is_autostart_enabled()
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    autostart::set_autostart_enabled(enabled)?;
+    autostart::is_autostart_enabled()
+}
+
 fn default_pipe_name() -> String {
     #[cfg(windows)]
     {
@@ -341,6 +353,8 @@ fn main() {
             reveal_clip,
             delete_clip,
             clip_file_info,
+            get_autostart,
+            set_autostart,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipCore desktop");

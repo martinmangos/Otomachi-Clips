@@ -175,6 +175,17 @@ code { font-family: "Cascadia Code", "Consolas", monospace; font-size: 12px; }
 }
 .progress-fill.hot { background: linear-gradient(90deg, #ff7a45, #ff5470); }
 
+.problem {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--red);
+  border-radius: 10px;
+  background: rgba(255, 84, 112, 0.12);
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.problem[hidden] { display: none; }
 .muted { color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 .controls { display: flex; gap: 10px; margin-top: 18px; }
 
@@ -224,6 +235,25 @@ code { font-family: "Cascadia Code", "Consolas", monospace; font-size: 12px; }
   box-shadow: 0 0 0 3px rgba(255, 107, 61, 0.12);
 }
 .field.readonly strong { font-weight: 500; font-size: 13px; color: #c8d2e4; word-break: break-all; }
+.field.checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  margin-top: 14px;
+}
+.field.checkbox input {
+  width: auto;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.field.checkbox span {
+  text-transform: none;
+  font-size: 13px;
+  color: var(--text);
+  letter-spacing: normal;
+  user-select: none;
+}
 kbd {
   padding: 1px 5px; border-radius: 5px; border: 1px solid var(--border);
   background: #0a0e17; font-size: 11px; font-family: inherit;

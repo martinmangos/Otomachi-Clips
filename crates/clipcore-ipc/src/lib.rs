@@ -89,6 +89,15 @@ pub struct EngineStatus {
     pub replay_duration_seconds: u32,
     pub buffer_usage_percent: f64,
     pub is_recording: bool,
+    /// Friendly name of the active H.264 encoder (`None` until a stream starts).
+    #[serde(default)]
+    pub encoder: Option<String>,
+    /// True when `encoder` is a hardware MFT, false for the CPU encoder.
+    #[serde(default)]
+    pub encoder_hardware: Option<bool>,
+    /// Last fatal pipeline error (cleared when the pipeline restarts).
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// Engine configuration parameters.
@@ -356,11 +365,22 @@ mod tests {
             replay_duration_seconds: 60,
             buffer_usage_percent: 45.2,
             is_recording: true,
+            encoder: Some("NVIDIA H.264 Encoder MFT".to_string()),
+            encoder_hardware: Some(true),
+            last_error: Some("boom".to_string()),
         };
         let json = serde_json::to_string(&status).unwrap();
         let restored: EngineStatus = serde_json::from_str(&json).unwrap();
-        assert_eq!(status.fps, restored.fps);
-        assert_eq!(status.is_recording, restored.is_recording);
+        assert_eq!(status, restored);
+    }
+
+    #[test]
+    fn engine_status_without_encoder_fields_still_parses() {
+        let old = r#"{"state":"Ready","fps":60,"bitrate_kbps":8000,"replay_duration_seconds":60,"buffer_usage_percent":0.0,"is_recording":false}"#;
+        let status: EngineStatus = serde_json::from_str(old).unwrap();
+        assert_eq!(status.encoder, None);
+        assert_eq!(status.encoder_hardware, None);
+        assert_eq!(status.last_error, None);
     }
 
     #[test]

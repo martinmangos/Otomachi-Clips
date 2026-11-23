@@ -41,6 +41,7 @@ async fn real_pipeline_saves_playable_mp4() {
             bitrate_kbps,
             // This test checks the video path only; see `av_real.rs` for audio.
             audio: false,
+            allow_software_encoder: false,
         },
         tx,
         1,

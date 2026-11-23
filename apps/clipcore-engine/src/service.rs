@@ -62,6 +62,10 @@ pub struct EngineService {
     stream_resolution: Option<(u32, u32)>,
     /// AAC track of the current pipeline, once its audio stream started.
     audio_config: Option<AudioTrackConfig>,
+    /// Encoder of the current stream: (backend name, is hardware).
+    encoder: Option<(String, bool)>,
+    /// Reason of the last fatal error; cleared when the pipeline restarts.
+    last_error: Option<String>,
     /// Owner of the real capture pipeline (`attach_capture_runner`).
     runner: Option<Box<dyn CaptureRunner>>,
     /// File that receives the config after successful IPC changes. `None`
@@ -82,6 +86,8 @@ impl EngineService {
                 output_dir.display()
             ))
         })?;
+
+        remove_stale_parts(&output_dir);
 
         let db_path = output_dir.join("clips.db");
         let db_path_str = db_path.to_str().ok_or_else(|| {
@@ -108,6 +114,8 @@ impl EngineService {
             codec_config: None,
             stream_resolution: None,
             audio_config: None,
+            encoder: None,
+            last_error: None,
             runner: None,
             config_path: None,
         })
@@ -147,9 +155,17 @@ impl EngineService {
     /// Gives the service control of the real capture pipeline and enables
     /// real-pipeline mode. The pipeline starts with the next [`Self::set_source`]
     /// (or [`Self::reconfigure`]).
-    pub fn attach_capture_runner(&mut self, runner: Box<dyn CaptureRunner>) {
+    pub fn attach_capture_runner(&mut self, mut runner: Box<dyn CaptureRunner>) {
+        if !self.is_recording() {
+            runner.pause();
+        }
         self.real_pipeline = true;
         self.runner = Some(runner);
+    }
+
+    /// True when a capture runner is attached and is currently paused.
+    pub fn is_capture_paused(&self) -> bool {
+        self.runner.as_ref().is_some_and(|r| r.is_paused())
     }
 
     /// Generation of the running pipeline; 0 when no runner is attached.
@@ -233,6 +249,8 @@ impl EngineService {
         self.stream_resolution = None;
         self.codec_config = None;
         self.audio_config = None;
+        self.encoder = None;
+        self.last_error = None;
     }
 
     /// Current state.
@@ -275,6 +293,9 @@ impl EngineService {
             replay_duration_seconds: self.config.replay_duration_seconds,
             buffer_usage_percent: (usage * 10.0).round() / 10.0,
             is_recording: self.is_recording(),
+            encoder: self.encoder.as_ref().map(|(name, _)| name.clone()),
+            encoder_hardware: self.encoder.as_ref().map(|(_, hw)| *hw),
+            last_error: self.last_error.clone(),
         }
     }
 
@@ -349,6 +370,13 @@ impl EngineService {
         }
 
         self.transition(EngineState::Capturing)?;
+        if let Some(runner) = self.runner.as_mut() {
+            // The pipeline restarts its pts clocks on resume; pre-pause packets
+            // would mix two timelines in one clip.
+            self.replay.clear();
+            self.audio_replay.clear();
+            runner.resume();
+        }
         info!(
             fps = self.config.target_fps,
             duration_s = self.config.replay_duration_seconds,
@@ -362,6 +390,9 @@ impl EngineService {
         match self.state {
             EngineState::Capturing => {
                 self.transition(EngineState::Ready)?;
+                if let Some(runner) = self.runner.as_mut() {
+                    runner.pause();
+                }
                 info!("replay capture stopped");
             }
             EngineState::Ready | EngineState::Stopped => {}
@@ -440,11 +471,13 @@ impl EngineService {
                     width = info.width,
                     height = info.height,
                     backend = %info.backend,
+                    hardware = info.hardware,
                     codec_config_bytes = info.codec_config.as_ref().map_or(0, Vec::len),
                     "encoded stream started"
                 );
                 self.stream_resolution = Some(resolution);
                 self.codec_config = info.codec_config;
+                self.encoder = Some((info.backend, info.hardware));
             }
             PipelineEvent::Packet(packet) => {
                 if !self.is_recording() {
@@ -528,6 +561,7 @@ impl EngineService {
     /// Move to `Failed` after a fatal error, respecting the state machine.
     pub fn fail(&mut self, reason: &str) {
         error!(reason, "fatal engine error");
+        self.last_error = Some(reason.to_string());
         match self.transition(EngineState::Failed) {
             Ok(()) => {}
             Err(err) => warn!("cannot enter Failed from {}: {err}", self.state.as_str()),
@@ -598,9 +632,12 @@ impl EngineService {
         // The playable export is MP4 (same stem). Simulated packets are not
         // decodable H.264, so that mode has no MP4 and keeps the `.clip`.
         let media_path = if self.real_pipeline {
-            let (width, height) = self.stream_resolution.ok_or_else(|| {
-                ClipCoreError::Media("stream resolution unknown; cannot write MP4".into())
-            })?;
+            let Some((width, height)) = self.stream_resolution else {
+                remove_quiet(&file_path);
+                return Err(ClipCoreError::Media(
+                    "stream resolution unknown; cannot write MP4".into(),
+                ));
+            };
             let mp4_path = file_path.with_extension("mp4");
             let audio = self.audio_window(&packets);
             // Video-only clip when audio is absent or produced no frames in the window.
@@ -608,14 +645,17 @@ impl EngineService {
             if track.is_none() && self.audio_config.is_some() {
                 warn!("no audio frames in the clip window; writing a video-only MP4");
             }
-            write_mp4_file(
+            if let Err(err) = write_mp4_file(
                 &mp4_path,
                 width,
                 height,
                 codec_config,
                 &packets,
                 track.map(|config| (config, audio.as_slice())),
-            )?;
+            ) {
+                remove_quiet(&file_path); // no orphaned `.clip` without an MP4
+                return Err(err);
+            }
             mp4_path
         } else {
             file_path.clone()
@@ -638,7 +678,11 @@ impl EngineService {
             created_at: created_ns,
         };
 
-        self.storage.save_clip(metadata.clone()).await?;
+        if let Err(err) = self.storage.save_clip(metadata.clone()).await {
+            remove_quiet(&file_path);
+            remove_quiet(&media_path);
+            return Err(err);
+        }
         info!(
             clip = %metadata.id,
             packets = packets.len(),
@@ -746,6 +790,8 @@ fn sanitize_name(name: &str) -> String {
 const CLIP_MAGIC: &[u8; 8] = b"CLIPCORE";
 /// Current `.clip` format version (see docs/ARCHITECTURE.md).
 const CLIP_VERSION: u32 = 2;
+/// Temp suffix of a file that is still being written.
+const PART_SUFFIX: &str = ".part";
 
 /// Drops everything before the first keyframe (ADR-008).
 ///
@@ -771,33 +817,78 @@ fn write_clip_file(
     packets: &[CompressedPacket],
     codec_config: &[u8],
 ) -> Result<(), ClipCoreError> {
-    let file = std::fs::File::create(path)
-        .map_err(|e| ClipCoreError::Storage(format!("failed to create {}: {e}", path.display())))?;
-    let mut file = std::io::BufWriter::new(file);
+    let part = part_path(path);
+    let result = (|| -> Result<(), ClipCoreError> {
+        let file = std::fs::File::create(&part).map_err(|e| {
+            ClipCoreError::Storage(format!("failed to create {}: {e}", part.display()))
+        })?;
+        let mut file = std::io::BufWriter::new(file);
 
-    file.write_all(CLIP_MAGIC).map_err(storage_err)?;
-    file.write_all(&CLIP_VERSION.to_le_bytes())
-        .map_err(storage_err)?;
-    file.write_all(&(packets.len() as u32).to_le_bytes())
-        .map_err(storage_err)?;
-    file.write_all(&(codec_config.len() as u32).to_le_bytes())
-        .map_err(storage_err)?;
-    file.write_all(codec_config).map_err(storage_err)?;
+        file.write_all(CLIP_MAGIC).map_err(storage_err)?;
+        file.write_all(&CLIP_VERSION.to_le_bytes())
+            .map_err(storage_err)?;
+        file.write_all(&(packets.len() as u32).to_le_bytes())
+            .map_err(storage_err)?;
+        file.write_all(&(codec_config.len() as u32).to_le_bytes())
+            .map_err(storage_err)?;
+        file.write_all(codec_config).map_err(storage_err)?;
 
-    for packet in packets {
-        file.write_all(&packet.pts.to_le_bytes())
-            .map_err(storage_err)?;
-        file.write_all(&(packet.duration.as_nanos() as u64).to_le_bytes())
-            .map_err(storage_err)?;
-        file.write_all(&[u8::from(packet.is_keyframe)])
-            .map_err(storage_err)?;
-        file.write_all(&(packet.data.len() as u32).to_le_bytes())
-            .map_err(storage_err)?;
-        file.write_all(&packet.data).map_err(storage_err)?;
+        for packet in packets {
+            file.write_all(&packet.pts.to_le_bytes())
+                .map_err(storage_err)?;
+            file.write_all(&(packet.duration.as_nanos() as u64).to_le_bytes())
+                .map_err(storage_err)?;
+            file.write_all(&[u8::from(packet.is_keyframe)])
+                .map_err(storage_err)?;
+            file.write_all(&(packet.data.len() as u32).to_le_bytes())
+                .map_err(storage_err)?;
+            file.write_all(&packet.data).map_err(storage_err)?;
+        }
+
+        file.flush().map_err(storage_err)?;
+        drop(file); // close the handle before renaming (Windows)
+        std::fs::rename(&part, path).map_err(storage_err)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
     }
+    result
+}
 
-    file.flush().map_err(storage_err)?;
-    Ok(())
+/// `<path>.part`: the temp name a file has until it is complete.
+fn part_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(PART_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// Removes a file, ignoring "not found".
+fn remove_quiet(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!(path = %path.display(), "cannot remove file: {e}");
+    }
+}
+
+/// Deletes leftover `*.part` files directly inside `dir` (crash leftovers).
+fn remove_stale_parts(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_part = path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(PART_SUFFIX));
+        if is_part && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    info!(removed, dir = %dir.display(), "removed stale .part files");
 }
 
 /// Writes the playable MP4 export of the clip. A partial file is removed on
@@ -812,9 +903,10 @@ fn write_mp4_file(
     packets: &[CompressedPacket],
     audio: Option<(&AudioTrackConfig, &[CompressedPacket])>,
 ) -> Result<(), ClipCoreError> {
+    let part = part_path(path);
     let result = (|| -> Result<(), ClipCoreError> {
-        let file = std::fs::File::create(path).map_err(|e| {
-            ClipCoreError::Storage(format!("failed to create {}: {e}", path.display()))
+        let file = std::fs::File::create(&part).map_err(|e| {
+            ClipCoreError::Storage(format!("failed to create {}: {e}", part.display()))
         })?;
         let mut writer =
             Mp4Writer::new(std::io::BufWriter::new(file), width, height, codec_config)?;
@@ -844,10 +936,11 @@ fn write_mp4_file(
         for frame in &audio_frames[next_audio..] {
             writer.write_audio_sample(&frame.data, frame.pts, frame.duration)?;
         }
-        writer.finish().map(drop)
+        writer.finish().map(drop)?; // drops (closes) the file before the rename
+        std::fs::rename(&part, path).map_err(storage_err)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&part);
     }
     result
 }
@@ -923,6 +1016,7 @@ mod tests {
         generation: u64,
         fail_source: Option<String>,
         fail_bitrate: Option<u32>,
+        paused: bool,
     }
 
     impl CaptureRunner for FakeRunner {
@@ -948,6 +1042,15 @@ mod tests {
             self.generation
         }
         fn stop(&mut self) {}
+        fn pause(&mut self) {
+            self.paused = true;
+        }
+        fn resume(&mut self) {
+            self.paused = false;
+        }
+        fn is_paused(&self) -> bool {
+            self.paused
+        }
     }
 
     fn fake_runner(
@@ -960,7 +1063,70 @@ mod tests {
             generation: 0,
             fail_source: fail_source.map(str::to_string),
             fail_bitrate,
+            paused: false,
         })
+    }
+
+    #[test]
+    fn capture_runner_pauses_in_ready_and_resumes_in_capturing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(EngineConfig::default(), dir.path()).unwrap();
+        let calls = Calls::default();
+        let runner = fake_runner(&calls, None, None);
+        service.attach_capture_runner(runner);
+        assert!(
+            service.is_capture_paused(),
+            "runner should start paused in Stopped state"
+        );
+
+        service.start_replay().unwrap();
+        assert!(
+            !service.is_capture_paused(),
+            "runner should unpause in Capturing state"
+        );
+
+        service.stop_capture().unwrap();
+        assert!(
+            service.is_capture_paused(),
+            "runner should pause in Ready state"
+        );
+
+        service.start_replay().unwrap();
+        assert!(
+            !service.is_capture_paused(),
+            "runner should unpause when resuming capture"
+        );
+    }
+
+    #[test]
+    fn resume_clears_buffer_but_pause_keeps_it() {
+        use clipcore_encoder::EncodedPacket;
+
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        service.start_replay().unwrap();
+        service.handle_pipeline_event(PipelineEvent::Packet(EncodedPacket {
+            pts_ns: 5_000_000_000,
+            duration: Duration::from_millis(33),
+            data: vec![0, 0, 0, 1, 0x65],
+            is_keyframe: true,
+        }));
+        assert!(service.status().buffer_usage_percent > 0.0);
+
+        service.stop_capture().unwrap();
+        assert!(
+            service.status().buffer_usage_percent > 0.0,
+            "kept while paused"
+        );
+
+        service.start_replay().unwrap();
+        assert_eq!(
+            service.status().buffer_usage_percent,
+            0.0,
+            "cleared on resume"
+        );
     }
 
     fn small_config() -> EngineConfig {
@@ -1064,7 +1230,11 @@ mod tests {
             height: 720,
             codec_config: None,
             backend: "test".into(),
+            hardware: true,
         }));
+        let status = service.status();
+        assert_eq!(status.encoder.as_deref(), Some("test"));
+        assert_eq!(status.encoder_hardware, Some(true));
         assert_eq!(
             (
                 service.active_source().width,
@@ -1179,6 +1349,7 @@ mod tests {
             height: 360,
             codec_config: Some(codec_config),
             backend: "test".into(),
+            hardware: true,
         }));
         service.handle_pipeline_event(packet(0, false));
         service.handle_pipeline_event(packet(33_000_000, true));
@@ -1199,6 +1370,7 @@ mod tests {
 
         service.handle_pipeline_event(PipelineEvent::Fatal("boom".into()));
         assert_eq!(service.state(), EngineState::Failed);
+        assert_eq!(service.status().last_error.as_deref(), Some("boom"));
     }
 
     fn has_bytes(data: &[u8], needle: &[u8]) -> bool {
@@ -1337,6 +1509,71 @@ mod tests {
         let packets = vec![pkt(0, true, vec![0, 0, 0, 1, 0x65, 1])];
         assert!(write_mp4_file(&path, 640, 360, &[0, 0, 0, 1, 0x65], &packets, None).is_err());
         assert!(!path.exists());
+        assert!(!part_path(&path).exists());
+    }
+
+    fn part_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(PART_SUFFIX))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn save_leaves_no_part_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+        let saved = service.save_replay("atomic", 5).await.unwrap();
+        assert!(saved.path.exists());
+        assert!(part_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn new_removes_stale_part_files_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("foo.mp4.part"), b"x").unwrap();
+        std::fs::write(dir.path().join("keep.mp4"), b"x").unwrap();
+        EngineService::new(small_config(), dir.path()).unwrap();
+        assert!(!dir.path().join("foo.mp4.part").exists());
+        assert!(dir.path().join("keep.mp4").exists());
+    }
+
+    #[test]
+    fn write_clip_file_failure_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        // Parent directory does not exist: creating the `.part` fails.
+        let path = dir.path().join("missing").join("x.clip");
+        assert!(write_clip_file(&path, &[pkt(0, true, vec![1])], &[]).is_err());
+        assert!(!path.exists() && !part_path(&path).exists());
+    }
+
+    #[tokio::test]
+    async fn failed_mp4_removes_the_clip_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.set_real_pipeline("monitor:0");
+        service.start_replay().unwrap();
+        service.handle_pipeline_event(PipelineEvent::Packet(clipcore_encoder::EncodedPacket {
+            pts_ns: 0,
+            duration: Duration::from_millis(33),
+            data: vec![0, 0, 0, 1, 0x65, 1],
+            is_keyframe: true,
+        }));
+        // No stream resolution: the MP4 step fails after the `.clip` was written.
+        assert!(service.save_replay("orphan", 5).await.is_err());
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert!(
+            files
+                .iter()
+                .all(|e| e.path().extension().is_none_or(|x| x != "clip"))
+        );
+        assert!(part_files(dir.path()).is_empty());
     }
 
     #[test]

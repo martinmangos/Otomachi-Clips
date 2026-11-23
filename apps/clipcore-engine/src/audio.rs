@@ -130,22 +130,24 @@ pub fn qpc_origin_of(frame_time: std::time::Instant) -> i64 {
 /// are logged and end the audio thread without affecting video.
 #[cfg(windows)]
 pub fn spawn_worker(
-    origin_ns: std::sync::Arc<std::sync::OnceLock<i64>>,
+    origin_ns: std::sync::Arc<std::sync::atomic::AtomicI64>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     send: Box<dyn FnMut(crate::pipeline::PipelineEvent) -> bool + Send>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("clipcore-audio-enc".to_owned())
         .spawn(move || {
             let mut send = send;
-            run_worker(&origin_ns, &stop, &mut send);
+            run_worker(&origin_ns, &stop, &paused, &mut send);
         })
 }
 
 #[cfg(windows)]
 fn run_worker(
-    origin: &std::sync::OnceLock<i64>,
+    origin: &std::sync::atomic::AtomicI64,
     stop: &std::sync::atomic::AtomicBool,
+    paused: &std::sync::atomic::AtomicBool,
     send: &mut Box<dyn FnMut(crate::pipeline::PipelineEvent) -> bool + Send>,
 ) {
     use std::sync::atomic::Ordering;
@@ -157,10 +159,11 @@ fn run_worker(
 
     use crate::pipeline::{AudioStreamInfo, PipelineEvent};
 
-    // 1. Wait for the video origin.
-    let origin_ns = loop {
-        if let Some(origin) = origin.get() {
-            break *origin;
+    // 1. Wait for the initial video origin.
+    let mut origin_ns = loop {
+        let val = origin.load(Ordering::SeqCst);
+        if val != i64::MIN {
+            break val;
         }
         if stop.load(Ordering::SeqCst) {
             return;
@@ -206,7 +209,36 @@ fn run_worker(
 
     // 4. Capture -> timeline -> AAC until stopped.
     let mut timeline = AudioTimeline::new(format.sample_rate);
+    let mut was_paused = false;
     while !stop.load(Ordering::SeqCst) {
+        if paused.load(Ordering::SeqCst) {
+            if !was_paused {
+                was_paused = true;
+                timeline = AudioTimeline::new(format.sample_rate);
+            }
+            while chunks.try_recv().is_ok() {}
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        if was_paused {
+            was_paused = false;
+            while chunks.try_recv().is_ok() {}
+            timeline = AudioTimeline::new(format.sample_rate);
+            let mut acquired = false;
+            while !stop.load(Ordering::SeqCst) && !paused.load(Ordering::SeqCst) {
+                let val = origin.load(Ordering::SeqCst);
+                if val != i64::MIN {
+                    origin_ns = val;
+                    acquired = true;
+                    break;
+                }
+                while chunks.try_recv().is_ok() {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !acquired {
+                continue;
+            }
+        }
         // `block_start_ns` is where the fed PCM starts on the timeline; the encoder
         // continues from there, so the input stays contiguous.
         let (pcm, block_start_ns) = match chunks.recv_timeout(Duration::from_millis(50)) {

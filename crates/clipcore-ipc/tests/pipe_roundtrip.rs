@@ -49,6 +49,9 @@ async fn named_pipe_request_response_roundtrip() {
                 replay_duration_seconds: 60,
                 buffer_usage_percent: 12.5,
                 is_recording: true,
+                encoder: None,
+                encoder_hardware: None,
+                last_error: None,
             }),
             String::new(),
         );

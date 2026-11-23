@@ -99,6 +99,8 @@ function setOnline(online, error) {
     $("stat-fps").textContent = "—";
     $("stat-bitrate").textContent = "—";
     $("stat-duration").textContent = "—";
+    $("stat-encoder").textContent = "Encoder: —";
+    $("engine-problem").hidden = true;
     $("buffer-pct").textContent = "0%";
     $("buffer-bar").style.width = "0%";
     $("buffer-bar").classList.remove("hot");
@@ -139,6 +141,12 @@ function renderStatus(status) {
   $("stat-fps").textContent = `${status.fps} FPS`;
   $("stat-bitrate").textContent = `${(status.bitrate_kbps / 1000).toFixed(1)} Mbps`;
   $("stat-duration").textContent = fmtDuration(status.replay_duration_seconds);
+  $("stat-encoder").textContent = status.encoder
+    ? `Encoder: ${status.encoder} (${status.encoder_hardware ? "hardware" : "CPU"})`
+    : "Encoder: —";
+  const problem = $("engine-problem");
+  problem.textContent = status.last_error || "";
+  problem.hidden = !status.last_error;
 
   const usage = Math.max(0, Math.min(100, Number(status.buffer_usage_percent) || 0));
   $("buffer-pct").textContent = `${usage.toFixed(1)}%`;
@@ -185,6 +193,31 @@ async function refreshConfig() {
     $("set-output").textContent = config.output_path;
   } catch {
     // The engine may be offline; settings stay at their last values.
+  }
+}
+
+async function refreshAutostart() {
+  try {
+    const enabled = await api("get_autostart");
+    $("set-autostart-win").checked = Boolean(enabled);
+  } catch {
+    // ignore
+  }
+}
+
+async function toggleAutostart(event) {
+  const checkbox = event.target;
+  const want = checkbox.checked;
+  checkbox.disabled = true;
+  try {
+    const isNow = await api("set_autostart", { enabled: want });
+    checkbox.checked = Boolean(isNow);
+    toast(isNow ? "ClipCore arrancará con Windows" : "Autoarranque desactivado", "ok");
+  } catch (error) {
+    checkbox.checked = !want;
+    toast(`Error al configurar autoarranque: ${error}`, "err");
+  } finally {
+    checkbox.disabled = false;
   }
 }
 
@@ -576,6 +609,10 @@ function switchView(view) {
   $("view-subtitle").textContent = subtitle;
 
   if (view === "library") refreshClips();
+  if (view === "settings") {
+    refreshConfig();
+    refreshAutostart();
+  }
 }
 
 /* ── Wiring ──────────────────────────────────────────────── */
@@ -596,6 +633,7 @@ $("btn-retry").addEventListener("click", poll);
 $("btn-refresh-library").addEventListener("click", refreshClips);
 $("btn-open-folder").addEventListener("click", openClipsDir);
 $("settings-form").addEventListener("submit", applySettings);
+$("set-autostart-win").addEventListener("change", toggleAutostart);
 
 $("player-reveal").addEventListener("click", () => {
   if (state.player) revealClip(state.player.file_path);
@@ -659,6 +697,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 refreshConnectionInfo();
+refreshAutostart();
 refreshClips();
 poll();
 setInterval(poll, 1500);
