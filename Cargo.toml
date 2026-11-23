@@ -21,9 +21,10 @@ members = [
 [workspace.package]
 version = "0.1.0-alpha"
 edition = "2024"
-rust-version = "1.85" # minimum for edition 2024 + windows crate stability
+rust-version = "1.85" # minimum for edition 2024
 license = "MIT OR Apache-2.0"
 authors = ["ClipCore contributors"]
+publish = false
 
 [workspace.lints.rust]
 unsafe_code = "warn"
@@ -33,13 +34,3 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
-
-[workspace.dependencies.windows]
-version = "0.61"
-features = ["Win32_Graphics_Direct3D11", "Win32_System_Com"]
-
-[workspace.dependencies.windows-core]
-version = "0.61"
-
-[workspace.dependencies.windows-future]
-version = "0.2"

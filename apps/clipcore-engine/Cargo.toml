@@ -1,13 +1,30 @@
 [package]
 name = "clipcore-engine"
 description = "Capture engine process: video capture, encoding, audio, replay buffer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
 
 [dependencies]
 clipcore-common = { path = "../../crates/clipcore-common" }
+clipcore-capture = { path = "../../crates/clipcore-capture" }
+clipcore-encoder = { path = "../../crates/clipcore-encoder" }
+clipcore-media = { path = "../../crates/clipcore-media" }
+clipcore-ipc = { path = "../../crates/clipcore-ipc" }
+clipcore-replay = { path = "../../crates/clipcore-replay" }
+clipcore-storage = { path = "../../crates/clipcore-storage" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["full"] }
 thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

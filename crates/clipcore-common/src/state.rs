@@ -35,9 +35,22 @@ impl EngineState {
         match self {
             EngineState::Stopped => &[EngineState::Initializing],
             EngineState::Initializing => &[EngineState::Ready, EngineState::Failed],
-            EngineState::Ready => &[EngineState::Capturing, EngineState::Reconfiguring, EngineState::Failed],
-            EngineState::Capturing => &[EngineState::Reconfiguring, EngineState::Saving, EngineState::Failed],
-            EngineState::Reconfiguring => &[EngineState::Capturing, EngineState::Ready, EngineState::Failed],
+            EngineState::Ready => &[
+                EngineState::Capturing,
+                EngineState::Reconfiguring,
+                EngineState::Failed,
+            ],
+            EngineState::Capturing => &[
+                EngineState::Ready,
+                EngineState::Reconfiguring,
+                EngineState::Saving,
+                EngineState::Failed,
+            ],
+            EngineState::Reconfiguring => &[
+                EngineState::Capturing,
+                EngineState::Ready,
+                EngineState::Failed,
+            ],
             EngineState::Saving => &[EngineState::Capturing],
             EngineState::Recovering => &[EngineState::Ready, EngineState::Failed],
             EngineState::Failed => &[], // terminal; requires explicit restart
@@ -50,7 +63,10 @@ impl EngineState {
         if allowed.contains(&target) {
             Ok(())
         } else {
-            Err(TransitionError { from: *self, to: target })
+            Err(TransitionError {
+                from: *self,
+                to: target,
+            })
         }
     }
 
@@ -62,6 +78,20 @@ impl EngineState {
     /// Whether the engine is in a terminal/error state.
     pub fn is_terminal(&self) -> bool {
         matches!(self, EngineState::Failed)
+    }
+
+    /// Stable, human-readable name used by the IPC protocol and the UI.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EngineState::Stopped => "Stopped",
+            EngineState::Initializing => "Initializing",
+            EngineState::Ready => "Ready",
+            EngineState::Capturing => "Capturing",
+            EngineState::Reconfiguring => "Reconfiguring",
+            EngineState::Saving => "Saving",
+            EngineState::Recovering => "Recovering",
+            EngineState::Failed => "Failed",
+        }
     }
 }
 

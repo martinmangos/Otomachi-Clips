@@ -60,6 +60,16 @@ impl Timestamp {
     pub fn as_nanos(&self) -> u64 {
         self.0
     }
+
+    /// Build a timestamp from a raw nanosecond value.
+    pub const fn from_nanos(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    /// Subtract another timestamp, saturating at zero.
+    pub fn saturating_sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
+    }
 }
 
 impl std::fmt::Display for Timestamp {
@@ -98,8 +108,20 @@ pub struct CompressedPacket {
 }
 
 impl CompressedPacket {
-    pub fn new(timestamp: Instant, pts: i64, duration: Duration, data: Vec<u8>, is_keyframe: bool) -> Self {
-        Self { timestamp: Timestamp::from_instant(timestamp), pts, duration, data, is_keyframe }
+    pub fn new(
+        timestamp: Instant,
+        pts: i64,
+        duration: Duration,
+        data: Vec<u8>,
+        is_keyframe: bool,
+    ) -> Self {
+        Self {
+            timestamp: Timestamp::from_instant(timestamp),
+            pts,
+            duration,
+            data,
+            is_keyframe,
+        }
     }
 
     /// Convert timestamp back to `Instant` for comparison.
@@ -194,7 +216,8 @@ impl ReplayBuffer {
     ///
     /// If the buffer is full, the oldest segment is evicted first.
     pub fn append(&mut self, packet: CompressedPacket) -> Result<(), ReplayError> {
-        if packet.data.len() > 10_000_000 { // 10 MB max per packet
+        if packet.data.len() > 10_000_000 {
+            // 10 MB max per packet
             return Err(ReplayError::PacketTooLarge {
                 size: packet.data.len(),
                 limit: 10_000_000,
@@ -231,7 +254,11 @@ impl ReplayBuffer {
         match self.eviction_policy {
             EvictionPolicy::Fifo => {
                 // Remove the oldest packet (at tail position = head - 1, wrapping)
-                let tail = if self.head == 0 { self.capacity - 1 } else { self.head - 1 };
+                let tail = if self.head == 0 {
+                    self.capacity - 1
+                } else {
+                    self.head - 1
+                };
                 if let Some(packet) = self.buffer[tail].take() {
                     self.total_bytes -= packet.data.len();
                 }
@@ -308,7 +335,8 @@ impl ReplayBuffer {
         }
 
         let start_pts = packets.first().unwrap().pts;
-        let end_pts = packets.last().unwrap().pts + packets.last().unwrap().duration.as_nanos() as i64;
+        let end_pts =
+            packets.last().unwrap().pts + packets.last().unwrap().duration.as_nanos() as i64;
 
         Ok(ClipExport {
             start_pts,

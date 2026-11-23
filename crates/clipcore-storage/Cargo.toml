@@ -1,12 +1,20 @@
 [package]
 name = "clipcore-storage"
 description = "SQLite metadata storage and file management."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
 
 [dependencies]
 clipcore-common = { path = "../clipcore-common" }
 rusqlite = { version = "0.32", features = ["bundled"] }
-thiserror = "2"
-tokio = { version = "1", features = ["fs"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

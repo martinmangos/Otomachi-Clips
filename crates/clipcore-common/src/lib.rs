@@ -1,18 +1,24 @@
 //! # clipcore-common
 //!
-//! Shared types, errors, and configuration models used across all ClipCore crates.
+//! Shared types and state machines for the ClipCore engine.
 
 pub mod capture;
 pub mod config;
 pub mod encoder;
 pub mod error;
+pub mod metadata;
+pub mod performance;
 pub mod state;
+
+pub use capture::{CaptureSource, FrameMeta};
+pub use config::{AudioConfig, ConfigError, EngineConfig, ReplayMode};
+pub use encoder::{
+    Codec, EncoderCapabilities, EncodingResolution, QualityPreset, RateControl, Vendor,
+};
+pub use error::ClipCoreError;
+pub use metadata::ClipMetadata;
+pub use performance::{GovernorState, PerformanceGovernor};
+pub use state::{EngineState, TransitionError};
 
 #[cfg(test)]
 mod tests;
-
-pub use capture::*;
-pub use config::*;
-pub use encoder::*;
-pub use error::*;
-pub use state::*;

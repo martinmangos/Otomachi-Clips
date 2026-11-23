@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::performance::PerformanceGovernor;
+
 /// Replay buffer storage mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplayMode {
@@ -41,6 +43,8 @@ pub struct EngineConfig {
     pub quality_preset: String, // e.g., "Balanced"
     /// Hotkey to save replay (Ctrl+Shift+F9 default).
     pub hotkey_save: String,
+    /// Performance governor for buffer management.
+    pub performance_governor: PerformanceGovernor,
 }
 
 impl Default for EngineConfig {
@@ -53,6 +57,7 @@ impl Default for EngineConfig {
             target_bitrate_kbps: 16000, // ~16 Mbps for 1080p60
             quality_preset: "Balanced".to_string(),
             hotkey_save: "Ctrl+Shift+F9".to_string(),
+            performance_governor: PerformanceGovernor::new(70.0, 90.0, 10.0),
         }
     }
 }

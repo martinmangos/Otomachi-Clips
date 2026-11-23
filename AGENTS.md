@@ -5,32 +5,59 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 
 ## Comandos básicos
 ```bash
-cargo check --workspace        # Validar compilación
-cargo test --workspace         # Ejecutar tests unitarios + integration
-cargo build --release          # Build optimizado
-cd crates/clipcore-common && cargo test  # Test por crate
+cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
+cargo test --workspace                  # 73 tests unitarios + integración
+cargo build --release -p clipcore-engine -p clipcore-desktop
+cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
+cargo run -p clipcore-desktop           # Dashboard Tauri 2
+cd crates/clipcore-common && cargo test # Test por crate
+```
+
+En esta máquina Rust no está en PATH por defecto:
+
+```powershell
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ```
 
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
-- `apps/clipcore-engine/` — Proceso de captura (M1–M5).
-- `apps/clipcore-desktop/` — UI + biblioteca (M6, M9).
+- `apps/clipcore-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker).
+- `apps/clipcore-desktop/` — Dashboard Tauri 2: `src/main.rs` (comandos), `ui/` (HTML/CSS/JS).
+- `crates/clipcore-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.
-- `tests/{integration,performance,hardware}/` — Pruebas.
+- `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
+
+## Puntos de extensión
+- **M1:** reemplazar `EngineService::record_tick()` por captura WGC real (`clipcore-capture-win`).
+- **M2:** sustituir paquetes simulados por H.264 de Media Foundation (`clipcore-encoder-win`).
+- **M3:** añadir WASAPI (`clipcore-audio`).
+- **M10:** hotkey global, instalador, configuración persistente y muxer MP4.
 
 ## Contratos que no deben romperse sin versionar
-- Serde serialización de mensajes IPC (`clipcore-ipc`).
-- Firma pública de `EngineState` transiciones (estado máquina).
+- Serialización Serde de mensajes IPC (`clipcore-ipc`) y framing `[u32 BE][JSON]`.
+- Nombres y transiciones de `EngineState` (`as_str()` es parte de la UI).
 - Contrato de `ReplayBuffer::append()` y `snapshot()`.
+- `Capture` / `Encoder` / `Muxer` traits.
+- `ClipMetadata` y el esquema SQLite de `clips.db`.
 
 ## Criterios de verificación
-- Todo código compilado con `cargo check --workspace`.
-- Tests pasan en CI antes de merge.
+- Todo código compila con `cargo check --workspace --all-targets`.
+- `cargo test --workspace` pasa (73 tests; incluye Named Pipes reales).
+- Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
 
+## Limitaciones conocidas
+- Captura/codificación simuladas; clips en `.clip`, no MP4.
+- `clipcore-capture-win`, `clipcore-encoder-win` y `clipcore-audio` son stubs.
+- El hotkey `Ctrl+Shift+F9` solo funciona con el dashboard enfocado.
+- El motor usa `EngineConfig::default()`; no lee configuración de disco.
+
 ## Documentos detallados
-- `docs/ARCHITECTURE.md` — Diagramas y contratos.
-- `docs/research/technology-assessment.md` — Evaluación de tecnologías.
-- `docs/adr/` — Decisiones con contexto y alternativas.
-- `docs/testing/` — Metodología de pruebas.
+- `README.md` — inicio rápido.
+- `CONTINUAR_WINDOWS.md` — guía de continuación y checklist.
+- `docs/ARCHITECTURE.md` — procesos, protocolo, estado y contratos.
+- `docs/STATE.md` — estado e hitos.
+- `docs/research/technology-assessment.md` — evaluación de tecnologías.
+- `docs/adr/` — decisiones con contexto y alternativas.
+- `docs/testing/` — metodología de pruebas.

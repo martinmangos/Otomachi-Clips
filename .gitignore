@@ -1,7 +1,15 @@
 # Build artifacts
 target/
-Cargo.lock
 
-# IDE
+# Tauri generated files
+apps/clipcore-desktop/gen/
+node_modules/
+
+# Logs
+*.log
+
+# IDE / OS
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db

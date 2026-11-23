@@ -38,7 +38,17 @@ pub struct FrameMeta {
 }
 
 impl FrameMeta {
-    pub fn new(timestamp: std::time::Instant, pts: i64, duration: Duration, is_keyframe: bool) -> Self {
-        Self { timestamp, pts, duration, is_keyframe }
+    pub fn new(
+        timestamp: std::time::Instant,
+        pts: i64,
+        duration: Duration,
+        is_keyframe: bool,
+    ) -> Self {
+        Self {
+            timestamp,
+            pts,
+            duration,
+            is_keyframe,
+        }
     }
 }

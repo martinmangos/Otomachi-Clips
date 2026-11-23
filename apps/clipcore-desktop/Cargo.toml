@@ -1,13 +1,23 @@
 [package]
 name = "clipcore-desktop"
-description = "Desktop UI application (GPUI / Tauri 2) for ClipCore."
+description = "ClipCore desktop dashboard (Tauri 2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 clipcore-common = { path = "../../crates/clipcore-common" }
 clipcore-ipc = { path = "../../crates/clipcore-ipc" }
+clipcore-storage = { path = "../../crates/clipcore-storage" }
 serde = { version = "1", features = ["derive"] }
-tracing = "0.1"
-tokio = { version = "1", features = ["full"] }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

@@ -1,11 +1,21 @@
 [package]
 name = "clipcore-ipc"
 description = "Named Pipe IPC protocol definition and serialization."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
 
 [dependencies]
-clipcore-common = { path = "../clipcore-common" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "net"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "net", "macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

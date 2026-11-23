@@ -1,0 +1,251 @@
+# 🪟 ClipCore — Continuar en Windows
+
+**Fecha de documentación:** 2026-11-23
+
+**Plataforma objetivo:** Windows 10/11 (x86_64-pc-windows-msvc)
+
+**Estado:** workspace validado, UI Tauri 2 e IPC Named Pipes funcionales; captura y codificación todavía simuladas.
+
+---
+
+## ✅ Estado actual
+
+| Área | Estado |
+|------|--------|
+| Workspace / toolchain | ✅ Rust 1.100.0, MSVC, VS Build Tools 2022 |
+| `cargo check --workspace --all-targets` | ✅ Sin errores ni warnings |
+| `cargo test --workspace` | ✅ **73 tests** |
+| UI Tauri 2 | 🟡 Funcional con datos simulados |
+| IPC Named Pipes | ✅ Servidor, cliente y tests E2E |
+| Captura WGC | ⬜ M1 pendiente |
+| Encoder Media Foundation | ⬜ M2 pendiente |
+| Audio WASAPI | ⬜ M3 pendiente |
+| Instalador / hotkey global | ⬜ M10 pendiente |
+
+El motor arranca, mantiene un buffer circular, atiende peticiones por Named Pipe y guarda clips en disco con metadatos SQLite. La captura real (WGC) y la codificación H.264 (Media Foundation) son los siguientes hitos.
+
+---
+
+## 🚀 Puesta en marcha
+
+Requisitos:
+
+1. Windows 10/11.
+2. Rust estable con host MSVC (verificado con 1.100.0).
+3. Visual Studio Build Tools 2022 con **Desktop development with C++**.
+4. WebView2 Runtime (incluido en Windows 11 y en Edge actualizado).
+
+```powershell
+# Validar todo el workspace
+cargo check --workspace --all-targets
+
+# Ejecutar todos los tests (incluye Named Pipes reales y flujo engine → guardar clip)
+cargo test --workspace
+
+# Terminal 1: motor de captura
+cargo run -p clipcore-engine
+
+# Terminal 2: dashboard
+cargo run -p clipcore-desktop
+```
+
+El motor escucha en `\\.\pipe\clipcore-engine` y arranca la captura simulada automáticamente. El dashboard se conecta al pipe, consulta el estado cada 1.5 s y permite guardar clips.
+
+### Opciones del motor
+
+```text
+--pipe <NAME>         Named Pipe name (default: \\.\pipe\clipcore-engine)
+--output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\ClipCore)
+--no-autostart        Do not start replay capture on launch
+```
+
+### Variables de entorno del dashboard
+
+- `CLIPCORE_PIPE` — pipe alternativo.
+- `CLIPCORE_DB` — ruta alternativa a `clips.db`.
+
+### Build de release
+
+```powershell
+cargo build --release -p clipcore-engine -p clipcore-desktop
+```
+
+Artefactos:
+
+- `target/release/clipcore-engine.exe`
+- `target/release/clipcore-desktop.exe`
+
+---
+
+## 📦 Estructura del proyecto
+
+```
+otoclips/
+├── apps/
+│   ├── clipcore-engine/        # Motor + servidor IPC (binario) ✅
+│   │   ├── src/main.rs         # CLI, ticker, Ctrl+C
+│   │   ├── src/service.rs      # Estado, buffer, guardado, SQLite
+│   │   ├── src/server.rs       # Dispatch IPC
+│   │   └── tests/ipc_server.rs # E2E engine + pipe + archivo
+│   └── clipcore-desktop/       # Dashboard Tauri 2 (binario) ✅
+│       ├── src/main.rs         # Comandos Tauri
+│       ├── ui/                 # HTML/CSS/JS sin bundler
+│       └── tauri.conf.json
+├── crates/
+│   ├── clipcore-common/        # Tipos, estado, config, errores
+│   ├── clipcore-replay/        # Buffer circular + snapshots
+│   ├── clipcore-ipc/           # Protocolo + transporte Named Pipe
+│   ├── clipcore-capture/       # Trait Capture + Mock
+│   ├── clipcore-encoder/       # Trait Encoder + Mock
+│   ├── clipcore-media/         # Trait Muxer + Mock
+│   ├── clipcore-storage/       # SQLite + rutas por defecto
+│   ├── clipcore-performance/   # Governor (re-export)
+│   ├── clipcore-ui-components/ # Temas y colores
+│   ├── clipcore-capture-win/   # WGC (stub, M1)
+│   ├── clipcore-encoder-win/   # Media Foundation (stub, M2)
+│   ├── clipcore-audio/         # WASAPI (stub, M3)
+│   └── clipcore-test-support/  # Fixtures
+└── docs/
+    ├── ARCHITECTURE.md
+    ├── STATE.md
+    └── adr/
+```
+
+---
+
+## 🧱 Arquitectura en una vista
+
+```
+┌─────────────────────┐   Named Pipes (JSON, length-prefixed)   ┌──────────────────────┐
+│  clipcore-desktop   │ ◄─────────────────────────────────────► │  clipcore-engine     │
+│  Tauri 2 + WebView  │                                         │  EngineService       │
+│  Dashboard/Library  │                                         │  ReplayBuffer        │
+└─────────────────────┘                                         │  Storage (SQLite)    │
+                                                                └──────────────────────┘
+```
+
+- **Protocolo:** `IpcMessage { sequence_id, message_type, payload }` serializado a JSON.
+- **Framing:** `[4 bytes big-endian length][JSON]`; límite de 16 MiB por frame.
+- **Transporte:** `tokio::net::windows::named_pipe`, servidor async con conexiones persistentes y cliente `one_shot` por petición.
+- **Estado:** `Stopped → Initializing → Ready → Capturing`, con `Reconfiguring`, `Saving`, `Recovering` y `Failed`.
+- **Buffer:** capacidad `replay_duration_seconds × target_fps` (mínimo 30 paquetes), evicción FIFO.
+- **Guardado:** snapshot de los últimos N segundos → `.clip` → metadatos en `clips.db`.
+
+Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
+
+---
+
+## 📋 Checklist de Windows
+
+- [x] Migrar workspace a Windows
+- [x] Validar `cargo check --workspace --all-targets`
+- [x] Validar `cargo test --workspace` (73 tests)
+- [x] Implementar UI Tauri 2
+- [x] Implementar transporte IPC Named Pipes
+- [x] Escribir integration tests (pipe + engine E2E)
+- [x] Build `--release` de engine y desktop
+- [ ] Implementar captura WGC real (M1)
+- [ ] Implementar enumerador real de ventanas/monitores
+- [ ] Validar Media Foundation encoding (M2)
+- [ ] Implementar audio WASAPI (M3)
+- [ ] Hotkey global con `RegisterHotKey` (M10)
+- [ ] Generar instalador MSI/NSIS (M10)
+
+---
+
+## 🎯 Siguientes pasos
+
+### M1 — Captura real (Windows Graphics Capture)
+
+1. Implementar `clipcore-capture-win`:
+   - Crear dispositivo D3D11 y `Direct3D11CaptureFramePool`.
+   - Soportar monitor y ventana (`GraphicsCaptureItem`).
+   - Copiar texturas a un staging texture legible por CPU o compartirlas con el encoder.
+2. Implementar un enumerador real de monitores/ventanas para `GetSources`.
+3. Sustituir el ticker simulado de `EngineService::record_tick()` por el flujo `Capture → Encoder → ReplayBuffer`, sin cambiar el contrato IPC.
+4. Añadir integration test con captura de una ventana propia.
+
+### M2 — Codificación H.264
+
+1. Implementar `clipcore-encoder-win` con Media Foundation MFT (hardware, fallback software).
+2. Convertir frames a NV12 y emitir `CompressedPacket` con PTS, duración y keyframes.
+3. Validar que el MFT seleccionado usa hardware.
+4. Reemplazar los paquetes simulados de 2 KiB por bitstream H.264 real.
+
+### M3 — Audio
+
+1. WASAPI loopback del dispositivo de salida.
+2. Micrófono y, si es viable, captura por proceso.
+3. Sincronización de audio con video en el buffer.
+
+### M10 — Producto
+
+1. Hotkey global (`RegisterHotKey`) para guardar el replay.
+2. Instalador MSI/NSIS y autoarranque opcional.
+3. Persistencia de configuración (hoy se usa `EngineConfig::default()`).
+4. Muxer MP4 real (hoy los clips son `.clip`).
+
+---
+
+## 🧪 Tests
+
+```text
+clipcore-common            38
+clipcore-replay            11
+clipcore-ipc (unit)        10
+clipcore-ipc (pipe)         1
+clipcore-engine (unit)      5
+clipcore-engine (E2E)       1
+clipcore-storage            1
+clipcore-capture            1
+clipcore-encoder            1
+clipcore-media              1
+clipcore-ui-components      2
+clipcore-test-support       1
+--------------------------------
+Total                      73
+```
+
+Los tests de integración relevantes:
+
+- `crates/clipcore-ipc/tests/pipe_roundtrip.rs` — Named Pipe real, petición/respuesta.
+- `apps/clipcore-engine/tests/ipc_server.rs` — servidor + servicio + guardado de archivo y metadatos.
+
+---
+
+## 🛠️ Notas y problemas conocidos
+
+- **Rust no está en PATH por defecto en esta máquina.** Añadir antes de compilar:
+
+  ```powershell
+  $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+  ```
+
+- **PowerShell trata stderr de cargo como error.** Para logs, usar:
+
+  ```powershell
+  cmd /c "cargo test --workspace > test.log 2>&1"
+  ```
+
+- **El pipe es exclusivo.** `PipeServer` usa `first_pipe_instance`, así que un segundo motor falla al escuchar en el mismo nombre. Usar `--pipe` para ejecutar dos instancias.
+- **Clips:** `%USERPROFILE%\Videos\ClipCore` (configurable con `--output-dir`).
+- **Base de datos:** `clips.db` dentro del directorio de clips.
+- **Formato de clip:** `.clip` es un contenedor binario temporal (`CLIPCORE` magic + packets), no MP4.
+- **Hotkey:** `Ctrl+Shift+F9` funciona solo con el dashboard enfocado.
+- **`windows-future`:** el workaround `patch-windows-future-0.2.1` se eliminó; la versión 0.2.1 de crates.io compila correctamente en Windows.
+
+---
+
+## 📚 Referencias
+
+- `README.md` — inicio rápido.
+- `docs/ARCHITECTURE.md` — procesos, protocolo, estado y contratos.
+- `docs/STATE.md` — estado e hitos.
+- `docs/adr/001-encoding-backend.md` — Media Foundation como encoder inicial.
+- `docs/adr/006-ui-tauri2.md` — decisión de UI.
+- `docs/adr/007-ipc-named-pipes.md` — decisión de transporte.
+- `AGENTS.md` — comandos y convenciones para agentes.
+
+---
+
+*Última actualización: 2026-11-23*
