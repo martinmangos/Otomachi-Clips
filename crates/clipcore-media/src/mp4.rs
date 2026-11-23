@@ -1,0 +1,859 @@
+//! Minimal ISO/IEC 14496-12 MP4 muxer for H.264 video (pure Rust).
+//!
+//! Layout written by [`Mp4Writer`]:
+//!
+//! ```text
+//! ftyp  (major "isom", compatible isom/iso2/avc1/mp41)
+//! mdat  (64-bit "largesize" header; AVCC samples, contiguous)
+//! moov
+//!   mvhd  (timescale 1000)
+//!   trak
+//!     tkhd
+//!     mdia
+//!       mdhd  (timescale 90000)
+//!       hdlr  ("vide")
+//!       minf  vmhd, dinf/dref/url, stbl
+//!         stbl: stsd(avc1(avcC)), stts, stss, stsc, stsz, stco | co64
+//! ```
+//!
+//! The file is written in a single pass: samples go straight to the output and
+//! `moov` (which needs the whole sample table) is appended by
+//! [`Mp4Writer::finish`], which then patches the `mdat` size. Every chunk starts
+//! at a keyframe, so one chunk is one GOP. `co64` is used when chunk offsets
+//! do not fit in 32 bits.
+//!
+//! Requirements on the input (ADR-008):
+//! - decode order equals presentation order (no B-frames), so `ctts` is not
+//!   written and `pts` must be non-decreasing;
+//! - the first sample is a keyframe.
+
+use std::io::{Seek, SeekFrom, Write};
+use std::time::Duration;
+
+use clipcore_common::ClipCoreError;
+
+use crate::annexb::{annexb_to_avcc, build_avcc};
+
+/// Media timescale of the video track: 90 kHz.
+const MEDIA_TIMESCALE: u32 = 90_000;
+/// Movie timescale (`mvhd`/`tkhd`): milliseconds.
+const MOVIE_TIMESCALE: u32 = 1_000;
+/// Length of the `mdat` header written by [`Mp4Writer::new`] (`size == 1` + `largesize`).
+const MDAT_HEADER_LEN: u64 = 16;
+/// Unity transformation matrix (ISO/IEC 14496-12 §8.2.2.2).
+const UNITY_MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+/// ISO-639-2 "und" packed as in `mdhd`.
+const LANGUAGE_UND: u16 = 0x55C4;
+
+/// Per-sample table entry.
+#[derive(Debug, Clone, Copy)]
+struct SampleRecord {
+    /// Size of the AVCC sample in bytes.
+    size: u32,
+    /// Decode time in media ticks, relative to the first sample.
+    dts: i64,
+    /// Packet duration in media ticks (used for the last sample).
+    duration: i64,
+    /// Random access point.
+    sync: bool,
+}
+
+/// Per-chunk table entry.
+#[derive(Debug, Clone, Copy)]
+struct ChunkRecord {
+    /// Absolute file offset of the first sample of the chunk.
+    offset: u64,
+    /// Number of samples in the chunk.
+    samples: u32,
+}
+
+/// Streaming MP4 writer for one H.264 video track.
+///
+/// Create it with [`Mp4Writer::new`], feed access units in decode order with
+/// [`Mp4Writer::write_sample`], and call [`Mp4Writer::finish`] to append the
+/// `moov` box. Dropping the writer without `finish` leaves an unplayable file.
+pub struct Mp4Writer<W: Write + Seek> {
+    out: W,
+    width: u16,
+    height: u16,
+    avcc: Vec<u8>,
+    /// Absolute offset of the `mdat` box.
+    mdat_pos: u64,
+    /// Absolute offset of the next sample byte.
+    data_pos: u64,
+    first_pts: Option<i64>,
+    last_pts: i64,
+    samples: Vec<SampleRecord>,
+    chunks: Vec<ChunkRecord>,
+}
+
+impl<W: Write + Seek> Mp4Writer<W> {
+    /// Writes the `ftyp` and the `mdat` header and prepares the track.
+    ///
+    /// `codec_config` is the Annex-B SPS + PPS (`MF_MT_MPEG_SEQUENCE_HEADER`).
+    ///
+    /// # Errors
+    /// `Media` for invalid dimensions or a codec config without SPS/PPS;
+    /// `Storage` if the output cannot be written.
+    pub fn new(
+        mut out: W,
+        width: u32,
+        height: u32,
+        codec_config: &[u8],
+    ) -> Result<Self, ClipCoreError> {
+        let width = dimension(width, "width")?;
+        let height = dimension(height, "height")?;
+        let avcc = build_avcc(codec_config)?;
+
+        let ftyp = ftyp_box();
+        out.write_all(&ftyp).map_err(io_err)?;
+        let mdat_pos = u64::try_from(ftyp.len()).unwrap_or(0);
+        // Size is patched in `finish`, once the payload length is known.
+        out.write_all(&[0, 0, 0, 1, b'm', b'd', b'a', b't', 0, 0, 0, 0, 0, 0, 0, 0])
+            .map_err(io_err)?;
+
+        Ok(Self {
+            out,
+            width,
+            height,
+            avcc,
+            mdat_pos,
+            data_pos: mdat_pos + MDAT_HEADER_LEN,
+            first_pts: None,
+            last_pts: 0,
+            samples: Vec::new(),
+            chunks: Vec::new(),
+        })
+    }
+
+    /// Number of samples written so far.
+    #[must_use]
+    pub fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    /// Appends one Annex-B access unit.
+    ///
+    /// SPS/PPS/AUD NAL units are stripped; the rest is stored as AVCC.
+    /// `pts_ns` is in nanoseconds (ADR-008) and is rebased so the first sample
+    /// starts at 0.
+    ///
+    /// # Errors
+    /// `Media` if the first sample is not a keyframe, `pts_ns` goes backwards,
+    /// or the access unit is not valid Annex-B; `Storage` on write failure.
+    pub fn write_sample(
+        &mut self,
+        access_unit: &[u8],
+        pts_ns: i64,
+        duration: Duration,
+        is_keyframe: bool,
+    ) -> Result<(), ClipCoreError> {
+        if self.samples.is_empty() && !is_keyframe {
+            return Err(ClipCoreError::Media(
+                "first MP4 sample must be a keyframe".into(),
+            ));
+        }
+        if self.first_pts.is_some() && pts_ns < self.last_pts {
+            return Err(ClipCoreError::Media(format!(
+                "non-monotonic pts: {pts_ns} after {}",
+                self.last_pts
+            )));
+        }
+
+        let avcc = annexb_to_avcc(access_unit)?;
+        let size = u32::try_from(avcc.len())
+            .map_err(|_| ClipCoreError::Media("sample too large".into()))?;
+        let first = *self.first_pts.get_or_insert(pts_ns);
+        let dts = nanos_to_ticks(i128::from(pts_ns) - i128::from(first));
+        let duration =
+            nanos_to_ticks(i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)).max(1);
+
+        self.out.write_all(&avcc).map_err(io_err)?;
+        if is_keyframe || self.chunks.is_empty() {
+            self.chunks.push(ChunkRecord {
+                offset: self.data_pos,
+                samples: 0,
+            });
+        }
+        if let Some(chunk) = self.chunks.last_mut() {
+            chunk.samples += 1;
+        }
+        self.data_pos += u64::from(size);
+        self.samples.push(SampleRecord {
+            size,
+            dts,
+            duration,
+            sync: is_keyframe,
+        });
+        self.last_pts = pts_ns;
+        Ok(())
+    }
+
+    /// Appends the `moov` box, patches the `mdat` size, flushes and returns
+    /// the output.
+    ///
+    /// # Errors
+    /// `Media` if no sample was written or the movie exceeds 4 GiB of metadata;
+    /// `Storage` on write failure.
+    pub fn finish(mut self) -> Result<W, ClipCoreError> {
+        if self.samples.is_empty() {
+            return Err(ClipCoreError::Media(
+                "cannot finish an MP4 without samples".into(),
+            ));
+        }
+
+        let deltas = self.sample_deltas();
+        let total_ticks: u64 = deltas.iter().map(|&d| u64::from(d)).sum();
+        let moov = self.build_moov(&deltas, total_ticks)?;
+
+        let mdat_len = self.data_pos - self.mdat_pos;
+        self.out.write_all(&moov).map_err(io_err)?;
+        self.out
+            .seek(SeekFrom::Start(self.mdat_pos + 8))
+            .map_err(io_err)?;
+        self.out
+            .write_all(&mdat_len.to_be_bytes())
+            .map_err(io_err)?;
+        self.out.seek(SeekFrom::End(0)).map_err(io_err)?;
+        self.out.flush().map_err(io_err)?;
+        Ok(self.out)
+    }
+
+    /// Decode-time deltas per sample. Uses pts differences, so the timeline
+    /// matches the capture timing; the last sample (and any zero delta) uses
+    /// its packet duration.
+    fn sample_deltas(&self) -> Vec<u32> {
+        self.samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let delta = match self.samples.get(i + 1) {
+                    Some(next) => next.dts - s.dts,
+                    None => s.duration,
+                };
+                let delta = if delta > 0 { delta } else { s.duration };
+                u32::try_from(delta.max(1)).unwrap_or(u32::MAX)
+            })
+            .collect()
+    }
+
+    fn build_moov(&self, deltas: &[u32], total_ticks: u64) -> Result<Vec<u8>, ClipCoreError> {
+        let duration_ms =
+            u32::try_from(total_ticks * u64::from(MOVIE_TIMESCALE) / u64::from(MEDIA_TIMESCALE))
+                .unwrap_or(u32::MAX);
+        let media_duration = u32::try_from(total_ticks).unwrap_or(u32::MAX);
+
+        let stbl = stbl_box(
+            &self.avcc,
+            self.width,
+            self.height,
+            &self.samples,
+            deltas,
+            &self.chunks,
+        );
+        let minf = minf_box(&stbl);
+        let mdia = boxed(
+            b"mdia",
+            &[mdhd_box(media_duration), hdlr_box(), minf].concat(),
+        );
+        let trak = boxed(
+            b"trak",
+            &[tkhd_box(duration_ms, self.width, self.height), mdia].concat(),
+        );
+        let moov = boxed(b"moov", &[mvhd_box(duration_ms), trak].concat());
+        if u32::try_from(moov.len()).is_err() {
+            return Err(ClipCoreError::Media("movie metadata exceeds 4 GiB".into()));
+        }
+        Ok(moov)
+    }
+}
+
+fn io_err(error: std::io::Error) -> ClipCoreError {
+    ClipCoreError::Storage(format!("MP4 write failed: {error}"))
+}
+
+fn dimension(value: u32, what: &str) -> Result<u16, ClipCoreError> {
+    u16::try_from(value)
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or_else(|| ClipCoreError::Media(format!("invalid MP4 {what}: {value}")))
+}
+
+/// Converts nanoseconds to media ticks, rounding to nearest.
+fn nanos_to_ticks(nanos: i128) -> i64 {
+    let scaled = nanos
+        .saturating_mul(i128::from(MEDIA_TIMESCALE))
+        .saturating_add(500_000_000);
+    i64::try_from(scaled / 1_000_000_000).unwrap_or(i64::MAX)
+}
+
+fn count_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Plain box: `u32 size | fourcc | body`.
+fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(body.len() + 8).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(body.len() + 8);
+    out.extend_from_slice(&size.to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    out
+}
+
+/// Full box: plain box whose body starts with `u8 version | u24 flags`.
+fn full_box(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut content = Vec::with_capacity(body.len() + 4);
+    content.push(version);
+    content.extend_from_slice(&flags.to_be_bytes()[1..]);
+    content.extend_from_slice(body);
+    boxed(kind, &content)
+}
+
+fn push_u32s(out: &mut Vec<u8>, values: &[u32]) {
+    for value in values {
+        out.extend_from_slice(&value.to_be_bytes());
+    }
+}
+
+fn ftyp_box() -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(b"isom");
+    body.extend_from_slice(&0x200u32.to_be_bytes());
+    for brand in [b"isom", b"iso2", b"avc1", b"mp41"] {
+        body.extend_from_slice(brand);
+    }
+    boxed(b"ftyp", &body)
+}
+
+fn mvhd_box(duration_ms: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    b.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    b.extend_from_slice(&MOVIE_TIMESCALE.to_be_bytes());
+    b.extend_from_slice(&duration_ms.to_be_bytes());
+    b.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // rate 1.0
+    b.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
+    b.extend_from_slice(&[0; 10]); // reserved
+    push_u32s(&mut b, &UNITY_MATRIX);
+    b.extend_from_slice(&[0; 24]); // pre_defined
+    b.extend_from_slice(&2u32.to_be_bytes()); // next_track_ID
+    full_box(b"mvhd", 0, 0, &b)
+}
+
+fn tkhd_box(duration_ms: u32, width: u16, height: u16) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    b.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    b.extend_from_slice(&1u32.to_be_bytes()); // track_ID
+    b.extend_from_slice(&0u32.to_be_bytes()); // reserved
+    b.extend_from_slice(&duration_ms.to_be_bytes());
+    b.extend_from_slice(&[0; 8]); // reserved
+    b.extend_from_slice(&0u16.to_be_bytes()); // layer
+    b.extend_from_slice(&0u16.to_be_bytes()); // alternate_group
+    b.extend_from_slice(&0u16.to_be_bytes()); // volume (video track)
+    b.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    push_u32s(&mut b, &UNITY_MATRIX);
+    b.extend_from_slice(&(u32::from(width) << 16).to_be_bytes());
+    b.extend_from_slice(&(u32::from(height) << 16).to_be_bytes());
+    // flags: track_enabled | track_in_movie
+    full_box(b"tkhd", 0, 0x0000_0003, &b)
+}
+
+fn mdhd_box(duration: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    b.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    b.extend_from_slice(&MEDIA_TIMESCALE.to_be_bytes());
+    b.extend_from_slice(&duration.to_be_bytes());
+    b.extend_from_slice(&LANGUAGE_UND.to_be_bytes());
+    b.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
+    full_box(b"mdhd", 0, 0, &b)
+}
+
+fn hdlr_box() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(&0u32.to_be_bytes()); // pre_defined
+    b.extend_from_slice(b"vide");
+    b.extend_from_slice(&[0; 12]); // reserved
+    b.extend_from_slice(b"VideoHandler\0");
+    full_box(b"hdlr", 0, 0, &b)
+}
+
+fn minf_box(stbl: &[u8]) -> Vec<u8> {
+    // vmhd: graphicsmode (u16) + opcolor (3 x u16); flags = 1.
+    let vmhd = full_box(b"vmhd", 0, 1, &[0; 8]);
+    // dinf/dref with one self-contained "url " entry (flags = 1).
+    let url = full_box(b"url ", 0, 1, &[]);
+    let mut dref_body = 1u32.to_be_bytes().to_vec();
+    dref_body.extend_from_slice(&url);
+    let dinf = boxed(b"dinf", &full_box(b"dref", 0, 0, &dref_body));
+    boxed(b"minf", &[vmhd, dinf, stbl.to_vec()].concat())
+}
+
+fn stbl_box(
+    avcc: &[u8],
+    width: u16,
+    height: u16,
+    samples: &[SampleRecord],
+    deltas: &[u32],
+    chunks: &[ChunkRecord],
+) -> Vec<u8> {
+    let stsd = stsd_box(avcc, width, height);
+    let stts = stts_box(deltas);
+    let stss = stss_box(samples);
+    let stsc = stsc_box(chunks);
+    let stsz = stsz_box(samples);
+    let stco = chunk_offset_box(chunks);
+    boxed(b"stbl", &[stsd, stts, stss, stsc, stsz, stco].concat())
+}
+
+fn stsd_box(avcc: &[u8], width: u16, height: u16) -> Vec<u8> {
+    // VisualSampleEntry (ISO/IEC 14496-12 §12.1.3), 78 bytes before child boxes.
+    let mut avc1 = vec![0u8; 6]; // reserved
+    avc1.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+    avc1.extend_from_slice(&[0; 16]); // pre_defined + reserved
+    avc1.extend_from_slice(&width.to_be_bytes());
+    avc1.extend_from_slice(&height.to_be_bytes());
+    avc1.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // horizresolution 72 dpi
+    avc1.extend_from_slice(&0x0048_0000u32.to_be_bytes()); // vertresolution 72 dpi
+    avc1.extend_from_slice(&0u32.to_be_bytes()); // reserved
+    avc1.extend_from_slice(&1u16.to_be_bytes()); // frame_count
+    avc1.extend_from_slice(&[0; 32]); // compressorname
+    avc1.extend_from_slice(&0x0018u16.to_be_bytes()); // depth
+    avc1.extend_from_slice(&(-1i16).to_be_bytes()); // pre_defined
+    avc1.extend_from_slice(&boxed(b"avcC", avcc));
+
+    let mut body = 1u32.to_be_bytes().to_vec(); // entry_count
+    body.extend_from_slice(&boxed(b"avc1", &avc1));
+    full_box(b"stsd", 0, 0, &body)
+}
+
+fn stts_box(deltas: &[u32]) -> Vec<u8> {
+    // Run-length encoded (sample_count, sample_delta).
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &delta in deltas {
+        match runs.last_mut() {
+            Some((count, value)) if *value == delta => *count += 1,
+            _ => runs.push((1, delta)),
+        }
+    }
+    let mut body = count_u32(runs.len()).to_be_bytes().to_vec();
+    for (count, delta) in runs {
+        body.extend_from_slice(&count.to_be_bytes());
+        body.extend_from_slice(&delta.to_be_bytes());
+    }
+    full_box(b"stts", 0, 0, &body)
+}
+
+fn stss_box(samples: &[SampleRecord]) -> Vec<u8> {
+    // 1-based numbers of the sync samples.
+    let syncs: Vec<u32> = samples
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.sync)
+        .map(|(i, _)| count_u32(i + 1))
+        .collect();
+    let mut body = count_u32(syncs.len()).to_be_bytes().to_vec();
+    push_u32s(&mut body, &syncs);
+    full_box(b"stss", 0, 0, &body)
+}
+
+fn stsc_box(chunks: &[ChunkRecord]) -> Vec<u8> {
+    // Run-length encoded (first_chunk, samples_per_chunk, sample_description_index).
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for (i, chunk) in chunks.iter().enumerate() {
+        if runs
+            .last()
+            .is_none_or(|(_, per_chunk)| *per_chunk != chunk.samples)
+        {
+            runs.push((count_u32(i + 1), chunk.samples));
+        }
+    }
+    let mut body = count_u32(runs.len()).to_be_bytes().to_vec();
+    for (first_chunk, per_chunk) in runs {
+        body.extend_from_slice(&first_chunk.to_be_bytes());
+        body.extend_from_slice(&per_chunk.to_be_bytes());
+        body.extend_from_slice(&1u32.to_be_bytes()); // sample_description_index
+    }
+    full_box(b"stsc", 0, 0, &body)
+}
+
+fn stsz_box(samples: &[SampleRecord]) -> Vec<u8> {
+    let mut body = 0u32.to_be_bytes().to_vec(); // sample_size: 0 = per-sample table
+    body.extend_from_slice(&count_u32(samples.len()).to_be_bytes());
+    for sample in samples {
+        body.extend_from_slice(&sample.size.to_be_bytes());
+    }
+    full_box(b"stsz", 0, 0, &body)
+}
+
+/// `stco` when every chunk offset fits in 32 bits, `co64` otherwise.
+fn chunk_offset_box(chunks: &[ChunkRecord]) -> Vec<u8> {
+    let last_offset = chunks.last().map_or(0, |c| c.offset);
+    let mut body = count_u32(chunks.len()).to_be_bytes().to_vec();
+    if last_offset <= u64::from(u32::MAX) {
+        for chunk in chunks {
+            // Checked: every offset is <= last_offset <= u32::MAX.
+            body.extend_from_slice(&u32::try_from(chunk.offset).unwrap_or(0).to_be_bytes());
+        }
+        full_box(b"stco", 0, 0, &body)
+    } else {
+        for chunk in chunks {
+            body.extend_from_slice(&chunk.offset.to_be_bytes());
+        }
+        full_box(b"co64", 0, 0, &body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const SPS: [u8; 8] = [0x67, 0x4D, 0x40, 0x1E, 0x9A, 0x66, 0x02, 0x80];
+    const PPS: [u8; 4] = [0x68, 0xEE, 0x3C, 0x80];
+    /// IDR NAL unit (header byte included, no start code).
+    const IDR_NAL: [u8; 7] = [0x65, 1, 2, 3, 4, 5, 6];
+    const FRAME_NS: i64 = 33_333_333;
+
+    fn codec_config() -> Vec<u8> {
+        let mut c = vec![0, 0, 0, 1];
+        c.extend_from_slice(&SPS);
+        c.extend_from_slice(&[0, 0, 0, 1]);
+        c.extend_from_slice(&PPS);
+        c
+    }
+
+    /// Splits a sequence of ISO boxes into (fourcc, payload) pairs. Asserts the
+    /// sizes tile the buffer exactly.
+    fn boxes(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        while pos < data.len() {
+            assert!(pos + 8 <= data.len(), "truncated box header at {pos}");
+            let size = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+            let kind: [u8; 4] = data[pos + 4..pos + 8].try_into().unwrap();
+            let (header, total) = if size == 1 {
+                let large = u64::from_be_bytes(data[pos + 8..pos + 16].try_into().unwrap());
+                (16, large as usize)
+            } else {
+                (8, size)
+            };
+            assert!(total >= header, "box {kind:?} too small");
+            assert!(pos + total <= data.len(), "box {kind:?} overflows file");
+            out.push((kind, &data[pos + header..pos + total]));
+            pos += total;
+        }
+        out
+    }
+
+    fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
+        boxes(data)
+            .into_iter()
+            .find(|(k, _)| k == kind)
+            .unwrap_or_else(|| panic!("box {kind:?} not found"))
+            .1
+    }
+
+    fn names(data: &[u8]) -> Vec<String> {
+        boxes(data)
+            .into_iter()
+            .map(|(k, _)| String::from_utf8_lossy(&k).into_owned())
+            .collect()
+    }
+
+    fn u32_at(data: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes(data[at..at + 4].try_into().unwrap())
+    }
+
+    /// Annex-B access unit: keyframes carry AUD + SPS + PPS + IDR (the first
+    /// three must be stripped); other frames are a single non-IDR slice.
+    fn sample_au(i: usize, keyframe: bool) -> Vec<u8> {
+        if keyframe {
+            let mut au = vec![0, 0, 0, 1, 0x09, 0xF0]; // AUD
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(&SPS);
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(&PPS);
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(&IDR_NAL);
+            au
+        } else {
+            vec![0, 0, 0, 1, 0x41, 9, 8, 7, 6, i as u8]
+        }
+    }
+
+    fn write_gop(frames: usize) -> Vec<u8> {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        for i in 0..frames {
+            let pts = i as i64 * FRAME_NS;
+            w.write_sample(
+                &sample_au(i, i == 0),
+                pts,
+                Duration::from_nanos(FRAME_NS as u64),
+                i == 0,
+            )
+            .unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn top_level_boxes_are_ftyp_mdat_moov_and_tile_the_file() {
+        let bytes = write_gop(3);
+        assert_eq!(names(&bytes), ["ftyp", "mdat", "moov"]);
+
+        let top = boxes(&bytes);
+        let ftyp = top[0].1;
+        assert_eq!(&ftyp[..4], b"isom");
+        assert!(ftyp.windows(4).any(|w| w == b"avc1"));
+
+        // mdat payload = AVCC samples only: the IDR without AUD/SPS/PPS
+        // (4 + 7 bytes), then two P frames (4 + 6 bytes each).
+        let idr_avcc = [0, 0, 0, 7, 0x65, 1, 2, 3, 4, 5, 6];
+        let mdat = top[1].1;
+        assert_eq!(&mdat[..11], &idr_avcc);
+        assert_eq!(mdat.len(), 11 + 2 * 10);
+    }
+
+    #[test]
+    fn moov_tree_has_expected_children_in_order() {
+        let bytes = write_gop(4);
+        let moov = child(&bytes, b"moov");
+        assert_eq!(names(moov), ["mvhd", "trak"]);
+        let trak = child(moov, b"trak");
+        assert_eq!(names(trak), ["tkhd", "mdia"]);
+        let mdia = child(trak, b"mdia");
+        assert_eq!(names(mdia), ["mdhd", "hdlr", "minf"]);
+        let minf = child(mdia, b"minf");
+        assert_eq!(names(minf), ["vmhd", "dinf", "stbl"]);
+        let stbl = child(minf, b"stbl");
+        assert_eq!(
+            names(stbl),
+            ["stsd", "stts", "stss", "stsc", "stsz", "stco"]
+        );
+
+        let hdlr = child(mdia, b"hdlr");
+        assert_eq!(&hdlr[4..8], &[0, 0, 0, 0]);
+        assert_eq!(&hdlr[8..12], b"vide");
+
+        let stsd = child(stbl, b"stsd");
+        let avc1 = boxes(&stsd[8..]).remove(0);
+        assert_eq!(&avc1.0, b"avc1");
+        // width/height sit after 6 reserved + 2 data_reference_index + 16 pre_defined.
+        assert_eq!(u16::from_be_bytes([avc1.1[24], avc1.1[25]]), 640);
+        assert_eq!(u16::from_be_bytes([avc1.1[26], avc1.1[27]]), 360);
+        let avcc = child(&avc1.1[78..], b"avcC");
+        assert_eq!(&avcc[..4], &[1, 0x4D, 0x40, 0x1E]);
+        assert_eq!(avcc[4], 0xFF);
+        assert_eq!(avcc[5], 0xE1);
+    }
+
+    #[test]
+    fn sample_table_counts_sizes_and_sync_samples() {
+        let bytes = write_gop(4);
+        let stbl = child(
+            child(
+                child(child(child(&bytes, b"moov"), b"trak"), b"mdia"),
+                b"minf",
+            ),
+            b"stbl",
+        );
+
+        // stsz: version/flags, sample_size=0, sample_count, then sizes.
+        let stsz = child(stbl, b"stsz");
+        assert_eq!(u32_at(stsz, 4), 0);
+        assert_eq!(u32_at(stsz, 8), 4);
+        assert_eq!(u32_at(stsz, 12), 11);
+        assert_eq!(u32_at(stsz, 16), 10);
+        assert_eq!(u32_at(stsz, 20), 10);
+        assert_eq!(u32_at(stsz, 24), 10);
+
+        // stss: only the first (IDR) sample is a sync sample.
+        let stss = child(stbl, b"stss");
+        assert_eq!(u32_at(stss, 4), 1);
+        assert_eq!(u32_at(stss, 8), 1);
+
+        // stco: one chunk, starting right after ftyp (32) + mdat header (16).
+        let stco = child(stbl, b"stco");
+        assert_eq!(u32_at(stco, 4), 1);
+        assert_eq!(u32_at(stco, 8), 48);
+    }
+
+    #[test]
+    fn timing_follows_pts_and_rebases_to_zero() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        // Start at a non-zero pts: the file timeline must still begin at 0.
+        let base = 5_000_000_000i64;
+        for i in 0..3 {
+            w.write_sample(
+                &sample_au(i, i == 0),
+                base + i as i64 * FRAME_NS,
+                Duration::from_nanos(FRAME_NS as u64),
+                i == 0,
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        let mdhd = child(
+            child(child(child(&bytes, b"moov"), b"trak"), b"mdia"),
+            b"mdhd",
+        );
+        assert_eq!(u32_at(mdhd, 12), MEDIA_TIMESCALE);
+        // 3 frames x 3000 ticks at 90 kHz (33.333 ms each).
+        assert_eq!(u32_at(mdhd, 16), 9000);
+
+        let stts = child(
+            child(
+                child(
+                    child(child(child(&bytes, b"moov"), b"trak"), b"mdia"),
+                    b"minf",
+                ),
+                b"stbl",
+            ),
+            b"stts",
+        );
+        assert_eq!(u32_at(stts, 4), 1); // one run
+        assert_eq!(u32_at(stts, 8), 3); // three samples
+        assert_eq!(u32_at(stts, 12), 3000); // 3000 ticks each
+    }
+
+    #[test]
+    fn variable_frame_gaps_are_reflected_in_stts() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        let pts = [0i64, 33_333_333, 100_000_000];
+        for (i, p) in pts.iter().enumerate() {
+            w.write_sample(
+                &sample_au(i, i == 0),
+                *p,
+                Duration::from_nanos(33_333_333),
+                i == 0,
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        let stts = child(
+            child(
+                child(
+                    child(child(child(&bytes, b"moov"), b"trak"), b"mdia"),
+                    b"minf",
+                ),
+                b"stbl",
+            ),
+            b"stts",
+        );
+        // deltas: 3000, 6000 (gap), 3000 (last, packet duration).
+        assert_eq!(u32_at(stts, 4), 3);
+        assert_eq!((u32_at(stts, 8), u32_at(stts, 12)), (1, 3000));
+        assert_eq!((u32_at(stts, 16), u32_at(stts, 20)), (1, 6000));
+        assert_eq!((u32_at(stts, 24), u32_at(stts, 28)), (1, 3000));
+    }
+
+    #[test]
+    fn chunks_start_at_keyframes() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        for i in 0..5 {
+            let key = i == 0 || i == 3;
+            w.write_sample(
+                &sample_au(i, key),
+                i as i64 * FRAME_NS,
+                Duration::from_nanos(FRAME_NS as u64),
+                key,
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        let stbl = child(
+            child(
+                child(child(child(&bytes, b"moov"), b"trak"), b"mdia"),
+                b"minf",
+            ),
+            b"stbl",
+        );
+        let stsc = child(stbl, b"stsc");
+        // Two chunks: [3 samples], [2 samples] -> two runs.
+        assert_eq!(u32_at(stsc, 4), 2);
+        assert_eq!(&stsc[8..20], &[0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 1]);
+        assert_eq!(&stsc[20..32], &[0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1]);
+        let stss = child(stbl, b"stss");
+        assert_eq!(u32_at(stss, 4), 2);
+        assert_eq!((u32_at(stss, 8), u32_at(stss, 12)), (1, 4));
+        assert_eq!(
+            names(stbl),
+            ["stsd", "stts", "stss", "stsc", "stsz", "stco"]
+        );
+    }
+
+    #[test]
+    fn mdat_largesize_matches_payload() {
+        let bytes = write_gop(3);
+        let mdat_pos = 32;
+        let large = u64::from_be_bytes(bytes[mdat_pos + 8..mdat_pos + 16].try_into().unwrap());
+        let top = boxes(&bytes);
+        assert_eq!(large as usize, 16 + top[1].1.len());
+        assert_eq!(&bytes[mdat_pos + 4..mdat_pos + 8], b"mdat");
+    }
+
+    #[test]
+    fn rejects_non_keyframe_first_sample() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        let err = w
+            .write_sample(&sample_au(1, false), 0, Duration::from_millis(33), false)
+            .unwrap_err();
+        assert!(matches!(err, ClipCoreError::Media(m) if m.contains("keyframe")));
+    }
+
+    #[test]
+    fn rejects_decreasing_pts_and_empty_output() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        w.write_sample(&sample_au(0, true), 100, Duration::from_millis(33), true)
+            .unwrap();
+        let err = w
+            .write_sample(&sample_au(1, false), 50, Duration::from_millis(33), false)
+            .unwrap_err();
+        assert!(matches!(err, ClipCoreError::Media(m) if m.contains("non-monotonic")));
+
+        let empty = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        assert!(matches!(
+            empty.finish().unwrap_err(),
+            ClipCoreError::Media(_)
+        ));
+    }
+
+    #[test]
+    fn rejects_codec_config_without_parameter_sets_and_bad_dimensions() {
+        assert!(Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &[0, 0, 0, 1, 0x65]).is_err());
+        assert!(Mp4Writer::new(Cursor::new(Vec::new()), 0, 360, &codec_config()).is_err());
+        assert!(Mp4Writer::new(Cursor::new(Vec::new()), 70_000, 360, &codec_config()).is_err());
+    }
+
+    #[test]
+    fn chunk_offsets_use_stco_then_co64_beyond_4gib() {
+        let small = [ChunkRecord {
+            offset: 48,
+            samples: 1,
+        }];
+        let small_box = chunk_offset_box(&small);
+        assert_eq!(&small_box[4..8], b"stco");
+        // size (4) + type (4) + version/flags (4) + count (4) -> first offset.
+        assert_eq!(u32_at(&small_box, 16), 48);
+
+        let big = [
+            ChunkRecord {
+                offset: 48,
+                samples: 1,
+            },
+            ChunkRecord {
+                offset: 5_000_000_000,
+                samples: 1,
+            },
+        ];
+        let big_box = chunk_offset_box(&big);
+        assert_eq!(&big_box[4..8], b"co64");
+        // size (4) + type (4) + version/flags (4) + count (4) + 2 x u64.
+        assert_eq!(big_box.len(), 8 + 4 + 4 + 16);
+        assert_eq!(&big_box[16..24], &48u64.to_be_bytes());
+        assert_eq!(&big_box[24..32], &5_000_000_000u64.to_be_bytes());
+    }
+}

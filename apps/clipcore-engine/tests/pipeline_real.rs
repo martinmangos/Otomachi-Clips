@@ -1,5 +1,5 @@
 //! Real pipeline test: WGC (monitor 0) → Media Foundation H.264 → engine
-//! service → saved `.clip` / `.h264`. Skips when WGC or an H.264 MFT is missing.
+//! service → saved `.clip` + `.mp4`. Skips when WGC or an H.264 MFT is missing.
 //!
 //! `CLIPCORE_IT_SECS` overrides the capture duration (default 2 s).
 
@@ -13,13 +13,12 @@ use clipcore_engine::pipeline::{
 };
 use clipcore_engine::service::EngineService;
 
-fn has_nal(data: &[u8], nal_type: u8) -> bool {
-    data.windows(4)
-        .any(|w| w[0] == 0 && w[1] == 0 && w[2] == 1 && w[3] & 0x1f == nal_type)
+fn has_bytes(data: &[u8], needle: &[u8]) -> bool {
+    data.windows(needle.len()).any(|w| w == needle)
 }
 
 #[tokio::test]
-async fn real_pipeline_saves_playable_h264() {
+async fn real_pipeline_saves_playable_mp4() {
     let secs: u64 = std::env::var("CLIPCORE_IT_SECS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -102,12 +101,12 @@ async fn real_pipeline_saves_playable_h264() {
     let saved = service.save_replay("integration", 10).await.unwrap();
     assert!(saved.path.exists());
 
-    let h264 = std::fs::read(saved.path.with_extension("h264")).unwrap();
-    assert!(
-        h264.starts_with(&[0, 0, 0, 1]) || h264.starts_with(&[0, 0, 1]),
-        "stream must start with an Annex-B start code"
-    );
-    assert!(has_nal(&h264, 7), "SPS not found");
-    assert!(has_nal(&h264, 5), "IDR slice not found");
-    eprintln!("saved {} ({} bytes h264)", saved.path.display(), h264.len());
+    // The returned path is the MP4 export; the `.clip` sits next to it.
+    assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
+    assert!(saved.path.with_extension("clip").exists());
+    let mp4 = std::fs::read(&saved.path).unwrap();
+    assert_eq!(&mp4[4..8], b"ftyp", "MP4 must start with an ftyp box");
+    assert!(has_bytes(&mp4, b"avcC"), "avcC (SPS/PPS) box not found");
+    assert!(has_bytes(&mp4, b"moov"), "moov box not found");
+    eprintln!("saved {} ({} bytes mp4)", saved.path.display(), mp4.len());
 }

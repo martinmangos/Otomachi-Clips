@@ -1,4 +1,15 @@
 //! Muxing utilities and MP4 container handling.
+//!
+//! - [`mp4::Mp4Writer`]: pure-Rust H.264 → MP4 muxer (ISO/IEC 14496-12),
+//!   driven directly by `EncodedPacket`-style data (Annex-B access units,
+//!   nanosecond PTS). Used by the engine to export `.mp4` clips.
+//! - [`annexb`]: Annex-B NAL splitting and `avcC` construction.
+//! - [`Muxer`] / [`MockMuxer`]: the original generic trait, unchanged.
+
+pub mod annexb;
+pub mod mp4;
+
+pub use mp4::Mp4Writer;
 
 use async_trait::async_trait;
 use clipcore_common::ClipCoreError;

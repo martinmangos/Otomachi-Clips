@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-11-23
 
-**Estado:** M0/M1/M2/M4/M5/M8/M9 completos (M1/M2 con encoder software). M6 funcional. M3 (WASAPI) pendiente.
+**Estado:** M0/M1/M2/M4/M5/M8/M9 completos (M1/M2 con encoder software y muxer MP4). M6 funcional. M3 (WASAPI) pendiente.
 
 ## Procesos
 
@@ -31,7 +31,7 @@ clipcore-encoder       ← trait Encoder + implementación mock
 clipcore-encoder-win   ← Media Foundation / NVENC / AMF (stub, M2)
 clipcore-audio         ← WASAPI loopback (stub, M3)
 clipcore-replay        ← buffer circular + snapshots
-clipcore-media         ← muxing / contenedor (mock; MP4 pendiente)
+clipcore-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
 clipcore-storage       ← SQLite + rutas por defecto
 clipcore-performance   ← governor (re-export de common)
 clipcore-ui-components ← temas y colores compartidos
@@ -68,7 +68,7 @@ SaveReplay (IPC) ─────────────────────
 2. Con autostart, el motor transita `Stopped → Initializing → Ready → Capturing`.
 3. Un ticker Tokio de 33 ms llama a `record_tick()`, que añade un paquete comprimido simulado (2 KiB, keyframe cada segundo) y actualiza el Performance Governor.
 4. La UI consulta `GetEngineStatus` cada 1.5 s y muestra estado y ocupación del buffer.
-5. `SaveReplay` toma un snapshot de los últimos N segundos, escribe el archivo y registra los metadatos.
+5. `SaveReplay` toma un snapshot de los últimos N segundos, escribe el `.clip` (y en modo real el `.mp4`) y registra los metadatos.
 
 Con M1/M2 integrados (modo por defecto) el origen de los paquetes es `Capture → Encoder → ReplayBuffer`. El contrato IPC no cambia.
 
@@ -191,9 +191,39 @@ WgcCapture -> recorte a pares -> MfH264Encoder -> canal (mpsc 512) -> EngineServ
 - El apagado del proceso llama a `EngineService::shutdown_capture()`, que para y une el hilo.
 - `GetSources` devuelve monitores/ventanas reales (`monitor:N`, `window:HWND`) en modo real; en `--simulated`, placeholders.
 
-## Formato `.clip` (version 2)
+## Formatos de salida (`.mp4` y `.clip`)
 
-Los clips **no son MP4** todavia. Contenedor binario propio, Little Endian:
+En modo real (WGC + Media Foundation) cada guardado escribe dos ficheros con la misma base `<timestamp>_<nombre>`:
+
+| Fichero | Contenido | Uso |
+|---------|-----------|-----|
+| `.mp4` | H.264 en MP4 (ISO/IEC 14496-12) | Clip reproducible (VLC, ffplay, navegadores). **Es el `file_path` de los metadatos y el `path` de `ReplaySaved`.** |
+| `.clip` | Contenedor binario propio v2 (abajo) | Paquetes con PTS, duración y keyframe; copia fiel del snapshot. |
+
+En `--simulated` solo se escribe `.clip`: los paquetes simulados no son H.264 decodificable.
+
+### MP4 (`clipcore-media::mp4::Mp4Writer`)
+
+Muxer en Rust puro, sin Media Foundation, escrito en una sola pasada (ADR-010):
+
+```text
+ftyp   major "isom", compatible isom / iso2 / avc1 / mp41
+mdat   cabecera de 16 bytes con largesize (se parchea al cerrar); muestras AVCC contiguas
+moov   mvhd (timescale 1000)
+       trak: tkhd · mdia: mdhd (timescale 90000) · hdlr "vide" · minf: vmhd · dinf/dref/url · stbl
+       stbl: stsd(avc1 + avcC) · stts · stss · stsc · stsz · stco (co64 si offsets > 4 GiB)
+```
+
+- **Muestras:** Annex-B → AVCC (prefijo de longitud de 4 bytes). SPS, PPS y AUD se quitan de las muestras.
+- **avcC:** profile, compatibility y level copiados del SPS; para perfiles High se añade la extensión de croma y profundidad (parseada del SPS).
+- **Tiempo:** `stts` sale de las diferencias de PTS (la línea temporal empieza en 0); el último paquete usa su duración.
+- **Chunks:** uno por GOP, siempre empezando en keyframe.
+- **Restricciones:** sin B-frames (no hay `ctts`; el muxer exige PTS no decrecientes); primera muestra keyframe; `moov` al final (sin faststart).
+- **Errores:** si la escritura falla, el `.mp4` parcial se borra.
+
+### `.clip` (version 2)
+
+Contenedor binario propio, Little Endian:
 
 | Campo | Tipo | Descripcion |
 |-------|------|-------------|
@@ -211,9 +241,7 @@ Los clips **no son MP4** todavia. Contenedor binario propio, Little Endian:
 
 Cambios respecto a v1: version `2` y el bloque `[u32 len][codec_config]` justo tras el header. El primer paquete siempre es keyframe (el guardado recorta el snapshot hasta el primer keyframe, ADR-008).
 
-En modo real se escribe ademas `<mismo nombre>.h264` junto al `.clip`: `codec_config` + paquetes concatenados (Annex-B), reproducible con `ffplay clip.h264` o VLC. Borrar un clip desde la biblioteca aun no elimina el `.h264`.
-
-Se sustituira por un muxer MP4 real en M10.
+Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha retirado: el `.mp4` lo sustituye (ADR-010). Borrar un clip desde la biblioteca aún no elimina sus ficheros.
 
 ## Almacenamiento
 
@@ -274,7 +302,7 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 
 - Encoder H.264 **software** (MFT sincrono de Microsoft); el camino hardware async (NVENC/AMF/QuickSync) esta pendiente.
 - Conversion BGRA->NV12 en CPU; la captura WGC copia a RAM (sin zero-copy GPU).
-- `.clip` (+ `.h264`) en lugar de MP4.
+- MP4 sin B-frames (`ctts`), sin `edts` y con `moov` al final (no faststart).
 - `clipcore-audio` es un stub (sin audio).
 - Fuentes de tipo `application` no soportadas por WGC todavia.
 - El pipeline sigue activo en `Ready` (consume CPU/GPU sin grabar al buffer).
@@ -289,3 +317,4 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - `docs/adr/001-encoding-backend.md` — Media Foundation como encoder inicial.
 - `docs/adr/006-ui-tauri2.md` — Tauri 2 como framework de UI.
 - `docs/adr/007-ipc-named-pipes.md` — Named Pipes + Tokio como transporte IPC.
+- `docs/adr/010-mp4-muxer.md` — Muxer MP4 propio en Rust puro; `.mp4` como salida reproducible.

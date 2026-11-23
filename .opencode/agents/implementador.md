@@ -24,9 +24,11 @@ Verificación obligatoria antes de terminar (Rust no está en PATH):
 
 ```powershell
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
-cmd /c "cargo fmt --all > %TEMP%\cc-fmt.log 2>&1"
-cmd /c "cargo check --workspace --all-targets > %TEMP%\cc-check.log 2>&1"
-cmd /c "cargo test --workspace > %TEMP%\cc-test.log 2>&1"
+cmd /c "cargo fmt --all > %TEMP%\<tarea>-fmt.log 2>&1"
+cmd /c "cargo check --workspace --all-targets > %TEMP%\<tarea>-check.log 2>&1"
+cmd /c "cargo test --workspace > %TEMP%\<tarea>-test.log 2>&1"
 ```
+
+Usa un prefijo de log único por tarea (`<tarea>`), porque pueden correr varios agentes en paralelo.
 
 Informe final: archivos cambiados, qué hace el cambio, resultado real de check/test (con número de tests) y cualquier problema pendiente. No afirmes que algo pasa si no lo ejecutaste. No hagas commit salvo que te lo pidan.

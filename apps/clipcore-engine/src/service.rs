@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clipcore_common::{ClipCoreError, ClipMetadata, EngineConfig, EngineState, TransitionError};
 use clipcore_ipc::{CaptureSourceInfo, EngineStatus, SourceKind};
+use clipcore_media::Mp4Writer;
 use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
 use clipcore_storage::StorageManager;
 use tracing::{error, info, warn};
@@ -98,7 +99,7 @@ impl EngineService {
 
     /// Marks this service as fed by the real capture pipeline for `source_id`.
     ///
-    /// Enables real source enumeration, `.h264` export and the real stream
+    /// Enables real source enumeration, `.mp4` export and the real stream
     /// resolution in clip metadata. Does not start a pipeline by itself; use
     /// [`Self::attach_capture_runner`] for that.
     pub fn set_real_pipeline(&mut self, source_id: &str) {
@@ -439,8 +440,9 @@ impl EngineService {
         }
     }
 
-    /// Save the last `duration_seconds` of the buffer as a `.clip` file and
-    /// register it in the library.
+    /// Save the last `duration_seconds` of the buffer and register it in the
+    /// library. Real pipeline: writes `.clip` + `.mp4` and returns the `.mp4`
+    /// path. Simulated: writes only the `.clip`.
     pub async fn save_replay(
         &mut self,
         name: &str,
@@ -498,9 +500,19 @@ impl EngineService {
 
         let codec_config = self.codec_config.as_deref().unwrap_or(&[]);
         write_clip_file(&file_path, &packets, codec_config)?;
-        if self.real_pipeline {
-            write_h264_file(&file_path.with_extension("h264"), codec_config, &packets)?;
-        }
+
+        // The playable export is MP4 (same stem). Simulated packets are not
+        // decodable H.264, so that mode has no MP4 and keeps the `.clip`.
+        let media_path = if self.real_pipeline {
+            let (width, height) = self.stream_resolution.ok_or_else(|| {
+                ClipCoreError::Media("stream resolution unknown; cannot write MP4".into())
+            })?;
+            let mp4_path = file_path.with_extension("mp4");
+            write_mp4_file(&mp4_path, width, height, codec_config, &packets)?;
+            mp4_path
+        } else {
+            file_path.clone()
+        };
 
         let resolution = self.stream_resolution.map_or_else(
             || self.config.encoding_resolution.clone(),
@@ -511,7 +523,7 @@ impl EngineService {
             id: format!("{created_ns:x}"),
             start_timestamp: packets.first().map_or(0, |p| p.timestamp.as_nanos()),
             end_timestamp: packets.last().map_or(0, |p| p.timestamp.as_nanos()),
-            file_path: file_path.to_string_lossy().into_owned(),
+            file_path: media_path.to_string_lossy().into_owned(),
             resolution,
             fps: self.config.target_fps,
             bitrate_kbps: self.config.target_bitrate_kbps,
@@ -523,13 +535,13 @@ impl EngineService {
         info!(
             clip = %metadata.id,
             packets = packets.len(),
-            path = %file_path.display(),
+            path = %media_path.display(),
             "replay saved"
         );
 
         Ok(SavedClip {
             id: metadata.id,
-            path: file_path,
+            path: media_path,
             packet_count: packets.len(),
         })
     }
@@ -674,22 +686,35 @@ fn write_clip_file(
     Ok(())
 }
 
-/// Writes a raw Annex-B elementary stream (codec config + packets), playable
-/// with `ffplay` / VLC.
-fn write_h264_file(
+/// Writes the playable MP4 export of the clip. A partial file is removed on
+/// failure so no broken `.mp4` is left in the library folder.
+fn write_mp4_file(
     path: &Path,
+    width: u32,
+    height: u32,
     codec_config: &[u8],
     packets: &[CompressedPacket],
 ) -> Result<(), ClipCoreError> {
-    let file = std::fs::File::create(path)
-        .map_err(|e| ClipCoreError::Storage(format!("failed to create {}: {e}", path.display())))?;
-    let mut file = std::io::BufWriter::new(file);
-    file.write_all(codec_config).map_err(storage_err)?;
-    for packet in packets {
-        file.write_all(&packet.data).map_err(storage_err)?;
+    let result = (|| -> Result<(), ClipCoreError> {
+        let file = std::fs::File::create(path).map_err(|e| {
+            ClipCoreError::Storage(format!("failed to create {}: {e}", path.display()))
+        })?;
+        let mut writer =
+            Mp4Writer::new(std::io::BufWriter::new(file), width, height, codec_config)?;
+        for packet in packets {
+            writer.write_sample(
+                &packet.data,
+                packet.pts,
+                packet.duration,
+                packet.is_keyframe,
+            )?;
+        }
+        writer.finish().map(drop)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
     }
-    file.flush().map_err(storage_err)?;
-    Ok(())
+    result
 }
 
 fn storage_err(error: std::io::Error) -> ClipCoreError {
@@ -980,14 +1005,9 @@ mod tests {
         assert_eq!(b.len(), 49 + 22);
     }
 
-    #[test]
-    fn h264_file_is_config_plus_packets() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.h264");
-        let packets = vec![pkt(0, true, vec![1, 2]), pkt(1, false, vec![3])];
-        write_h264_file(&path, &[0xAA], &packets).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), vec![0xAA, 1, 2, 3]);
-    }
+    /// Minimal but parseable SPS (Main, level 3.0) and PPS.
+    const TEST_SPS: [u8; 8] = [0x67, 0x4D, 0x40, 0x1E, 0x9A, 0x66, 0x02, 0x80];
+    const TEST_PPS: [u8; 4] = [0x68, 0xEE, 0x3C, 0x80];
 
     #[tokio::test]
     async fn pipeline_events_feed_buffer_and_fail_state() {
@@ -1013,11 +1033,16 @@ mod tests {
         service.handle_pipeline_event(packet(0, true));
         assert_eq!(service.status().buffer_usage_percent, 0.0);
 
+        let mut codec_config = vec![0, 0, 0, 1];
+        codec_config.extend_from_slice(&TEST_SPS);
+        codec_config.extend_from_slice(&[0, 0, 0, 1]);
+        codec_config.extend_from_slice(&TEST_PPS);
+
         service.start_replay().unwrap();
         service.handle_pipeline_event(PipelineEvent::Stream(crate::pipeline::StreamInfo {
             width: 640,
             height: 360,
-            codec_config: Some(vec![0, 0, 0, 1, 0x67, 0x42]),
+            codec_config: Some(codec_config),
             backend: "test".into(),
         }));
         service.handle_pipeline_event(packet(0, false));
@@ -1027,12 +1052,46 @@ mod tests {
         let saved = service.save_replay("real", 5).await.unwrap();
         // The leading non-keyframe is trimmed away.
         assert_eq!(saved.packet_count, 2);
-        let h264 = std::fs::read(saved.path.with_extension("h264")).unwrap();
-        assert!(h264.starts_with(&[0, 0, 0, 1, 0x67, 0x42]));
+        // Real pipeline: the returned path is the MP4, with the .clip next to it.
+        assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
+        let mp4 = std::fs::read(&saved.path).unwrap();
+        assert_eq!(&mp4[4..8], b"ftyp");
+        assert!(saved.path.with_extension("clip").exists());
+        assert!(!saved.path.with_extension("h264").exists());
         let clips = service.storage().list_clips().await.unwrap();
         assert_eq!(clips[0].resolution, "640x360");
+        assert_eq!(clips[0].file_path, saved.path.to_string_lossy());
 
         service.handle_pipeline_event(PipelineEvent::Fatal("boom".into()));
         assert_eq!(service.state(), EngineState::Failed);
+    }
+
+    #[tokio::test]
+    async fn simulated_save_keeps_clip_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::default();
+        config.replay_duration_seconds = 5;
+        config.target_fps = 30;
+        let mut service = EngineService::new(config, dir.path()).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..3 {
+            service.record_tick();
+        }
+        let saved = service.save_replay("sim", 5).await.unwrap();
+        assert_eq!(
+            saved.path.extension().and_then(|e| e.to_str()),
+            Some("clip")
+        );
+        assert!(!saved.path.with_extension("mp4").exists());
+    }
+
+    #[test]
+    fn write_mp4_file_removes_partial_output_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.mp4");
+        // Codec config without SPS/PPS: the muxer refuses and no file is left.
+        let packets = vec![pkt(0, true, vec![0, 0, 0, 1, 0x65, 1])];
+        assert!(write_mp4_file(&path, 640, 360, &[0, 0, 0, 1, 0x65], &packets).is_err());
+        assert!(!path.exists());
     }
 }

@@ -108,7 +108,9 @@ async fn switching_from_monitor_to_window_saves_clip() {
         .await
         .expect("save clip from window stream");
     assert!(saved.path.exists());
-    assert!(saved.path.with_extension("h264").exists());
+    // Real mode exports MP4 (ADR-010); the .clip container is kept alongside.
+    assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
+    assert!(saved.path.with_extension("clip").exists());
 
     service.lock().await.shutdown_capture();
     forwarder.abort();
