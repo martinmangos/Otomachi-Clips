@@ -357,6 +357,14 @@ dependencies = [
 [[package]]
 name = "clipcore-capture-win"
 version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "clipcore-capture",
+ "clipcore-common",
+ "tokio",
+ "tracing",
+ "windows",
+]
 
 [[package]]
 name = "clipcore-common"

@@ -1,0 +1,56 @@
+# ADR-008: Contrato de salida del encoder = `EncodedPacket` con PTS en nanosegundos
+
+- **Fecha:** 2026-11-23
+- **Estado:** Aceptado
+
+## Contexto
+
+Para M2 (H.264 con Media Foundation) el encoder tiene que producir paquetes que el `ReplayBuffer` y el muxer MP4 puedan usar. El trait actual tiene esta forma:
+
+```rust
+async fn encode_frame(&mut self, frame: CapturedFrame) -> Result<Vec<u8>, ClipCoreError>;
+async fn flush(&mut self) -> Result<Vec<Vec<u8>>, ClipCoreError>;
+```
+
+Tiene tres carencias:
+
+- Devuelve bytes sin PTS, duración ni flag de keyframe, y `CompressedPacket` necesita esos datos.
+- Supone 1 frame → 1 paquete. Un MFT puede devolver 0..N salidas por entrada (latencia o B-frames).
+- No expone la configuración del codec (SPS/PPS, `MF_MT_MPEG_SEQUENCE_HEADER`), y el muxer MP4 la necesita.
+
+Además, la base de tiempo de `CompressedPacket::pts` es ambigua: el doc dice "encoder timebase", pero `ReplayBuffer::snapshot()` suma `duration.as_nanos()` al PTS, así que en la práctica asume nanosegundos.
+
+## Decisión
+
+1. **No se modifica el trait `Encoder` existente.** Es un contrato estable según `AGENTS.md`.
+2. Se añade en `clipcore-encoder`, como API aditiva:
+
+   ```rust
+   pub struct EncodedPacket {
+       pub pts_ns: i64,
+       pub duration: Duration,
+       pub data: Vec<u8>,        // Annex-B H.264
+       pub is_keyframe: bool,
+   }
+
+   #[async_trait]
+   pub trait VideoEncoder: Send {
+       async fn encode(&mut self, frame: CapturedFrame) -> Result<Vec<EncodedPacket>, ClipCoreError>;
+       async fn drain(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError>;
+       fn codec_config(&self) -> Option<&[u8]>; // SPS/PPS, si está disponible
+   }
+   ```
+
+3. **Base de tiempo única: nanosegundos** en todo el pipeline (`FrameMeta::pts`, `EncodedPacket::pts_ns`, `CompressedPacket::pts`). La conversión a las unidades de 100 ns de Media Foundation (`hnsSampleTime`) se hace solo dentro de `clipcore-encoder-win` y del muxer.
+4. El clip exportado debe empezar en keyframe. El guardado recorta el snapshot hasta el primer keyframe; el encoder fuerza un IDR cada `target_fps` frames (GOP de 1 s).
+
+## Consecuencias
+
+- `MockEncoder` y el trait `Encoder` siguen funcionando. Los tests existentes no cambian.
+- El engine usará `VideoEncoder` para el pipeline real. `Encoder` queda como API legacy hasta una versión mayor.
+- El muxer MP4 (M2/M10) recibirá `EncodedPacket` y `codec_config()`. El trait `Muxer` también se extenderá de forma aditiva cuando se implemente.
+
+## Alternativas rechazadas
+
+- **Cambiar la firma de `Encoder`** → rompe un contrato estable sin necesidad.
+- **Unidades de 100 ns en todo el pipeline** → obliga a cambiar la semántica de `ReplayBuffer` y de los timestamps del engine, que ya usan nanosegundos.
