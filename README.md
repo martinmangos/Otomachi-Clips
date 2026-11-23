@@ -68,7 +68,7 @@ Variables de entorno del dashboard:
 - Captura real con WGC y codificacion H.264 por Media Foundation (**encoder software**; sin aceleracion por hardware todavia). `--simulated` mantiene el ticker simulado.
 - Los clips se guardan como `.clip` v2 (contenedor binario propio) mas un `.h264` Annex-B reproducible con `ffplay`/VLC; no hay MP4 hasta integrar el muxer.
 - Sin audio: `clipcore-audio` es un stub.
-- El atajo `Ctrl+Shift+F9` funciona dentro del dashboard; el hotkey global de Windows llega con M10.
+- Hotkey global `Ctrl+Shift+F9` en el engine: guarda el replay con el juego enfocado y sin dashboard (`--hotkey <COMBO>` / `--no-hotkey`). Si la combinación ya está en uso, el motor lo registra en el log y sigue sin hotkey.
 - `Reconfigure` por IPC cambia los valores mostrados pero no reinicia el encoder en marcha.
 
 ## Estructura
@@ -107,7 +107,7 @@ docs/                  Arquitectura, ADRs, estado
 | M7 — Multi-GPU | ⬜ |
 | M8 — Performance Governor | ✅ |
 | M9 — Biblioteca SQLite | ✅ |
-| M10 — Calidad de producto / instalador | ⬜ |
+| M10 — Calidad de producto / instalador | 🟡 hotkey global hecho; instalador pendiente |
 
 ## Documentación
 

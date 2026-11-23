@@ -464,13 +464,6 @@ document.addEventListener("click", (event) => {
   if (use) useSource(use.dataset.useSource);
 });
 
-document.addEventListener("keydown", (event) => {
-  if (event.ctrlKey && event.shiftKey && event.key === "F9") {
-    event.preventDefault();
-    saveReplay();
-  }
-});
-
 refreshConnectionInfo();
 refreshClips();
 poll();

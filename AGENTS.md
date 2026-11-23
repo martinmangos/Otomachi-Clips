@@ -31,7 +31,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - **M1:** reemplazar `EngineService::record_tick()` por captura WGC real (`clipcore-capture-win`).
 - **M2:** sustituir paquetes simulados por H.264 de Media Foundation (`clipcore-encoder-win`).
 - **M3:** añadir WASAPI (`clipcore-audio`).
-- **M10:** hotkey global, instalador, configuración persistente y muxer MP4.
+- **M10:** instalador, configuración persistente y muxer MP4.
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`clipcore-ipc`) y framing `[u32 BE][JSON]`.
@@ -50,7 +50,6 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ## Limitaciones conocidas
 - Pipeline real por defecto (WGC + H.264 por MFT *software*); `--simulated` usa el ticker. Clips en `.clip` v2 + `.h264`, no MP4.
 - `clipcore-audio` es un stub; encoder hardware async pendiente.
-- El hotkey `Ctrl+Shift+F9` solo funciona con el dashboard enfocado.
 - El motor usa `EngineConfig::default()`; no lee configuración de disco.
 
 ## Documentos detallados

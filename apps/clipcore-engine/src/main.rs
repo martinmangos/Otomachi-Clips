@@ -16,6 +16,8 @@ use clipcore_storage::default_clip_dir;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+mod hotkey;
+
 struct Args {
     pipe_name: String,
     output_dir: PathBuf,
@@ -24,6 +26,10 @@ struct Args {
     source: String,
     /// Use the simulated ticker instead of the real WGC + Media Foundation pipeline.
     simulated: bool,
+    /// Global save hotkey override; `None` uses `EngineConfig::hotkey_save`.
+    hotkey: Option<String>,
+    /// Disable the global save hotkey.
+    no_hotkey: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -33,6 +39,8 @@ fn parse_args() -> Result<Args, String> {
         autostart: true,
         source: "monitor:0".to_string(),
         simulated: false,
+        hotkey: None,
+        no_hotkey: false,
     };
 
     let mut iter = std::env::args().skip(1);
@@ -50,6 +58,10 @@ fn parse_args() -> Result<Args, String> {
                 args.source = iter.next().ok_or("--source requires a value")?;
             }
             "--simulated" => args.simulated = true,
+            "--hotkey" => {
+                args.hotkey = Some(iter.next().ok_or("--hotkey requires a value")?);
+            }
+            "--no-hotkey" => args.no_hotkey = true,
             "--help" | "-h" => {
                 println!(
                     "clipcore-engine {}\n\n\
@@ -60,6 +72,8 @@ fn parse_args() -> Result<Args, String> {
                      --no-autostart        Do not start replay capture on launch\n    \
                      --source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)\n    \
                      --simulated           Use the simulated packet ticker (no real capture/encode)\n    \
+                     --hotkey <COMBO>      Global save-replay hotkey, e.g. Ctrl+Shift+F9 (default: config)\n    \
+                     --no-hotkey           Do not register the global save-replay hotkey\n    \
                      -h, --help            Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -93,6 +107,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let config = EngineConfig::default();
+    let hotkey_combo = args
+        .hotkey
+        .clone()
+        .unwrap_or_else(|| config.hotkey_save.clone());
     let mut service = EngineService::new(config, &args.output_dir)?;
 
     // Real pipeline (default): the service owns it; its events come back over `events`.
@@ -108,6 +126,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let service = Arc::new(Mutex::new(service));
+
+    // Global save hotkey: works with a game focused and no dashboard open.
+    // If the combo is invalid or taken, the warning is logged and the engine runs without it.
+    let _save_hotkey = if args.no_hotkey {
+        info!("global save hotkey disabled (--no-hotkey)");
+        None
+    } else {
+        hotkey::spawn_save_hotkey(&hotkey_combo, Arc::clone(&service))
+    };
 
     // Real pipeline (default) or simulated 30 Hz ticker (`--simulated`).
     match events {

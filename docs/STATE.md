@@ -16,7 +16,7 @@
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`, listado y borrado (API de storage). |
-| M10 — Calidad de producto | ⬜ Pendiente | Instalador MSI/NSIS, hotkey global, auto-update, telemetría local. |
+| M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado hecho (ADR-013). Pendiente: instalador MSI/NSIS, auto-update, telemetría local. |
 
 ## Completado en la sesión de Windows (2026-11-23)
 
@@ -151,6 +151,16 @@ Bugs resueltos:
 - `ReplayBuffer` (FIFO), con el buffer lleno: `evict()` borraba el paquete más **nuevo** (`head-1`) y `append` sobrescribía el más antiguo, dejando un hueco por cada append. Los snapshots perdían ~la mitad de los paquetes y el clip salía con muy pocas muestras. Corregido (se evicta `head`); test de wraparound sin huecos. Esta es la explicación de los clips con pocas muestras (18 paquetes → 4).
 - Además, es comportamiento esperado que un clip se recorte hasta el primer IDR (GOP de 1 s): si la captura empezó a mitad de GOP, los paquetes anteriores se descartan (ADR-008).
 
+## M10 — Hotkey global de guardado (2026-11-23)
+
+- `apps/clipcore-engine/src/hotkey.rs` (Windows): `RegisterHotKey` en un hilo dedicado con su propia cola de mensajes. El motor guarda el replay sin dashboard y con el juego enfocado (ADR-013).
+- Combinación: `EngineConfig::hotkey_save` (por defecto `Ctrl+Shift+F9`); CLI `--hotkey <COMBO>` y `--no-hotkey`.
+- Parser puro `parse_combo` (modificadores sin repetir, al menos uno, una tecla `A`-`Z` / `0`-`9` / `F1`-`F24`) y `Debouncer` de 1 s.
+- Registro fallido (combinación ocupada o sintaxis inválida): `warn!` con el motivo; el motor sigue sin hotkey.
+- Eliminado el atajo interno del dashboard para que una pulsación no guarde dos veces. Sin cambios de protocolo IPC.
+- Tests nuevos (+10 en `clipcore-engine`): parser (válidos, mayúsculas y espacios, inválidos), debounce, registro real de `Ctrl+Alt+Shift+F24` con `WM_HOTKEY` simulado por `PostThreadMessageW`, y registro duplicado con error controlado.
+- Pendiente: validar a mano con un juego en pantalla completa exclusiva.
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
@@ -159,7 +169,7 @@ Bugs resueltos:
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Audio: sin AAC, sin muxado y sin integrar en el engine; `clipcore-audio` no tiene reconexión si el dispositivo desaparece. El camino hardware async del encoder está sin implementar.
 - Borrar un clip no elimina sus ficheros (`.mp4` / `.clip`).
-- El hotkey es interno del WebView; falta `RegisterHotKey` global.
+- El combo global solo se cambia con `--hotkey` (no hay UI ni TOML todavía).
 - El instalador (MSI/NSIS) no se ha generado todavía.
 - El engine no restaura configuración desde TOML; usa `EngineConfig::default()`.
 
@@ -168,4 +178,4 @@ Bugs resueltos:
 1. **M3:** AAC, muxado de audio e integración de la captura WASAPI en el engine.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV).
 3. Pausar captura/codificación en `Ready`.
-4. Añadir hotkey global y build de instalador (M10).
+4. Build de instalador y auto-update (M10).
