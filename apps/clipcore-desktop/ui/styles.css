@@ -17,6 +17,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -201,6 +202,10 @@ code { font-family: "Cascadia Code", "Consolas", monospace; font-size: 12px; }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 7px 11px; font-size: 12px; border-radius: 8px; }
 .btn.wide { width: 100%; margin-top: 4px; }
+.btn.danger { color: #ff8197; border-color: rgba(255, 84, 112, 0.35); background: transparent; }
+.btn.danger:hover:not(:disabled) { background: rgba(255, 84, 112, 0.12); border-color: rgba(255, 84, 112, 0.6); }
+.btn.danger.solid { color: #fff; border: none; background: linear-gradient(100deg, #ff5470, #e0334f); }
+.btn.danger.solid:hover:not(:disabled) { background: linear-gradient(100deg, #ff6b82, #ea4259); }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 13px; }
 .field > span { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.08em; }
@@ -238,6 +243,7 @@ kbd {
   background: rgba(255, 255, 255, 0.018);
   transition: border-color 0.15s ease, background 0.15s ease;
 }
+.clip-row { cursor: pointer; }
 .clip-row:hover { border-color: #2b3650; background: rgba(255, 255, 255, 0.032); }
 .clip-thumb {
   width: 40px; height: 40px; border-radius: 9px;
@@ -269,9 +275,76 @@ kbd {
 .kv span { color: var(--muted); font-size: 12px; }
 .kv code { color: #c8d2e4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 62%; }
 
+/* ── Modal & player ──────────────────────────────────────── */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+}
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 6, 10, 0.72);
+  backdrop-filter: blur(6px);
+}
+.modal-card {
+  position: relative;
+  width: min(920px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.022), transparent 55%), var(--panel);
+  box-shadow: var(--shadow);
+  animation: fade 0.18s ease;
+}
+.modal-card.narrow { width: min(440px, 100%); }
+.modal-card h2 { font-size: 15px; margin: 0 0 10px; }
+.player-frame {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--border-soft);
+}
+#player-video { display: block; width: 100%; max-height: 62vh; background: #000; }
+.player-message { padding: 48px 28px; text-align: center; }
+.clip-facts {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+  margin: 16px 0 0;
+}
+.clip-facts div {
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.018);
+  min-width: 0;
+}
+.clip-facts dt { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+.clip-facts dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.modal-card.narrow .modal-actions { margin-top: 18px; }
+
 /* ── Toast ───────────────────────────────────────────────── */
 .toast {
   position: fixed;
+  z-index: 30;
   right: 24px;
   bottom: 24px;
   max-width: 360px;

@@ -202,6 +202,43 @@
     </main>
   </div>
 
+  <div class="modal" id="player-modal" hidden>
+    <div class="modal-backdrop" data-close-player></div>
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="player-title">
+      <header class="card-header">
+        <h2 id="player-title">Clip</h2>
+        <button class="btn ghost small" data-close-player>Cerrar</button>
+      </header>
+      <div class="player-frame">
+        <video id="player-video" controls preload="metadata"></video>
+        <p class="muted player-message" id="player-message" hidden></p>
+      </div>
+      <dl class="clip-facts">
+        <div><dt>Duración</dt><dd id="fact-duration">—</dd></div>
+        <div><dt>Resolución</dt><dd id="fact-resolution">—</dd></div>
+        <div><dt>FPS</dt><dd id="fact-fps">—</dd></div>
+        <div><dt>Tamaño</dt><dd id="fact-size">—</dd></div>
+        <div><dt>Creado</dt><dd id="fact-created">—</dd></div>
+      </dl>
+      <footer class="modal-actions">
+        <button class="btn ghost small" id="player-reveal">Mostrar en carpeta</button>
+        <button class="btn danger small" id="player-delete">Borrar clip</button>
+      </footer>
+    </section>
+  </div>
+
+  <div class="modal" id="confirm-dialog" hidden>
+    <div class="modal-backdrop" data-confirm-cancel></div>
+    <section class="modal-card narrow" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <h2 id="confirm-title">Borrar clip</h2>
+      <p class="muted" id="confirm-message"></p>
+      <footer class="modal-actions">
+        <button class="btn ghost small" id="confirm-cancel">Cancelar</button>
+        <button class="btn danger solid small" id="confirm-ok">Borrar</button>
+      </footer>
+    </section>
+  </div>
+
   <div class="toast" id="toast" role="status"></div>
   <script src="main.js"></script>
 </body>

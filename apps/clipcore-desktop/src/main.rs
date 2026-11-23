@@ -16,7 +16,7 @@ use clipcore_ipc::{
 };
 use clipcore_storage::{StorageManager, default_clip_dir, default_db_path};
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -46,6 +46,19 @@ struct ActiveSourceDto {
     source_id: String,
     width: u32,
     height: u32,
+}
+
+#[derive(Debug, Serialize)]
+struct DeleteClipDto {
+    /// Clip files removed from disk (the metadata row is always removed).
+    removed_files: usize,
+    /// Names of files outside the clip folder that were left untouched.
+    skipped_files: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ClipFileInfoDto {
+    size_bytes: u64,
 }
 
 #[cfg(windows)]
@@ -182,11 +195,54 @@ fn open_folder(dir: &Path) -> Result<(), String> {
     Err("open_clips_dir is only available on Windows".to_string())
 }
 
+fn open_storage(state: &AppState) -> Result<StorageManager, String> {
+    let db_path = state.db_path.to_string_lossy().into_owned();
+    StorageManager::new(&db_path).map_err(|err| err.to_string())
+}
+
 #[tauri::command]
 async fn list_clips(state: State<'_, AppState>) -> Result<Vec<ClipMetadata>, String> {
-    let db_path = state.db_path.to_string_lossy().into_owned();
-    let storage = StorageManager::new(&db_path).map_err(|err| err.to_string())?;
+    let storage = open_storage(&state)?;
     storage.list_clips().await.map_err(|err| err.to_string())
+}
+
+/// Deletes a clip completely: its metadata row and its `.mp4` / `.clip` /
+/// `.h264` files. Files outside the clip folder are never removed.
+#[tauri::command]
+async fn delete_clip(state: State<'_, AppState>, id: String) -> Result<DeleteClipDto, String> {
+    let storage = open_storage(&state)?;
+    let report = storage
+        .delete_clip_and_files(&id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let file_name = |path: &PathBuf| {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    };
+    Ok(DeleteClipDto {
+        removed_files: report.removed.len(),
+        skipped_files: report.skipped_outside.iter().map(file_name).collect(),
+    })
+}
+
+/// Size on disk of a clip's file. Only files inside the clip folder are read.
+#[tauri::command]
+async fn clip_file_info(state: State<'_, AppState>, id: String) -> Result<ClipFileInfoDto, String> {
+    let storage = open_storage(&state)?;
+    let clip = storage
+        .get_clip(&id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Clip not found: {id}"))?;
+    let path = storage
+        .resolve_clip_file(&clip.file_path)
+        .map_err(|err| err.to_string())?;
+    let metadata = std::fs::metadata(&path).map_err(|err| err.to_string())?;
+    Ok(ClipFileInfoDto {
+        size_bytes: metadata.len(),
+    })
 }
 
 #[tauri::command]
@@ -230,9 +286,22 @@ fn main() {
     let db_path = std::env::var("CLIPCORE_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_db_path());
+    // Clips live next to the database (the engine writes both to its output
+    // directory). The asset protocol gets read access to that folder at startup,
+    // on top of the static scope in tauri.conf.json.
+    let clip_dir = db_path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf);
 
     tauri::Builder::default()
         .manage(AppState { pipe_name, db_path })
+        .setup(move |app| {
+            if let Some(dir) = &clip_dir {
+                app.asset_protocol_scope().allow_directory(dir, true)?;
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             engine_status,
             start_replay,
@@ -247,6 +316,8 @@ fn main() {
             list_clips,
             connection_info,
             reveal_clip,
+            delete_clip,
+            clip_file_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ClipCore desktop");

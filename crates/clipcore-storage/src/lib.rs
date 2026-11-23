@@ -1,10 +1,14 @@
 //! SQLite metadata storage and file management.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clipcore_common::{ClipCoreError, ClipMetadata};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use tokio::task;
+
+/// Extensions a clip can have on disk. Only files with these extensions are
+/// ever removed by [`StorageManager::delete_clip_and_files`].
+const CLIP_FILE_EXTENSIONS: [&str; 3] = ["mp4", "clip", "h264"];
 
 /// Default directory where clips and the metadata database live.
 ///
@@ -23,6 +27,15 @@ pub fn default_db_path() -> PathBuf {
     default_clip_dir().join("clips.db")
 }
 
+/// Outcome of removing the files of a clip from disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemovedClipFiles {
+    /// Files that existed and were deleted.
+    pub removed: Vec<PathBuf>,
+    /// Files that exist but resolve outside the clip directory; left untouched.
+    pub skipped_outside: Vec<PathBuf>,
+}
+
 /// Manages persistence of clip metadata using SQLite.
 pub struct StorageManager {
     db_path: String,
@@ -36,6 +49,34 @@ impl StorageManager {
         };
         manager.init_db()?;
         Ok(manager)
+    }
+
+    /// Directory where clip files live: the directory that holds the database
+    /// (the engine writes `clips.db` into its output directory).
+    pub fn clip_dir(&self) -> PathBuf {
+        Path::new(self.db_path.as_str())
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    }
+
+    /// Resolves a clip's `file_path` to a canonical path inside the clip
+    /// directory. Fails if the file does not exist or lies outside that
+    /// directory (relative `..` segments and symlinks are resolved first).
+    pub fn resolve_clip_file(&self, file_path: &str) -> Result<PathBuf, ClipCoreError> {
+        let clip_dir = self.clip_dir().canonicalize().map_err(|e| {
+            ClipCoreError::Storage(format!("Failed to resolve clip directory: {e}"))
+        })?;
+        let resolved = clip_dir
+            .join(file_path)
+            .canonicalize()
+            .map_err(|e| ClipCoreError::Storage(format!("Clip file not found: {e}")))?;
+        if !resolved.starts_with(&clip_dir) {
+            return Err(ClipCoreError::Storage(
+                "Clip file lies outside the clip directory".to_string(),
+            ));
+        }
+        Ok(resolved)
     }
 
     /// Initializes the SQLite database and creates the clips table if it doesn't exist.
@@ -99,19 +140,8 @@ impl StorageManager {
             let mut stmt = conn.prepare("SELECT id, start_timestamp, end_timestamp, file_path, resolution, fps, bitrate_kbps, quality_preset, created_at FROM clips ORDER BY created_at DESC")
                 .map_err(|e| ClipCoreError::Storage(format!("Failed to prepare statement: {}", e)))?;
 
-            let clip_iter = stmt.query_map([], |row| {
-                Ok(ClipMetadata {
-                    id: row.get(0)?,
-                    start_timestamp: row.get(1)?,
-                    end_timestamp: row.get(2)?,
-                    file_path: row.get(3)?,
-                    resolution: row.get(4)?,
-                    fps: row.get(5)?,
-                    bitrate_kbps: row.get(6)?,
-                    quality_preset: row.get(7)?,
-                    created_at: row.get(8)?,
-                })
-            }).map_err(|e| ClipCoreError::Storage(format!("Failed to query clips: {}", e)))?;
+            let clip_iter = stmt.query_map([], clip_from_row)
+                .map_err(|e| ClipCoreError::Storage(format!("Failed to query clips: {}", e)))?;
 
             let mut clips = Vec::new();
             for clip in clip_iter {
@@ -121,7 +151,30 @@ impl StorageManager {
         }).await.map_err(|e| ClipCoreError::Storage(format!("Task join error: {}", e)))?
     }
 
+    /// Retrieves one clip by ID, or `None` if it does not exist.
+    pub async fn get_clip(&self, id: &str) -> Result<Option<ClipMetadata>, ClipCoreError> {
+        let db_path = self.db_path.clone();
+        let id = id.to_string();
+        task::spawn_blocking(move || {
+            let conn = Connection::open(&db_path)
+                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {e}")))?;
+
+            conn.query_row(
+                "SELECT id, start_timestamp, end_timestamp, file_path, resolution, fps, bitrate_kbps, quality_preset, created_at FROM clips WHERE id = ?1",
+                [id],
+                clip_from_row,
+            )
+            .optional()
+            .map_err(|e| ClipCoreError::Storage(format!("Failed to query clip: {e}")))
+        })
+        .await
+        .map_err(|e| ClipCoreError::Storage(format!("Task join error: {e}")))?
+    }
+
     /// Deletes a clip from the database by its ID.
+    ///
+    /// Only the metadata row is removed; see [`Self::delete_clip_and_files`]
+    /// for the complete removal.
     pub async fn delete_clip(&self, id: &str) -> Result<(), ClipCoreError> {
         let db_path = self.db_path.clone();
         let id = id.to_string();
@@ -137,12 +190,116 @@ impl StorageManager {
         .await
         .map_err(|e| ClipCoreError::Storage(format!("Task join error: {}", e)))?
     }
+
+    /// Deletes a clip completely: its files on disk and its metadata row.
+    ///
+    /// The files removed are the one in `file_path` plus the siblings with the
+    /// same base name and a clip extension (`.mp4`, `.clip`, `.h264`). Missing
+    /// files are not an error. A file that resolves outside the clip directory
+    /// is never touched and is listed in [`RemovedClipFiles::skipped_outside`].
+    ///
+    /// If a file exists but cannot be removed, the error is returned and the
+    /// row is kept, so the operation can be retried. Fails if `id` is unknown.
+    pub async fn delete_clip_and_files(&self, id: &str) -> Result<RemovedClipFiles, ClipCoreError> {
+        let db_path = self.db_path.clone();
+        let clip_dir = self.clip_dir();
+        let id = id.to_string();
+        task::spawn_blocking(move || {
+            let conn = Connection::open(&db_path)
+                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {e}")))?;
+
+            let file_path: String = conn
+                .query_row("SELECT file_path FROM clips WHERE id = ?1", [&id], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(|e| ClipCoreError::Storage(format!("Failed to query clip: {e}")))?
+                .ok_or_else(|| ClipCoreError::Storage(format!("Clip not found: {id}")))?;
+
+            let report = remove_clip_files(&clip_dir, Path::new(&file_path))?;
+
+            conn.execute("DELETE FROM clips WHERE id = ?1", [&id])
+                .map_err(|e| ClipCoreError::Storage(format!("Failed to delete clip: {e}")))?;
+
+            Ok(report)
+        })
+        .await
+        .map_err(|e| ClipCoreError::Storage(format!("Task join error: {e}")))?
+    }
+}
+
+/// Maps a `clips` row (in the column order used by every query) to metadata.
+fn clip_from_row(row: &Row<'_>) -> rusqlite::Result<ClipMetadata> {
+    Ok(ClipMetadata {
+        id: row.get(0)?,
+        start_timestamp: row.get(1)?,
+        end_timestamp: row.get(2)?,
+        file_path: row.get(3)?,
+        resolution: row.get(4)?,
+        fps: row.get(5)?,
+        bitrate_kbps: row.get(6)?,
+        quality_preset: row.get(7)?,
+        created_at: row.get(8)?,
+    })
+}
+
+/// Paths that belong to a clip: `file_path` itself and its siblings with the
+/// same base name and each clip extension. Empty if `file_path` does not have
+/// a clip extension, so unrelated files (and the database) are never candidates.
+fn clip_file_candidates(file_path: &Path) -> Vec<PathBuf> {
+    let has_clip_extension = file_path.extension().is_some_and(|ext| {
+        CLIP_FILE_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    });
+    if !has_clip_extension {
+        return Vec::new();
+    }
+
+    let base = file_path.with_extension("");
+    let mut candidates = vec![file_path.to_path_buf()];
+    for ext in CLIP_FILE_EXTENSIONS {
+        let sibling = base.with_extension(ext);
+        if !candidates.contains(&sibling) {
+            candidates.push(sibling);
+        }
+    }
+    candidates
+}
+
+/// Removes the clip files that resolve inside `clip_dir`. Relative paths are
+/// taken relative to `clip_dir`.
+fn remove_clip_files(clip_dir: &Path, file_path: &Path) -> Result<RemovedClipFiles, ClipCoreError> {
+    let base_dir = clip_dir
+        .canonicalize()
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to resolve clip directory: {e}")))?;
+    let mut report = RemovedClipFiles::default();
+
+    for candidate in clip_file_candidates(&clip_dir.join(file_path)) {
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(resolved) = candidate.canonicalize() else {
+            continue;
+        };
+        if !resolved.starts_with(&base_dir) {
+            report.skipped_outside.push(candidate);
+            continue;
+        }
+        // Remove the entry itself: if it is a link, the target is not touched.
+        std::fs::remove_file(&candidate).map_err(|e| {
+            ClipCoreError::Storage(format!("Failed to delete {}: {e}", candidate.display()))
+        })?;
+        report.removed.push(candidate);
+    }
+
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
+    use tempfile::{NamedTempFile, tempdir};
 
     #[tokio::test]
     async fn test_storage_manager_lifecycle() {
@@ -176,5 +333,194 @@ mod tests {
         manager.delete_clip("test-uuid").await.unwrap();
         let clips_after = manager.list_clips().await.unwrap();
         assert_eq!(clips_after.len(), 0);
+    }
+
+    fn sample_clip(id: &str, file_path: &str) -> ClipMetadata {
+        ClipMetadata {
+            id: id.to_string(),
+            start_timestamp: 0,
+            end_timestamp: 1_000,
+            file_path: file_path.to_string(),
+            resolution: "1920x1080".to_string(),
+            fps: 60,
+            bitrate_kbps: 16000,
+            quality_preset: "Balanced".to_string(),
+            created_at: 1_600_000_000,
+        }
+    }
+
+    fn touch(path: &Path) {
+        std::fs::write(path, b"clip data").unwrap();
+    }
+
+    fn manager_in(dir: &Path) -> StorageManager {
+        StorageManager::new(dir.join("clips.db").to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn clip_dir_is_the_database_directory() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        assert_eq!(manager.clip_dir(), dir.path());
+    }
+
+    #[tokio::test]
+    async fn get_clip_returns_saved_clip_or_none() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        manager
+            .save_clip(sample_clip("g1", "g1.mp4"))
+            .await
+            .unwrap();
+
+        let found = manager.get_clip("g1").await.unwrap().expect("clip exists");
+        assert_eq!(found.file_path, "g1.mp4");
+        assert!(manager.get_clip("nope").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_removes_row_and_clip_files() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        let mp4 = dir.path().join("100_a.mp4");
+        let clip = dir.path().join("100_a.clip");
+        let h264 = dir.path().join("100_a.h264");
+        let other = dir.path().join("200_b.mp4");
+        for path in [&mp4, &clip, &h264, &other] {
+            touch(path);
+        }
+        manager
+            .save_clip(sample_clip("a", mp4.to_str().unwrap()))
+            .await
+            .unwrap();
+
+        let report = manager.delete_clip_and_files("a").await.unwrap();
+
+        assert_eq!(report.removed.len(), 3);
+        assert!(report.skipped_outside.is_empty());
+        assert!(!mp4.exists());
+        assert!(!clip.exists());
+        assert!(!h264.exists());
+        assert!(other.exists(), "files of other clips must stay");
+        assert!(manager.list_clips().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_removes_simulated_clip_file() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        let clip = dir.path().join("300_sim.clip");
+        touch(&clip);
+        manager
+            .save_clip(sample_clip("sim", clip.to_str().unwrap()))
+            .await
+            .unwrap();
+
+        let report = manager.delete_clip_and_files("sim").await.unwrap();
+
+        assert_eq!(report.removed, vec![clip.clone()]);
+        assert!(!clip.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_ignores_missing_files() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        let gone = dir.path().join("gone.mp4");
+        manager
+            .save_clip(sample_clip("gone", gone.to_str().unwrap()))
+            .await
+            .unwrap();
+
+        let report = manager.delete_clip_and_files("gone").await.unwrap();
+
+        assert!(report.removed.is_empty());
+        assert!(report.skipped_outside.is_empty());
+        assert!(manager.list_clips().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_never_touches_files_outside_clip_dir() {
+        let root = tempdir().unwrap();
+        let clips = root.path().join("clips");
+        std::fs::create_dir(&clips).unwrap();
+        let manager = manager_in(&clips);
+        let outside = root.path().join("secret.mp4");
+        touch(&outside);
+
+        // Absolute path outside the clip directory.
+        manager
+            .save_clip(sample_clip("abs", outside.to_str().unwrap()))
+            .await
+            .unwrap();
+        // Same file reached through a relative traversal.
+        manager
+            .save_clip(sample_clip("rel", "../secret.mp4"))
+            .await
+            .unwrap();
+
+        let report = manager.delete_clip_and_files("abs").await.unwrap();
+        assert!(report.removed.is_empty());
+        assert_eq!(report.skipped_outside, vec![outside.clone()]);
+        assert!(outside.exists());
+
+        let report = manager.delete_clip_and_files("rel").await.unwrap();
+        assert!(report.removed.is_empty());
+        assert_eq!(report.skipped_outside.len(), 1);
+        assert!(outside.exists());
+
+        // Both rows are gone even though the outside file was kept.
+        assert!(manager.list_clips().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_keeps_database_and_unknown_extensions() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("clips.db");
+        let manager = manager_in(dir.path());
+        let notes = dir.path().join("notes.txt");
+        touch(&notes);
+
+        // A row pointing at the database itself has no clip extension.
+        manager
+            .save_clip(sample_clip("db", db.to_str().unwrap()))
+            .await
+            .unwrap();
+        let report = manager.delete_clip_and_files("db").await.unwrap();
+        assert!(report.removed.is_empty());
+        assert!(db.exists(), "the database must never be removed");
+
+        manager
+            .save_clip(sample_clip("txt", notes.to_str().unwrap()))
+            .await
+            .unwrap();
+        let report = manager.delete_clip_and_files("txt").await.unwrap();
+        assert!(report.removed.is_empty());
+        assert!(notes.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_fails_for_unknown_id() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        assert!(manager.delete_clip_and_files("missing").await.is_err());
+    }
+
+    #[test]
+    fn resolve_clip_file_accepts_inside_and_rejects_outside() {
+        let root = tempdir().unwrap();
+        let clips = root.path().join("clips");
+        std::fs::create_dir(&clips).unwrap();
+        let manager = manager_in(&clips);
+        let inside = clips.join("in.mp4");
+        touch(&inside);
+        touch(&root.path().join("out.mp4"));
+
+        assert_eq!(
+            manager.resolve_clip_file("in.mp4").unwrap(),
+            inside.canonicalize().unwrap()
+        );
+        assert!(manager.resolve_clip_file("../out.mp4").is_err());
+        assert!(manager.resolve_clip_file("missing.mp4").is_err());
     }
 }
