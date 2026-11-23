@@ -1,6 +1,6 @@
 //! WASAPI audio capture for ClipCore (Windows only).
 //!
-//! Capture model (ADR-009):
+//! Capture model (ADR-010):
 //!
 //! - **Shared mode** (`AUDCLNT_SHAREMODE_SHARED`): the Windows audio engine mixes
 //!   and delivers the device mix format. Exclusive mode is never used, so the

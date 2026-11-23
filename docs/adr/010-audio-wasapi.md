@@ -1,4 +1,4 @@
-# ADR-009: Captura de audio con WASAPI (modo compartido, f32, loopback)
+# ADR-010: Captura de audio con WASAPI (modo compartido, f32, loopback)
 
 - **Fecha:** 2026-11-23
 - **Estado:** Aceptado

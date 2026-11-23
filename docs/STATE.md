@@ -9,7 +9,7 @@
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
 | M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, zero-copy GPU, captura por aplicación. |
 | M2 — Codificación H.264 | 🟡 Software integrado | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT") + contrato ADR-008. Pendiente: camino hardware async (NVENC/AMF/QSV), muxer MP4. |
-| M3 — Audio WASAPI | 🟡 Captura hecha | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-009). Pendiente: AAC, muxado, integración en el engine, audio por proceso. |
+| M3 — Audio WASAPI | 🟡 Captura hecha | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-010). Pendiente: AAC, muxado, integración en el engine, audio por proceso. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
 | M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Pendiente: selector de fuente que reinicie el pipeline, reproductor de clips. |
@@ -89,7 +89,7 @@ También validado:
 
 ## Audio WASAPI, parte 1 (2026-11-23)
 
-- `clipcore-audio` (Windows-only, ADR-009):
+- `clipcore-audio` (Windows-only, ADR-010):
   - `list_devices(DeviceKind::{Render, Capture})`: id, nombre amigable y marca de predeterminado.
   - `AudioCapture::start(AudioSource::{SystemLoopback, Microphone, Device(id)})` → `(captura, Receiver<AudioChunk>)`.
   - Modo compartido, pedido f32 48 kHz estéreo con conversión automática; si el dispositivo lo rechaza, formato del mix convertido a f32 en CPU.

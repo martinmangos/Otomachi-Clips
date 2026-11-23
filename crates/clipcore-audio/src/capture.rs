@@ -1,4 +1,4 @@
-//! WASAPI shared-mode capture on a dedicated thread (see ADR-009).
+//! WASAPI shared-mode capture on a dedicated thread (see ADR-010).
 
 use std::ptr;
 use std::sync::Arc;
