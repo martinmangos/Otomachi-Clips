@@ -9,7 +9,7 @@
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
 | M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, zero-copy GPU, captura por aplicación. |
 | M2 — Codificación H.264 | 🟡 Software integrado + MP4 | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT"), contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-010). El engine guarda `.mp4` en modo real. Pendiente: camino hardware async (NVENC/AMF/QSV). |
-| M3 — Audio WASAPI | 🟡 Captura hecha | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). Pendiente: AAC, muxado, integración en el engine, audio por proceso. |
+| M3 — Audio WASAPI | ✅ Completo | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). AAC-LC en `AacEncoder` (MF), pista `soun` en el MP4 e integración en el engine con silencio de huecos y `--no-audio` (ADR-012). Pendiente: audio por proceso y reconexión de dispositivo. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
 | M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Pendiente: reproductor de clips. |
@@ -121,6 +121,31 @@ También validado:
 
 `cargo test --workspace` → **107 tests**, 0 fallos (incluye `clipcore-audio` 14, `clipcore-encoder-win` 5, `clipcore-engine` 14 unit + `ipc_server` + `pipeline_real` con captura real).
 
+## Audio AAC y pista en el MP4 (M3, 2026-11-23)
+
+- `clipcore-encoder-win::AacEncoder` (`aac.rs`, ADR-012): MFT "AAC Encoder" síncrono, entrada f32 (o i16 si el MFT no la acepta), salida AAC-LC crudo a 160 kbit/s. Timestamps por conteo de muestras. ASC desde `MF_MT_USER_DATA` (tras el prefijo de 12 bytes); `0x11 0x90` en 48 kHz estéreo.
+- `clipcore-encoder::EncodedAudioPacket` (contrato compartido).
+- `clipcore-media::Mp4Writer`: `add_audio_track` / `write_audio_sample`. Pista `soun` (`smhd`, `mp4a` + `esds`, timescale = sample rate, sin `stss`). Chunks de audio intercalados por GOP. Sin pista, el MP4 es el mismo de antes.
+- Engine: `clipcore-audio::qpc_now_ns()` y origen común (primer frame de vídeo en QPC). `apps/clipcore-engine/src/audio.rs`: `AudioTimeline` (silencio para huecos > 1 frame AAC, recorte de solapamiento, relleno con silencio mientras el loopback está inactivo) y worker del hilo de audio. Eventos `PipelineEvent::AudioStream` / `Audio` con la generación del pipeline. Recorte del audio del clip por pts. `--no-audio` desactiva la captura.
+- Fallos de audio no fatales: `warn` y clips solo vídeo.
+
+Verificación:
+
+- `cargo fmt --all` y `cargo check --workspace --all-targets`: sin warnings.
+- `cargo test --workspace`: **186 passed, 0 failed, 3 ignored** (benchmarks). Frente a los 163 previos hay 23 tests nuevos: `aac` (6), `mp4` (6), `audio.rs` (7), `service` (2), `mp4_real_av` (1), `av_real` (1).
+- ffprobe, muxado con MFT reales (`mp4_real_av`, 3 s):
+  ```
+  stream|codec_name=h264|codec_type=video
+  stream|codec_name=aac|codec_type=audio|sample_rate=48000|channels=2
+  ```
+  Duraciones: vídeo 3.000 s, audio 3.008 s, desfase 8.0 ms. Audio decodificado RMS 0.352 (seno de amplitud 0.5). `ffmpeg -v error -i x.mp4 -f null -` sin salida.
+- ffprobe, engine completo con WGC + loopback + AAC (`av_real`, 3 s): `h264` + `aac 48000 2ch`; vídeo 2.783 s, audio 2.795 s, **desfase 11.3 ms**. 29 paquetes de vídeo y 133 de audio. ffmpeg sin errores.
+
+Limitaciones de esta verificación:
+
+- El test real no reproduce sonido: el audio del engine es silencio de relleno. La captura de contenido audible por loopback ya se verificó en M3 parte 1; aquí no se comprobó que el AAC del engine contenga ese audio.
+- El vídeo del engine entregó ~10 fps en el test (software H.264 a 1080p, mismo comportamiento que `pipeline_real`); no es un fallo de este cambio.
+
 ## Contratos actualizados
 
 - `EngineState`: se añadió la transición **`Capturing → Ready`** (stop replay), ya documentada en `ARCHITECTURE.md`. Es una extensión compatible: no elimina transiciones existentes.
@@ -155,9 +180,9 @@ Bugs resueltos:
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
 
-- El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy); no hay audio.
+- El pipeline real usa encoder H.264 software y copia los frames a RAM (sin zero-copy).
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
-- Audio: sin AAC, sin muxado y sin integrar en el engine; `clipcore-audio` no tiene reconexión si el dispositivo desaparece. El camino hardware async del encoder está sin implementar.
+- Audio: sin audio por proceso; `clipcore-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo). El camino hardware async del encoder está sin implementar.
 - Borrar un clip no elimina sus ficheros (`.mp4` / `.clip`).
 - El hotkey es interno del WebView; falta `RegisterHotKey` global.
 - El instalador (MSI/NSIS) no se ha generado todavía.
@@ -165,7 +190,7 @@ Bugs resueltos:
 
 ## Próxima acción concreta
 
-1. **M3:** AAC, muxado de audio e integración de la captura WASAPI en el engine.
+1. **M3 (cerrado):** pendiente solo audio por proceso y reconexión de dispositivo.
 2. **M2b:** camino hardware async (NVENC/AMF/QSV).
 3. Pausar captura/codificación en `Ready`.
 4. Añadir hotkey global y build de instalador (M10).

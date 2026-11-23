@@ -9,7 +9,7 @@
 pub mod annexb;
 pub mod mp4;
 
-pub use mp4::Mp4Writer;
+pub use mp4::{AudioTrackConfig, Mp4Writer};
 
 use async_trait::async_trait;
 use clipcore_common::ClipCoreError;

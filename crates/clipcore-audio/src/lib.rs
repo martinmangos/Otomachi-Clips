@@ -24,11 +24,13 @@
 //! - **Clock**: `pts_ns` is the timestamp of the first frame of each chunk, taken
 //!   from the QPC position returned by `IAudioCaptureClient::GetBuffer` (100 ns
 //!   units, converted to ns). It is in the `QueryPerformanceCounter` domain, not
-//!   the capture thread's clock.
+//!   the capture thread's clock. [`qpc_now_ns`] reads the same clock.
 #![cfg(windows)]
 // WASAPI / COM are only reachable through FFI; every `unsafe` block carries a
 // `// SAFETY:` justification.
 #![allow(unsafe_code)]
+
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 mod capture;
 mod com;
@@ -37,6 +39,27 @@ mod wave;
 
 pub use capture::AudioCapture;
 pub use devices::list_devices;
+
+/// Current `QueryPerformanceCounter` time in nanoseconds.
+///
+/// This is the clock of [`AudioChunk::pts_ns`]. Video pipelines use it to place
+/// their time origin on the same clock as the audio. Returns 0 if the counter
+/// is unavailable (it is on every supported Windows version).
+#[must_use]
+pub fn qpc_now_ns() -> i64 {
+    let mut count = 0i64;
+    let mut frequency = 0i64;
+    // SAFETY: both out-pointers reference valid local variables.
+    let ok = unsafe {
+        QueryPerformanceCounter(&mut count).is_ok()
+            && QueryPerformanceFrequency(&mut frequency).is_ok()
+    };
+    if !ok || frequency <= 0 {
+        return 0;
+    }
+    let ns = i128::from(count) * 1_000_000_000 / i128::from(frequency);
+    i64::try_from(ns).unwrap_or(i64::MAX)
+}
 
 /// Data flow used when enumerating endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

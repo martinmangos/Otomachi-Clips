@@ -24,6 +24,7 @@ struct Args {
     source: String,
     /// Use the simulated ticker instead of the real WGC + Media Foundation pipeline.
     simulated: bool,
+    no_audio: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -33,6 +34,7 @@ fn parse_args() -> Result<Args, String> {
         autostart: true,
         source: "monitor:0".to_string(),
         simulated: false,
+        no_audio: false,
     };
 
     let mut iter = std::env::args().skip(1);
@@ -50,6 +52,7 @@ fn parse_args() -> Result<Args, String> {
                 args.source = iter.next().ok_or("--source requires a value")?;
             }
             "--simulated" => args.simulated = true,
+            "--no-audio" => args.no_audio = true,
             "--help" | "-h" => {
                 println!(
                     "clipcore-engine {}\n\n\
@@ -60,6 +63,7 @@ fn parse_args() -> Result<Args, String> {
                      --no-autostart        Do not start replay capture on launch\n    \
                      --source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)\n    \
                      --simulated           Use the simulated packet ticker (no real capture/encode)\n    \
+                     --no-audio            Do not capture system audio (video-only MP4 clips)\n    \
                      -h, --help            Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -99,7 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut events = None;
     if !args.simulated {
         let (tx, rx) = tokio::sync::mpsc::channel(512);
-        service.attach_capture_runner(Box::new(PipelineRunner::new(tx)));
+        service.attach_capture_runner(Box::new(PipelineRunner::new(tx).with_audio(!args.no_audio)));
         service.set_source(&args.source)?;
         events = Some(rx);
     }

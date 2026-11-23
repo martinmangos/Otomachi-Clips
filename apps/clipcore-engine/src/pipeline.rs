@@ -31,11 +31,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clipcore_common::{CaptureSource, ClipCoreError};
-use clipcore_encoder::EncodedPacket;
+use clipcore_encoder::{EncodedAudioPacket, EncodedPacket};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::Receiver;
 
 use crate::service::EngineService;
+
+/// Description of the AAC stream that follows (ADR-012).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioStreamInfo {
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// AudioSpecificConfig of the AAC-LC stream.
+    pub audio_specific_config: Vec<u8>,
+    /// Target average bitrate in bit/s.
+    pub average_bitrate: u32,
+}
 
 /// Description of the encoded stream that follows.
 #[derive(Debug, Clone)]
@@ -55,6 +66,10 @@ pub enum PipelineEvent {
     Stream(StreamInfo),
     /// One encoded access unit.
     Packet(EncodedPacket),
+    /// The AAC stream starts. Sent once per pipeline, before its first `Audio`.
+    AudioStream(AudioStreamInfo),
+    /// One AAC frame. `pts_ns` is on the video timeline (origin = first frame).
+    Audio(EncodedAudioPacket),
     /// Unrecoverable error; the pipeline thread exits afterwards.
     Fatal(String),
 }
@@ -257,6 +272,8 @@ pub struct PipelineConfig {
     pub source: CaptureSource,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Capture system audio (WASAPI loopback) next to the video.
+    pub audio: bool,
 }
 
 /// Longest the thread waits for a fresh frame before repeating the last one.
@@ -316,6 +333,7 @@ pub use win::{PipelineHandle, PipelineRunner, real_sources, resolve_source, spaw
 #[cfg(windows)]
 mod win {
     use std::sync::Arc;
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -411,6 +429,7 @@ mod win {
     }
 
     /// Output channel of one pipeline generation.
+    #[derive(Clone)]
     struct Sink {
         sender: Sender<TaggedEvent>,
         generation: u64,
@@ -507,18 +526,27 @@ mod win {
         tx: Sender<TaggedEvent>,
         generation: u64,
         current: Option<PipelineHandle>,
+        audio: bool,
     }
 
     impl PipelineRunner {
         /// Creates a runner that sends tagged events to `tx`. Nothing runs until
-        /// the first [`CaptureRunner::restart`].
+        /// the first [`CaptureRunner::restart`]. Audio is captured by default.
         #[must_use]
         pub fn new(tx: Sender<TaggedEvent>) -> Self {
             Self {
                 tx,
                 generation: 0,
                 current: None,
+                audio: true,
             }
+        }
+
+        /// Enables or disables system audio for the pipelines started later.
+        #[must_use]
+        pub fn with_audio(mut self, enabled: bool) -> Self {
+            self.audio = enabled;
+            self
         }
     }
 
@@ -539,6 +567,7 @@ mod win {
                     source,
                     fps,
                     bitrate_kbps,
+                    audio: self.audio,
                 },
                 self.tx.clone(),
                 self.generation,
@@ -621,6 +650,31 @@ mod win {
         let mut t0: Option<Instant> = None;
         let mut clock = CfrClock::new(config.fps);
 
+        // System audio runs on its own thread (ADR-012). Its packets are placed on
+        // the video timeline: the origin is the first video frame, expressed on the
+        // QPC clock of the audio chunks.
+        let origin_ns: Arc<OnceLock<i64>> = Arc::new(OnceLock::new());
+        let audio_stop = Arc::new(AtomicBool::new(false));
+        let audio_worker = if config.audio {
+            let sink = tx.clone();
+            let stop_audio = Arc::clone(&audio_stop);
+            let send_audio: Box<dyn FnMut(PipelineEvent) -> bool + Send> =
+                Box::new(move |event| send(&sink, event, &stop_audio));
+            match crate::audio::spawn_worker(
+                Arc::clone(&origin_ns),
+                Arc::clone(&audio_stop),
+                send_audio,
+            ) {
+                Ok(handle) => Some(handle),
+                Err(e) => {
+                    warn!("cannot start the audio thread; clips will be video-only: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let result = (|| -> Result<(), ClipCoreError> {
             while !stop.load(Ordering::SeqCst) {
                 // Wait until the next frame is due; if nothing new arrives by
@@ -645,7 +699,15 @@ mod win {
 
                 let raw_pts = if let Some(f) = fresh {
                     stats.frames_captured.fetch_add(1, Ordering::Relaxed);
-                    let base = *t0.get_or_insert(f.meta.timestamp);
+                    let base = match t0 {
+                        Some(base) => base,
+                        None => {
+                            let base = f.meta.timestamp;
+                            t0 = Some(base);
+                            let _ = origin_ns.set(crate::audio::qpc_origin_of(base));
+                            base
+                        }
+                    };
                     let pts = ns_since(base, f.meta.timestamp);
                     if !pacer.accept(pts) {
                         stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
@@ -748,6 +810,14 @@ mod win {
 
         if let Some(mut enc) = encoder.take() {
             drain_and_send(&mut enc, tx, stop, stats);
+        }
+        // Audio ends with the video generation: stop its thread (it drains its
+        // encoder and sends the last frames) before reporting this pipeline done.
+        audio_stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = audio_worker {
+            if handle.join().is_err() {
+                warn!("audio thread panicked");
+            }
         }
         if let Err(e) = rt.block_on(capture.stop()) {
             warn!("capture stop failed: {e}");

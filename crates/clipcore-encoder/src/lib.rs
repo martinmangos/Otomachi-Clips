@@ -42,6 +42,18 @@ pub struct EncodedPacket {
     pub is_keyframe: bool,
 }
 
+/// One encoded audio access unit (AAC-LC, raw, no ADTS; ADR-012). Time base:
+/// nanoseconds, same clock as [`EncodedPacket::pts_ns`] when both are muxed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedAudioPacket {
+    /// Presentation timestamp in nanoseconds.
+    pub pts_ns: i64,
+    /// Duration of the packet (1024 samples per channel for AAC-LC).
+    pub duration: Duration,
+    /// One raw AAC frame (no ADTS header).
+    pub data: Vec<u8>,
+}
+
 /// Video encoder producing timestamped packets (ADR-008).
 ///
 /// A call to `encode` may return 0..N packets (encoder latency).
