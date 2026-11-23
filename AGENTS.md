@@ -7,7 +7,7 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
 cargo test --workspace                  # 249 tests unitarios + integración
-.scriptseck.ps1                     # fmt + clippy (lints por defecto como error) + tests
+.\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests
 cargo build --release -p clipcore-engine -p clipcore-desktop
 cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
 cargo run -p clipcore-desktop           # Dashboard Tauri 2
