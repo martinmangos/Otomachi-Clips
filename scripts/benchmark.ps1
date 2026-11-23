@@ -165,6 +165,10 @@ $report = @"
 
 $($results | ConvertTo-Csv -NoTypeInformation | Out-String)
 "@
+# Pipeline counters logged every 60 s while capturing (captured_fps = real frames from WGC).
+$stats = Get-Content (Join-Path $run 'engine.out') -ErrorAction SilentlyContinue |
+    Select-String 'pipeline stats' | ForEach-Object { ($_.Line -replace '\x1b\[[0-9;]*m', '') }
+$report += "`nPipeline stats:`n" + (($stats | ForEach-Object { "- $_" }) -join "`n") + "`n"
 $report | Set-Content -Encoding utf8 (Join-Path $run 'report.md')
 $results | Format-Table -AutoSize
 Write-Host "Informe: $(Join-Path $run 'report.md')"

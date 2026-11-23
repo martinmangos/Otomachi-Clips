@@ -81,5 +81,5 @@ Mismo equipo; Fortnite en primer plano en el lobby (sin `-StartDelay`), 120 s po
 - **Partida real sin límite de FPS:** no medido. El lobby es carga baja y está limitado a ~240 fps.
 - Una sola ejecución por fase: sin desviación entre ejecuciones.
 - Contenido estático: el bitrate real y la carga del encoder serán mayores con un juego en movimiento.
-- No se mide la tasa de frames entregados por el pipeline (`frames_dropped` no se expone por IPC).
+- Tasa de frames reales: el motor registra cada 60 s `pipeline stats` (`captured_fps` reales de WGC, `encoded_fps`, repeticiones, descartes, encodes lentos, kbps) y el script lo copia al informe. Con el escritorio quieto (2026-11-23): `captured_fps=0.0`, `encoded_fps=59.9`, 0 encodes lentos, 7 Mbps. Falta medirlo con un juego en movimiento antes de decidir la ruta GPU sin copias.
 - El 3.4 % de CPU en C/D incluye la copia GPU→CPU y la conversión BGRA→NV12 en CPU (sin zero-copy).

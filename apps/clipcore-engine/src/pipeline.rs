@@ -287,6 +287,38 @@ impl PipelineStats {
     }
 }
 
+/// How often the capturing pipeline logs its frame counters.
+const STATS_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Per-second rates between two snapshots: real frames from the source,
+/// repeats, pacer drops and slow encodes (evidence for performance work).
+fn stats_rates(prev: &StatsSnapshot, now: &StatsSnapshot, secs: f64) -> [f64; 5] {
+    let rate = |a: u64, b: u64| (b.saturating_sub(a)) as f64 / secs.max(f64::EPSILON);
+    [
+        rate(prev.frames_captured, now.frames_captured),
+        rate(prev.frames_encoded, now.frames_encoded),
+        rate(prev.frames_repeated, now.frames_repeated),
+        rate(prev.frames_dropped, now.frames_dropped),
+        rate(prev.slow_encodes, now.slow_encodes),
+    ]
+}
+
+#[cfg(windows)]
+fn log_stats(prev: &StatsSnapshot, now: &StatsSnapshot, elapsed: std::time::Duration) {
+    let secs = elapsed.as_secs_f64();
+    let [captured, encoded, repeated, dropped, slow] = stats_rates(prev, now, secs);
+    let kbps = now.bytes.saturating_sub(prev.bytes) as f64 * 8.0 / 1000.0 / secs.max(f64::EPSILON);
+    tracing::info!(
+        captured_fps = format!("{captured:.1}"),
+        encoded_fps = format!("{encoded:.1}"),
+        repeated_fps = format!("{repeated:.1}"),
+        dropped_fps = format!("{dropped:.1}"),
+        slow_encodes_per_s = format!("{slow:.2}"),
+        kbps = format!("{kbps:.0}"),
+        "pipeline stats"
+    );
+}
+
 /// Pipeline parameters.
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
@@ -797,6 +829,7 @@ mod win {
 
         let result = (|| -> Result<(), ClipCoreError> {
             let mut was_paused = false;
+            let mut last_stats = (Instant::now(), stats.snapshot());
             while !stop.load(Ordering::SeqCst) {
                 let is_paused = paused.load(Ordering::SeqCst);
                 audio_paused.store(is_paused, Ordering::SeqCst);
@@ -817,6 +850,12 @@ mod win {
                     if let Some(enc) = encoder.as_mut() {
                         enc.request_keyframe();
                     }
+                    last_stats = (Instant::now(), stats.snapshot());
+                }
+                if last_stats.0.elapsed() >= super::STATS_LOG_INTERVAL {
+                    let now = stats.snapshot();
+                    super::log_stats(&last_stats.1, &now, last_stats.0.elapsed());
+                    last_stats = (Instant::now(), now);
                 }
 
                 // Wait until the next frame is due; if nothing new arrives by
@@ -1068,6 +1107,27 @@ mod tests {
         assert!(accepted <= 4, "burst of {accepted}");
         assert!(accepted >= 2);
         let _ = step;
+    }
+
+    #[test]
+    fn stats_rates_are_per_second_deltas() {
+        let prev = StatsSnapshot {
+            frames_captured: 100,
+            frames_encoded: 120,
+            ..StatsSnapshot::default()
+        };
+        let now = StatsSnapshot {
+            frames_captured: 1300,
+            frames_encoded: 3720,
+            frames_repeated: 2400,
+            frames_dropped: 60,
+            slow_encodes: 3,
+            ..StatsSnapshot::default()
+        };
+        assert_eq!(
+            super::stats_rates(&prev, &now, 60.0),
+            [20.0, 60.0, 40.0, 1.0, 0.05]
+        );
     }
 
     #[test]
