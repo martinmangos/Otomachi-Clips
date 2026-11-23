@@ -8,6 +8,9 @@ pub mod encoder;
 pub mod error;
 pub mod state;
 
+#[cfg(test)]
+mod tests;
+
 pub use capture::*;
 pub use config::*;
 pub use encoder::*;
