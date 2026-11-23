@@ -5,16 +5,16 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use clipcore_common::ClipMetadata;
 use clipcore_ipc::{
-    CaptureSourceInfo, EngineStatus, IpcMessage, MessageType, get_config_request,
-    get_engine_status_request, get_sources_request, reconfigure_request, save_replay_request,
-    stop_capture_request,
+    CaptureSourceInfo, EngineStatus, IpcMessage, MessageType, get_active_source_request,
+    get_config_request, get_engine_status_request, get_sources_request, reconfigure_request,
+    save_replay_request, set_source_request, stop_capture_request,
 };
-use clipcore_storage::{StorageManager, default_db_path};
+use clipcore_storage::{StorageManager, default_clip_dir, default_db_path};
 use serde::Serialize;
 use tauri::State;
 
@@ -39,6 +39,13 @@ struct SavedClipDto {
 struct EngineConnectionInfo {
     pipe_name: String,
     database: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ActiveSourceDto {
+    source_id: String,
+    width: u32,
+    height: u32,
 }
 
 #[cfg(windows)]
@@ -124,6 +131,57 @@ async fn reconfigure(
     expect_status(call(&state.pipe_name, message).await?)
 }
 
+/// Switches the capture source. The engine restarts its pipeline and answers
+/// with the engine status (or an error, keeping the previous source).
+#[tauri::command]
+async fn set_source(state: State<'_, AppState>, source_id: String) -> Result<EngineStatus, String> {
+    let message = set_source_request(next_sequence(), source_id);
+    expect_status(call(&state.pipe_name, message).await?)
+}
+
+#[tauri::command]
+async fn get_active_source(state: State<'_, AppState>) -> Result<ActiveSourceDto, String> {
+    let message = get_active_source_request(next_sequence());
+    match call(&state.pipe_name, message).await? {
+        MessageType::ActiveSourceResponse {
+            source_id,
+            width,
+            height,
+        } => Ok(ActiveSourceDto {
+            source_id,
+            width,
+            height,
+        }),
+        other => Err(format!("unexpected engine response: {other:?}")),
+    }
+}
+
+/// Opens the clip folder reported by the engine (or the default folder when
+/// the engine is offline).
+#[tauri::command]
+async fn open_clips_dir(state: State<'_, AppState>) -> Result<(), String> {
+    let dir = match call(&state.pipe_name, get_config_request(next_sequence())).await {
+        Ok(MessageType::ConfigResponse(config)) => PathBuf::from(config.output_path),
+        _ => default_clip_dir(),
+    };
+    open_folder(&dir)
+}
+
+#[cfg(windows)]
+fn open_folder(dir: &Path) -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg(dir)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_folder(dir: &Path) -> Result<(), String> {
+    let _ = dir;
+    Err("open_clips_dir is only available on Windows".to_string())
+}
+
 #[tauri::command]
 async fn list_clips(state: State<'_, AppState>) -> Result<Vec<ClipMetadata>, String> {
     let db_path = state.db_path.to_string_lossy().into_owned();
@@ -183,6 +241,9 @@ fn main() {
             get_config,
             get_sources,
             reconfigure,
+            set_source,
+            get_active_source,
+            open_clips_dir,
             list_clips,
             connection_info,
             reveal_clip,

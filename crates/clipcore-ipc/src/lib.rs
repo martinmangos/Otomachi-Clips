@@ -49,6 +49,18 @@ pub enum MessageType {
     ConfigResponse(EngineConfig),
     /// Response: The request could not be completed.
     ErrorResponse { message: String },
+    /// Request: Switch the capture source (`monitor:N` or `window:HWND`, as
+    /// listed by `GetSources`). Restarts the capture pipeline.
+    SetSource { source_id: String },
+    /// Request: Get the active capture source and its stream resolution.
+    GetActiveSource,
+    /// Response: Active capture source. `width`/`height` are 0 while no frame
+    /// has been encoded yet.
+    ActiveSourceResponse {
+        source_id: String,
+        width: u32,
+        height: u32,
+    },
 }
 
 /// A capture source available for recording.
@@ -262,6 +274,20 @@ pub fn get_config_request(sequence_id: u64) -> IpcMessage {
     IpcMessage::request(sequence_id, MessageType::GetConfig)
 }
 
+/// Build a `SetSource` request message.
+pub fn set_source_request(sequence_id: u64, source_id: String) -> IpcMessage {
+    IpcMessage {
+        sequence_id,
+        message_type: MessageType::SetSource { source_id },
+        payload: None,
+    }
+}
+
+/// Build a `GetActiveSource` request message.
+pub fn get_active_source_request(sequence_id: u64) -> IpcMessage {
+    IpcMessage::request(sequence_id, MessageType::GetActiveSource)
+}
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -378,6 +404,76 @@ mod tests {
             let restored: MessageType = serde_json::from_str(&json).unwrap();
             assert_eq!(*v, restored);
         }
+    }
+
+    #[test]
+    fn set_source_roundtrip_over_frame() {
+        let msg = set_source_request(7, "window:131350".to_string());
+        let decoded = Frame::decode(&Frame::encode(&msg).to_bytes()).unwrap();
+        assert_eq!(decoded.sequence_id, 7);
+        assert_eq!(
+            decoded.message_type,
+            MessageType::SetSource {
+                source_id: "window:131350".to_string()
+            }
+        );
+        assert!(decoded.payload.is_none());
+    }
+
+    #[test]
+    fn get_active_source_roundtrip() {
+        let msg = get_active_source_request(8);
+        let decoded = Frame::decode(&Frame::encode(&msg).to_bytes()).unwrap();
+        assert_eq!(decoded.sequence_id, 8);
+        assert_eq!(decoded.message_type, MessageType::GetActiveSource);
+    }
+
+    #[test]
+    fn active_source_response_roundtrip() {
+        let msg = IpcMessage::response(
+            9,
+            MessageType::ActiveSourceResponse {
+                source_id: "monitor:1".to_string(),
+                width: 2560,
+                height: 1440,
+            },
+            String::new(),
+        );
+        let restored = IpcMessage::from_json(&msg.to_json()).unwrap();
+        assert_eq!(restored.message_type, msg.message_type);
+        assert_eq!(
+            restored.message_type,
+            MessageType::ActiveSourceResponse {
+                source_id: "monitor:1".to_string(),
+                width: 2560,
+                height: 1440,
+            }
+        );
+    }
+
+    #[test]
+    fn existing_wire_format_is_unchanged() {
+        // Clients built before the source-selection messages must keep working.
+        let json = r#"{"sequence_id":3,"message_type":"GetSources"}"#;
+        let msg = IpcMessage::from_json(json).unwrap();
+        assert_eq!(msg.message_type, MessageType::GetSources);
+        assert_eq!(
+            serde_json::to_string(&MessageType::StopCapture).unwrap(),
+            "\"StopCapture\""
+        );
+        let err = MessageType::ErrorResponse {
+            message: "x".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_string(&err).unwrap(),
+            r#"{"ErrorResponse":{"message":"x"}}"#
+        );
+    }
+
+    #[test]
+    fn unknown_message_type_is_rejected() {
+        let json = r#"{"sequence_id":1,"message_type":"SetSourceTypo"}"#;
+        assert!(IpcMessage::from_json(json).is_err());
     }
 
     #[test]

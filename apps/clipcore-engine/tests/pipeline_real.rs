@@ -42,6 +42,7 @@ async fn real_pipeline_saves_playable_h264() {
             bitrate_kbps,
         },
         tx,
+        1,
     );
     let stats = handle.stats();
 
@@ -50,7 +51,8 @@ async fn real_pipeline_saves_playable_h264() {
     let mut packets = 0u64;
     let mut resolution = None;
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match tokio::time::timeout(remaining, rx.recv()).await {
+        let next = async { rx.recv().await.map(|(_, event)| event) };
+        match tokio::time::timeout(remaining, next).await {
             Ok(Some(PipelineEvent::Fatal(message))) => {
                 handle.stop();
                 if packets == 0 {
@@ -72,7 +74,7 @@ async fn real_pipeline_saves_playable_h264() {
     }
     handle.stop();
     // Events queued before the thread stopped.
-    while let Ok(event) = rx.try_recv() {
+    while let Ok((_, event)) = rx.try_recv() {
         if matches!(event, PipelineEvent::Packet(_)) {
             packets += 1;
         }

@@ -119,8 +119,14 @@ Serialización JSON con Serde. `sequence_id` lo genera el cliente (contador ató
 | `GetSources` | `SourcesResponse(Vec<CaptureSourceInfo>)` | — |
 | `GetConfig` | `ConfigResponse(EngineConfig)` | — |
 | `Reconfigure { fps, bitrate_kbps }` | `EngineStatusResponse` | `ErrorResponse` |
+| `SetSource { source_id }` | `EngineStatusResponse` | `ErrorResponse` |
+| `GetActiveSource` | `ActiveSourceResponse { source_id, width, height }` | — |
 
 `EngineStatus` contiene `state`, `fps`, `bitrate_kbps`, `replay_duration_seconds`, `buffer_usage_percent` e `is_recording`.
+
+`SetSource` acepta los ids que devuelve `GetSources` (`monitor:N`, `window:HWND`; en `--simulated`, los placeholders). Si la fuente no es válida o no existe, responde `ErrorResponse` y la fuente anterior sigue activa. `ActiveSourceResponse` informa la resolución del stream codificado (`0x0` hasta el primer frame).
+
+Variantes añadidas al final de `MessageType` en M6 (`SetSource`, `GetActiveSource`, `ActiveSourceResponse`): aditivas, no cambian el JSON de las existentes.
 
 `ErrorResponse { message }` es aditivo: permite reportar errores de dominio sin cerrar la conexión.
 
@@ -152,7 +158,8 @@ Serialización JSON con Serde. `sequence_id` lo genera el cliente (contador ató
 - **Buffer:** capacidad `replay_duration_seconds × target_fps`, mínimo 30 paquetes; política FIFO.
 - **Ticker:** 30 Hz fijo en la implementación simulada; el PTS se calcula con `target_fps`.
 - **Guardado:** `duration_seconds` se limita a `[1, replay_duration_seconds]`; se hace snapshot de `[ahora − N, ahora]`; se escribe el archivo y se inserta metadatos.
-- **Reconfiguración:** valida `fps ∈ [1, 240]` y `bitrate ≥ 1000 kbps`; si estaba capturando pasa por `Reconfiguring`.
+- **Reconfiguración:** valida `fps ∈ [1, 240]` y `bitrate ≥ 1000 kbps`; si estaba capturando pasa por `Reconfiguring`. En modo real reinicia el pipeline con los nuevos valores; si el reinicio falla, se conservan los valores y el estado anteriores.
+- **Cambio de fuente:** `set_source()` rechaza ids vacíos y el estado `Failed`; vacía el buffer y actualiza `ipc_config().capture_source_id`.
 - **Fuentes:** reales en modo pipeline; placeholders en `--simulated`.
 - **Persistencia:** `clips.db` dentro del directorio de salida.
 
@@ -178,7 +185,10 @@ WgcCapture -> recorte a pares -> MfH264Encoder -> canal (mpsc 512) -> EngineServ
 - Backpressure: canal acotado; si el consumidor va lento el hilo espera y el pool de WGC descarta frames.
 - Cambio de resolucion: se drena y recrea el encoder; el servicio vacia el buffer (clip con una sola resolucion).
 - Errores fatales -> `PipelineEvent::Fatal` -> `EngineService::fail()` (transicion a `Failed` si la maquina de estados lo permite). Los panics del hilo tambien se convierten en `Fatal`.
-- El bitrate/fps se leen de `EngineConfig` al arrancar; `Reconfigure` por IPC aun no reinicia el pipeline.
+- `SetSource` y `Reconfigure` reinician el pipeline a través de `CaptureRunner::restart` (`PipelineRunner` en Windows). La fuente se valida (existencia de monitor/ventana) antes de parar el hilo actual, así que un error deja la captura intacta.
+- Cada pipeline tiene una **generación** (`u64`) y sus eventos viajan como `TaggedEvent = (generación, PipelineEvent)`. `forward_events` descarta los eventos de generaciones anteriores **bajo el mismo lock** que usa el servicio, así que un paquete del pipeline anterior nunca llega al buffer nuevo.
+- Cambiar fuente, fps o bitrate vacía el buffer: el stream nuevo reinicia sus PTS y puede cambiar de resolución, y un clip no debe mezclar ambos.
+- El apagado del proceso llama a `EngineService::shutdown_capture()`, que para y une el hilo.
 - `GetSources` devuelve monitores/ventanas reales (`monitor:N`, `window:HWND`) en modo real; en `--simulated`, placeholders.
 
 ## Formato `.clip` (version 2)
@@ -231,7 +241,9 @@ created_at INTEGER
 - Comandos expuestos al WebView:
   - `engine_status`, `start_replay`, `stop_capture`, `save_replay`
   - `get_config`, `get_sources`, `reconfigure`
+  - `set_source`, `get_active_source`, `open_clips_dir`
   - `list_clips`, `connection_info`, `reveal_clip`
+- Settings: la lista de fuentes es seleccionable ("Usar esta fuente"); la activa aparece marcada y el dashboard muestra su resolución.
 - Cada comando IPC usa `one_shot` con un `sequence_id` atómico.
 - Polling de estado cada 1.5 s; biblioteca bajo demanda.
 - `Ctrl+Shift+F9` guarda un clip mientras el dashboard tiene el foco (hotkey global pendiente).
@@ -265,7 +277,9 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 - `.clip` (+ `.h264`) en lugar de MP4.
 - `clipcore-audio` es un stub (sin audio).
 - Fuentes de tipo `application` no soportadas por WGC todavia.
-- El pipeline sigue activo en `Ready`; `Reconfigure` no reinicia el encoder.
+- El pipeline sigue activo en `Ready` (consume CPU/GPU sin grabar al buffer).
+- Cambiar de fuente o de ajustes descarta el buffer; no hay transición suave entre fuentes.
+- Si la ventana elegida se cierra, WGC deja de entregar frames y el pipeline repite el último; no hay cambio automático a otra fuente ni aviso a la UI.
 - Hotkey solo dentro del WebView.
 - El motor no carga configuracion desde disco.
 - Sin instalador MSI/NSIS.

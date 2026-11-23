@@ -255,6 +255,13 @@ kbd {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 10px;
 }
+.source-row.active {
+  border-color: rgba(53, 212, 154, 0.35);
+  background: rgba(53, 212, 154, 0.05);
+}
+.source-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.badge.live { background: rgba(53, 212, 154, 0.14); color: var(--green); }
+.header-actions { display: flex; align-items: center; gap: 8px; }
 .source-name { font-weight: 500; font-size: 13px; }
 .source-kind { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.08em; }
 .kv { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 8px 0; border-bottom: 1px dashed var(--border-soft); }

@@ -12,7 +12,7 @@
 | M3 — Audio WASAPI | ⬜ Pendiente | Loopback + micrófono + audio por proceso. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
-| M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Pendiente: selector de fuente que reinicie el pipeline, reproductor de clips. |
+| M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Pendiente: reproductor de clips. |
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`, listado y borrado (API de storage). |
@@ -45,6 +45,23 @@
   - `clipcore-ipc/tests/pipe_roundtrip.rs` — Named Pipe real.
   - `clipcore-engine/tests/ipc_server.rs` — engine + pipe + guardado de archivo.
 - Repositorio limpio: `target/` deja de estar trackeado; `Cargo.lock` se mantiene versionado.
+
+## M6 — Selector de fuente y reinicio del pipeline (2026-11-23)
+
+- IPC aditivo (al final de `MessageType`): `SetSource { source_id }` → `EngineStatusResponse` / `ErrorResponse`; `GetActiveSource` → `ActiveSourceResponse { source_id, width, height }`. Helpers `set_source_request` y `get_active_source_request`.
+- Engine:
+  - `CaptureRunner` (trait) y `PipelineRunner` (WGC + MF en Windows); eventos etiquetados por generación y `forward_events` que descarta los obsoletos (ADR-009).
+  - `SetSource` valida y reinicia el pipeline; en `--simulated` solo valida el id contra los placeholders.
+  - `Reconfigure` reinicia el pipeline en modo real (antes no lo hacía).
+  - Cambiar de fuente o de ajustes vacía el buffer.
+  - Apagado ordenado: `shutdown_capture()` para y une el hilo.
+- Desktop: comandos `set_source`, `get_active_source`, `open_clips_dir`; lista de fuentes seleccionable ("Usar esta fuente") con la activa marcada; resolución activa en el dashboard; botón "Abrir carpeta de clips" en la biblioteca.
+- Tests nuevos:
+  - `clipcore-ipc`: roundtrip de `SetSource`, `GetActiveSource`, `ActiveSourceResponse` a través del framing; compatibilidad del JSON previo; rechazo de tipos desconocidos (+5).
+  - `clipcore-engine` unitarios: cambio de fuente en simulado, reinicio real con rechazo que conserva la fuente anterior, `Reconfigure` que reinicia y conserva el estado si falla, rechazo tras `Failed`, resolución activa y vaciado, descarte de eventos de generaciones anteriores (+6).
+  - `tests/ipc_source.rs`: E2E simulado por Named Pipe (`SetSource`, `GetConfig`, `GetActiveSource`, error por id desconocido).
+  - `tests/source_switch_real.rs`: captura real `monitor:0` → ventana de `GetSources` → clip guardado (skip con motivo si no hay WGC, ventana o frames).
+- `cargo test --workspace`: **106 tests pasan, 0 fallos** (incluye Named Pipe y WGC/MF reales).
 
 ## Pruebas ejecutadas
 

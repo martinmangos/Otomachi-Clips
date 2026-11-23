@@ -16,7 +16,7 @@ use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp}
 use clipcore_storage::StorageManager;
 use tracing::{error, info, warn};
 
-use crate::pipeline::PipelineEvent;
+use crate::pipeline::{CaptureRunner, PipelineEvent};
 
 /// Size of a simulated compressed frame (2 KiB). Real H.264 packets will vary.
 const SIMULATED_PACKET_BYTES: usize = 2048;
@@ -27,6 +27,15 @@ pub struct SavedClip {
     pub id: String,
     pub path: PathBuf,
     pub packet_count: usize,
+}
+
+/// The active capture source as reported by `GetActiveSource`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveSource {
+    pub source_id: String,
+    /// Resolution of the encoded stream; 0x0 until the first frame.
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Coordinates engine state, the replay buffer and clip persistence.
@@ -45,6 +54,8 @@ pub struct EngineService {
     codec_config: Option<Vec<u8>>,
     /// Resolution of the current encoded stream (real pipeline only).
     stream_resolution: Option<(u32, u32)>,
+    /// Owner of the real capture pipeline (`attach_capture_runner`).
+    runner: Option<Box<dyn CaptureRunner>>,
 }
 
 impl EngineService {
@@ -81,16 +92,106 @@ impl EngineService {
             capture_source_id: "monitor:0".to_string(),
             codec_config: None,
             stream_resolution: None,
+            runner: None,
         })
     }
 
     /// Marks this service as fed by the real capture pipeline for `source_id`.
     ///
     /// Enables real source enumeration, `.h264` export and the real stream
-    /// resolution in clip metadata.
+    /// resolution in clip metadata. Does not start a pipeline by itself; use
+    /// [`Self::attach_capture_runner`] for that.
     pub fn set_real_pipeline(&mut self, source_id: &str) {
         self.real_pipeline = true;
         self.capture_source_id = source_id.to_string();
+    }
+
+    /// Gives the service control of the real capture pipeline and enables
+    /// real-pipeline mode. The pipeline starts with the next [`Self::set_source`]
+    /// (or [`Self::reconfigure`]).
+    pub fn attach_capture_runner(&mut self, runner: Box<dyn CaptureRunner>) {
+        self.real_pipeline = true;
+        self.runner = Some(runner);
+    }
+
+    /// Generation of the running pipeline; 0 when no runner is attached.
+    /// Pipeline events tagged with any other generation are stale.
+    pub fn capture_generation(&self) -> u64 {
+        self.runner.as_ref().map_or(0, |r| r.generation())
+    }
+
+    /// Stops the real capture pipeline (process shutdown). Idempotent.
+    pub fn shutdown_capture(&mut self) {
+        if let Some(runner) = self.runner.as_mut() {
+            runner.stop();
+        }
+    }
+
+    /// Active capture source and the resolution of its encoded stream.
+    pub fn active_source(&self) -> ActiveSource {
+        let (width, height) = self.stream_resolution.unwrap_or((0, 0));
+        ActiveSource {
+            source_id: self.capture_source_id.clone(),
+            width,
+            height,
+        }
+    }
+
+    /// Switches the capture source.
+    ///
+    /// With the real pipeline the source is validated and the pipeline is
+    /// restarted; if that fails the previous source keeps running and the
+    /// error is returned. In simulated mode the id only has to be one of the
+    /// placeholder sources from [`Self::sources`].
+    ///
+    /// The replay buffer is cleared: packets from different sources (or
+    /// different resolutions) must not end up in the same clip.
+    pub fn set_source(&mut self, source_id: &str) -> Result<(), ClipCoreError> {
+        if self.state == EngineState::Failed {
+            return Err(ClipCoreError::State(TransitionError {
+                from: self.state,
+                to: EngineState::Ready,
+            }));
+        }
+        let source_id = source_id.trim();
+        if source_id.is_empty() {
+            return Err(ClipCoreError::Capture("source id is empty".into()));
+        }
+
+        if self.real_pipeline {
+            let (fps, bitrate) = (self.config.target_fps, self.config.target_bitrate_kbps);
+            self.restart_pipeline(source_id, fps, bitrate)?;
+        } else if !self.sources().iter().any(|s| s.id == source_id) {
+            return Err(ClipCoreError::Capture(format!(
+                "unknown capture source: {source_id}"
+            )));
+        }
+
+        self.capture_source_id = source_id.to_string();
+        self.reset_stream();
+        info!(source = source_id, "capture source changed");
+        Ok(())
+    }
+
+    /// Restarts the real pipeline. Returns `Ok(false)` when no runner is
+    /// attached (simulated mode or tests).
+    fn restart_pipeline(
+        &mut self,
+        source_id: &str,
+        fps: u32,
+        bitrate_kbps: u32,
+    ) -> Result<bool, ClipCoreError> {
+        match self.runner.as_mut() {
+            Some(runner) => runner.restart(source_id, fps, bitrate_kbps).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Forgets the state of the previous encoded stream and drops its packets.
+    fn reset_stream(&mut self) {
+        self.replay.clear();
+        self.stream_resolution = None;
+        self.codec_config = None;
     }
 
     /// Current state.
@@ -434,6 +535,11 @@ impl EngineService {
     }
 
     /// Apply new FPS/bitrate settings at runtime.
+    ///
+    /// With the real pipeline the encoder runs with fixed settings, so the
+    /// pipeline is restarted with the new values and the buffer is cleared
+    /// (the new stream restarts its timestamps). On failure the previous
+    /// settings and pipeline stay in place.
     pub fn reconfigure(&mut self, fps: u32, bitrate_kbps: u32) -> Result<(), ClipCoreError> {
         if fps == 0 || fps > 240 {
             return Err(ClipCoreError::Config(
@@ -449,6 +555,21 @@ impl EngineService {
         let was_capturing = self.is_recording();
         if was_capturing {
             self.transition(EngineState::Reconfiguring)?;
+        }
+
+        let source_id = self.capture_source_id.clone();
+        match self.restart_pipeline(&source_id, fps, bitrate_kbps) {
+            Ok(restarted) => {
+                if restarted {
+                    self.reset_stream();
+                }
+            }
+            Err(err) => {
+                if was_capturing {
+                    self.transition(EngineState::Capturing)?;
+                }
+                return Err(err);
+            }
         }
 
         self.config.target_fps = fps;
@@ -632,6 +753,178 @@ mod tests {
 
         assert!(service.reconfigure(0, 20_000).is_err());
         assert!(service.reconfigure(60, 10).is_err());
+    }
+
+    /// (source_id, fps, bitrate_kbps) of every accepted restart.
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, u32, u32)>>>;
+
+    struct FakeRunner {
+        calls: Calls,
+        generation: u64,
+        fail_source: Option<String>,
+        fail_bitrate: Option<u32>,
+    }
+
+    impl CaptureRunner for FakeRunner {
+        fn restart(
+            &mut self,
+            source_id: &str,
+            fps: u32,
+            bitrate_kbps: u32,
+        ) -> Result<(), ClipCoreError> {
+            if self.fail_source.as_deref() == Some(source_id)
+                || self.fail_bitrate == Some(bitrate_kbps)
+            {
+                return Err(ClipCoreError::Capture(format!("refused {source_id}")));
+            }
+            self.calls
+                .lock()
+                .unwrap()
+                .push((source_id.to_string(), fps, bitrate_kbps));
+            self.generation += 1;
+            Ok(())
+        }
+        fn generation(&self) -> u64 {
+            self.generation
+        }
+        fn stop(&mut self) {}
+    }
+
+    fn fake_runner(
+        calls: &Calls,
+        fail_source: Option<&str>,
+        fail_bitrate: Option<u32>,
+    ) -> Box<FakeRunner> {
+        Box::new(FakeRunner {
+            calls: calls.clone(),
+            generation: 0,
+            fail_source: fail_source.map(str::to_string),
+            fail_bitrate,
+        })
+    }
+
+    fn small_config() -> EngineConfig {
+        let mut config = EngineConfig::default();
+        config.replay_duration_seconds = 5;
+        config.target_fps = 30;
+        config
+    }
+
+    #[test]
+    fn set_source_simulated_validates_and_clears_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+        assert!(service.status().buffer_usage_percent > 0.0);
+
+        service.set_source("window:desktop").unwrap();
+        assert_eq!(service.ipc_config().capture_source_id, "window:desktop");
+        assert_eq!(service.status().buffer_usage_percent, 0.0);
+        assert_eq!(service.active_source().source_id, "window:desktop");
+
+        assert!(service.set_source("monitor:9").is_err());
+        assert!(service.set_source("   ").is_err());
+        assert_eq!(service.active_source().source_id, "window:desktop");
+    }
+
+    #[test]
+    fn set_source_real_restarts_and_keeps_previous_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, Some("window:99"), None));
+
+        service.set_source("monitor:1").unwrap();
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &[("monitor:1".to_string(), 30, 16_000)]
+        );
+        assert_eq!(service.capture_generation(), 1);
+        assert_eq!(service.ipc_config().capture_source_id, "monitor:1");
+
+        assert!(service.set_source("window:99").is_err());
+        assert_eq!(service.ipc_config().capture_source_id, "monitor:1");
+        assert_eq!(service.capture_generation(), 1);
+    }
+
+    #[test]
+    fn reconfigure_restarts_real_pipeline_and_keeps_state_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, Some(1_234)));
+        service.set_source("monitor:0").unwrap();
+        service.start_replay().unwrap();
+
+        service.reconfigure(60, 8_000).unwrap();
+        assert_eq!(
+            calls.lock().unwrap().last().unwrap(),
+            &("monitor:0".to_string(), 60, 8_000)
+        );
+        assert_eq!(service.status().fps, 60);
+        assert_eq!(service.state(), EngineState::Capturing);
+
+        // Refused restart: settings unchanged, still capturing.
+        assert!(service.reconfigure(30, 1_234).is_err());
+        assert_eq!(service.status().fps, 60);
+        assert_eq!(service.status().bitrate_kbps, 8_000);
+        assert_eq!(service.state(), EngineState::Capturing);
+    }
+
+    #[test]
+    fn set_source_rejected_after_fatal_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.start_replay().unwrap();
+        service.fail("boom");
+        assert!(service.set_source("window:desktop").is_err());
+    }
+
+    #[test]
+    fn active_source_reports_stream_resolution() {
+        use clipcore_encoder::EncodedPacket;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.set_real_pipeline("monitor:0");
+        assert_eq!(
+            service.active_source(),
+            ActiveSource {
+                source_id: "monitor:0".into(),
+                width: 0,
+                height: 0
+            }
+        );
+
+        service.handle_pipeline_event(PipelineEvent::Stream(crate::pipeline::StreamInfo {
+            width: 1280,
+            height: 720,
+            codec_config: None,
+            backend: "test".into(),
+        }));
+        assert_eq!(
+            (
+                service.active_source().width,
+                service.active_source().height
+            ),
+            (1280, 720)
+        );
+
+        // Packets of the old stream must not survive a source switch.
+        service.start_replay().unwrap();
+        service.handle_pipeline_event(PipelineEvent::Packet(EncodedPacket {
+            pts_ns: 0,
+            duration: Duration::from_millis(33),
+            data: vec![0, 0, 0, 1, 0x65],
+            is_keyframe: true,
+        }));
+        assert!(service.status().buffer_usage_percent > 0.0);
+        service.set_source("window:desktop").unwrap();
+        assert_eq!(service.status().buffer_usage_percent, 0.0);
+        assert_eq!(service.active_source().width, 0);
     }
 
     #[test]
