@@ -8,7 +8,7 @@
 | M1 — Captura real de video | ⬜ Pendiente | Requiere Windows + GPU |
 | M2 — Codificación H.264 | ⬜ Pendiente | |
 | M3 — Audio WASAPI | ⬜ Pendiente | |
-| M4 — Replay buffer | ⬜ Pendiente | |
+| M4 — Replay buffer | ✅ Completo | Circular compressed buffer, temporal index (Timestamp), eviction policies (FIFO/Age), snapshot/export logic, 11 unit tests |
 | M5 — Engine persistente e IPC | ⬜ Pendiente | |
 | M6 — UI GPUI | ⬜ Pendiente | |
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
@@ -27,7 +27,8 @@
 ## Pruebas ejecutadas
 - ✅ Rust 1.100.0, cargo 1.100.0 instalados (CachyOS Linux x86_64)
 - ✅ `cargo check -p clipcore-common` → compila sin errores
-- ⬜ `cargo test -p clipcore-common` → pendiente de escribir tests
+- ✅ `cargo test -p clipcore-common` → 32 tests pasan (state transitions, labels, config validation, encoder caps, Serde round-trip)
+- ✅ `cargo test -p clipcore-replay` → 11 tests pasan (buffer ops, eviction FIFO/Age, snapshot/export, packet size limits)
 
 ## Bloqueos actuales
 - No hay GPU real de Windows disponible para validar captura/WGC/Media Foundation.
@@ -42,4 +43,4 @@
 - **ADR-005:** IPC = Named Pipes + Serde, protocolo versionado.
 
 ## Próxima acción concreta
-Crear unit tests para `clipcore-common` (EngineState transitions, CaptureSource label, config validation) y commit.
+Implementar `crates/clipcore-ipc/src/lib.rs` — protocolo de mensajes tipados (GetEngineStatus, StartReplay, SaveReplay), Serde serialization y Named Pipe framing.

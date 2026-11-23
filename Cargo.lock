@@ -154,6 +154,7 @@ version = "0.0.0"
 dependencies = [
  "clipcore-common",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
