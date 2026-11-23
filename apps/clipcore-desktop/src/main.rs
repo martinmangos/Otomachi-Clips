@@ -14,7 +14,7 @@ use clipcore_ipc::{
     get_config_request, get_engine_status_request, get_sources_request, reconfigure_request,
     save_replay_request, set_source_request, stop_capture_request,
 };
-use clipcore_storage::{StorageManager, default_clip_dir, default_db_path};
+use clipcore_storage::{StorageManager, default_clip_dir, default_config_path, default_db_path};
 use serde::Serialize;
 use tauri::State;
 
@@ -27,6 +27,7 @@ fn next_sequence() -> u64 {
 struct AppState {
     pipe_name: String,
     db_path: PathBuf,
+    config_path: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,6 +40,10 @@ struct SavedClipDto {
 struct EngineConnectionInfo {
     pipe_name: String,
     database: String,
+    /// Engine config file, shown in Settings. Computed locally with the same
+    /// default as the engine; if the engine runs with `--config`, set
+    /// `CLIPCORE_CONFIG` to the same path for the dashboard.
+    config_path: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -194,6 +199,7 @@ fn connection_info(state: State<'_, AppState>) -> EngineConnectionInfo {
     EngineConnectionInfo {
         pipe_name: state.pipe_name.clone(),
         database: state.db_path.to_string_lossy().into_owned(),
+        config_path: state.config_path.to_string_lossy().into_owned(),
     }
 }
 
@@ -230,9 +236,16 @@ fn main() {
     let db_path = std::env::var("CLIPCORE_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_db_path());
+    let config_path = std::env::var("CLIPCORE_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| default_config_path());
 
     tauri::Builder::default()
-        .manage(AppState { pipe_name, db_path })
+        .manage(AppState {
+            pipe_name,
+            db_path,
+            config_path,
+        })
         .invoke_handler(tauri::generate_handler![
             engine_status,
             start_replay,

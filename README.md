@@ -47,12 +47,37 @@ El motor arranca la captura automáticamente. El dashboard se conecta por el pip
 --no-autostart        Do not start replay capture on launch
 --source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)
 --simulated           Use the simulated packet ticker (no real capture/encode)
+--config <PATH>       Engine config file (default: %APPDATA%\ClipCore\config.toml)
 ```
 
 Variables de entorno del dashboard:
 
 - `CLIPCORE_PIPE` — pipe alternativo.
 - `CLIPCORE_DB` — ruta alternativa a `clips.db`.
+- `CLIPCORE_CONFIG` — ruta del `config.toml` que se muestra en Ajustes (si el motor usa `--config`).
+
+### Configuración persistente
+
+El motor lee `config.toml` al arrancar. Prioridad: CLI > archivo > valores por defecto. Los cambios de fps, bitrate y fuente hechos desde el dashboard se guardan en ese archivo, así que sobreviven a un reinicio. Si el archivo no es válido, se renombra a `config.toml.bak` y el motor arranca con los valores por defecto. Detalle en `docs/adr/014-persistent-config.md`.
+
+Ejemplo real (salida del motor tras `Reconfigure` 30/9000 y `SetSource window:desktop`):
+
+```toml
+# ClipCore engine configuration.
+# Written by clipcore-engine when settings change over IPC; comments are not kept.
+
+replay_duration_seconds = 60
+replay_mode = "Auto"
+encoding_resolution = "1920x1080"
+target_fps = 30
+target_bitrate_kbps = 9000
+quality_preset = "Balanced"
+hotkey_save = "Ctrl+Shift+F9"
+capture_source_id = "window:desktop"
+audio_enabled = true
+```
+
+`output_dir` solo aparece si se ha configurado; sin él se usa la carpeta de clips por defecto.
 
 ## Qué funciona hoy
 
@@ -61,7 +86,7 @@ Variables de entorno del dashboard:
 - Transporte real sobre Named Pipes de Windows con servidor y cliente async (`clipcore-ipc::transport`).
 - Motor con máquina de estados, pipeline real WGC + H.264 (o ticker simulado con `--simulated`), guardado de clips y SQLite (`clipcore-engine`).
 - Dashboard Tauri 2 con estado en vivo, buffer, guardado, biblioteca, ajustes y fuentes (`clipcore-desktop`).
-- 73 tests pasando en Windows.
+- 181 tests pasando en Windows (`cargo test --workspace`).
 
 ## Limitaciones actuales
 
@@ -107,7 +132,7 @@ docs/                  Arquitectura, ADRs, estado
 | M7 — Multi-GPU | ⬜ |
 | M8 — Performance Governor | ✅ |
 | M9 — Biblioteca SQLite | ✅ |
-| M10 — Calidad de producto / instalador | ⬜ |
+| M10 — Calidad de producto / instalador | 🟡 configuración TOML persistente (ADR-014); faltan instalador y hotkey global |
 
 ## Documentación
 

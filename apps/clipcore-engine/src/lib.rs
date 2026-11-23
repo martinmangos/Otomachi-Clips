@@ -128,6 +128,7 @@ mod tests {
             performance_governor: clipcore_common::performance::PerformanceGovernor::new(
                 70.0, 90.0, 10.0,
             ),
+            ..EngineConfig::default()
         };
 
         let mut engine = Engine::new(config);

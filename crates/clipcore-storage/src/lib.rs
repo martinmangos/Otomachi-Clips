@@ -23,6 +23,22 @@ pub fn default_db_path() -> PathBuf {
     default_clip_dir().join("clips.db")
 }
 
+/// Default engine configuration file.
+///
+/// Windows: `%APPDATA%\ClipCore\config.toml`
+/// Other platforms: `$HOME/.config/ClipCore/config.toml` (`APPDATA` is unset there).
+pub fn default_config_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|home| PathBuf::from(home).join("AppData").join("Roaming"))
+        })
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("ClipCore").join("config.toml")
+}
+
 /// Manages persistence of clip metadata using SQLite.
 pub struct StorageManager {
     db_path: String,
@@ -176,5 +192,20 @@ mod tests {
         manager.delete_clip("test-uuid").await.unwrap();
         let clips_after = manager.list_clips().await.unwrap();
         assert_eq!(clips_after.len(), 0);
+    }
+
+    #[test]
+    fn default_config_path_is_clipcore_config_toml() {
+        let path = default_config_path();
+        assert_eq!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some("config.toml")
+        );
+        assert_eq!(
+            path.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some("ClipCore")
+        );
     }
 }

@@ -57,6 +57,9 @@ pub struct EngineService {
     stream_resolution: Option<(u32, u32)>,
     /// Owner of the real capture pipeline (`attach_capture_runner`).
     runner: Option<Box<dyn CaptureRunner>>,
+    /// File that receives the config after successful IPC changes. `None`
+    /// disables saving (see [`Self::set_config_path`]).
+    config_path: Option<PathBuf>,
 }
 
 impl EngineService {
@@ -64,6 +67,7 @@ impl EngineService {
     pub fn new(config: EngineConfig, output_dir: impl AsRef<Path>) -> Result<Self, ClipCoreError> {
         config.validate()?;
 
+        let capture_source_id = config.capture_source_id.clone();
         let output_dir = output_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&output_dir).map_err(|e| {
             ClipCoreError::Storage(format!(
@@ -90,11 +94,32 @@ impl EngineService {
             output_dir,
             frame_index: 0,
             real_pipeline: false,
-            capture_source_id: "monitor:0".to_string(),
+            capture_source_id,
             codec_config: None,
             stream_resolution: None,
             runner: None,
+            config_path: None,
         })
+    }
+
+    /// Sets the file that receives the config after successful IPC changes
+    /// (`Reconfigure`, `SetSource`). `None` disables saving.
+    pub fn set_config_path(&mut self, path: Option<PathBuf>) {
+        self.config_path = path;
+    }
+
+    /// Writes the current config to the configured file, if any.
+    ///
+    /// Called by the IPC layer after a change was applied. A failed write is
+    /// logged and does not affect the request: the change is already live.
+    pub fn persist_config(&self) {
+        let Some(path) = self.config_path.as_deref() else {
+            return;
+        };
+        match self.config.save(path) {
+            Ok(()) => info!(config = %path.display(), "engine config saved"),
+            Err(err) => warn!(config = %path.display(), "failed to save engine config: {err}"),
+        }
     }
 
     /// Marks this service as fed by the real capture pipeline for `source_id`.
@@ -105,6 +130,7 @@ impl EngineService {
     pub fn set_real_pipeline(&mut self, source_id: &str) {
         self.real_pipeline = true;
         self.capture_source_id = source_id.to_string();
+        self.config.capture_source_id = source_id.to_string();
     }
 
     /// Gives the service control of the real capture pipeline and enables
@@ -169,6 +195,7 @@ impl EngineService {
         }
 
         self.capture_source_id = source_id.to_string();
+        self.config.capture_source_id = source_id.to_string();
         self.reset_stream();
         info!(source = source_id, "capture source changed");
         Ok(())
@@ -1093,5 +1120,45 @@ mod tests {
         let packets = vec![pkt(0, true, vec![0, 0, 0, 1, 0x65, 1])];
         assert!(write_mp4_file(&path, 640, 360, &[0, 0, 0, 1, 0x65], &packets).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn persist_config_saves_live_settings_only_when_path_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+
+        // No path configured: nothing is written.
+        service.reconfigure(50, 9_000).unwrap();
+        service.persist_config();
+        assert!(!config_path.exists());
+
+        service.set_config_path(Some(config_path.clone()));
+        service.set_source("window:desktop").unwrap();
+        service.reconfigure(60, 12_000).unwrap();
+        service.persist_config();
+
+        let (saved, _) = EngineConfig::load_or_default(&config_path).unwrap();
+        assert_eq!(saved.target_fps, 60);
+        assert_eq!(saved.target_bitrate_kbps, 12_000);
+        assert_eq!(saved.capture_source_id, "window:desktop");
+    }
+
+    #[test]
+    fn rejected_source_keeps_persisted_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.set_source("window:desktop").unwrap();
+        assert!(service.set_source("monitor:9").is_err());
+        assert_eq!(service.config().capture_source_id, "window:desktop");
+    }
+
+    #[test]
+    fn new_takes_initial_source_from_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = small_config();
+        config.capture_source_id = "window:desktop".to_string();
+        let service = EngineService::new(config, dir.path()).unwrap();
+        assert_eq!(service.active_source().source_id, "window:desktop");
     }
 }

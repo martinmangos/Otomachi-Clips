@@ -199,6 +199,7 @@ async function refreshConnectionInfo() {
     $("pipe-label").textContent = info.pipe_name;
     $("info-pipe").textContent = info.pipe_name;
     $("info-db").textContent = info.database;
+    $("info-config").textContent = info.config_path;
   } catch {
     // ignore
   }

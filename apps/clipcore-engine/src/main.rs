@@ -3,36 +3,40 @@
 //! Runs the capture/replay service and exposes it to the desktop app over a
 //! Windows Named Pipe (`\\.\pipe\clipcore-engine` by default).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use clipcore_common::EngineConfig;
+use clipcore_common::{EngineConfig, LoadOutcome};
 use clipcore_engine::pipeline::{PipelineRunner, forward_events};
 use clipcore_engine::server;
 use clipcore_engine::service::EngineService;
 use clipcore_ipc::transport::DEFAULT_PIPE_NAME;
-use clipcore_storage::default_clip_dir;
+use clipcore_storage::{default_clip_dir, default_config_path};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 struct Args {
     pipe_name: String,
-    output_dir: PathBuf,
+    /// `--output-dir`; overrides the config file for this session.
+    output_dir: Option<PathBuf>,
     autostart: bool,
-    /// Capture source spec: `monitor:N` or `window:TITLE`.
-    source: String,
+    /// `--source` (`monitor:N` or `window:TITLE`); overrides the config file for this session.
+    source: Option<String>,
     /// Use the simulated ticker instead of the real WGC + Media Foundation pipeline.
     simulated: bool,
+    /// `--config`; default `%APPDATA%\ClipCore\config.toml`.
+    config_path: PathBuf,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         pipe_name: DEFAULT_PIPE_NAME.to_string(),
-        output_dir: default_clip_dir(),
+        output_dir: None,
         autostart: true,
-        source: "monitor:0".to_string(),
+        source: None,
         simulated: false,
+        config_path: default_config_path(),
     };
 
     let mut iter = std::env::args().skip(1);
@@ -42,24 +46,29 @@ fn parse_args() -> Result<Args, String> {
                 args.pipe_name = iter.next().ok_or("--pipe requires a value")?;
             }
             "--output-dir" => {
-                args.output_dir =
-                    PathBuf::from(iter.next().ok_or("--output-dir requires a value")?);
+                args.output_dir = Some(PathBuf::from(
+                    iter.next().ok_or("--output-dir requires a value")?,
+                ));
             }
             "--no-autostart" => args.autostart = false,
             "--source" => {
-                args.source = iter.next().ok_or("--source requires a value")?;
+                args.source = Some(iter.next().ok_or("--source requires a value")?);
             }
             "--simulated" => args.simulated = true,
+            "--config" => {
+                args.config_path = PathBuf::from(iter.next().ok_or("--config requires a value")?);
+            }
             "--help" | "-h" => {
                 println!(
                     "clipcore-engine {}\n\n\
                      USAGE:\n    clipcore-engine [OPTIONS]\n\n\
                      OPTIONS:\n    \
                      --pipe <NAME>         Named Pipe name (default: {DEFAULT_PIPE_NAME})\n    \
-                     --output-dir <PATH>   Clip library directory (default: %USERPROFILE%\\Videos\\ClipCore)\n    \
+                     --output-dir <PATH>   Clip library directory (default: config file, else %USERPROFILE%\\Videos\\ClipCore)\n    \
                      --no-autostart        Do not start replay capture on launch\n    \
-                     --source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)\n    \
+                     --source <SRC>        Capture source: monitor:N | window:TITLE (default: config file, else monitor:0)\n    \
                      --simulated           Use the simulated packet ticker (no real capture/encode)\n    \
+                     --config <PATH>       Engine config file (default: %APPDATA%\\ClipCore\\config.toml)\n    \
                      -h, --help            Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -86,21 +95,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         message
     })?;
 
+    // Priority: command line > config file > built-in defaults.
+    let (config, persist_path) = load_config(&args.config_path);
+    let output_dir = args
+        .output_dir
+        .clone()
+        .or_else(|| config.output_dir.clone())
+        .unwrap_or_else(default_clip_dir);
+    let source = args
+        .source
+        .clone()
+        .unwrap_or_else(|| config.capture_source_id.clone());
+
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        output = %args.output_dir.display(),
+        output = %output_dir.display(),
         "starting ClipCore engine"
     );
 
-    let config = EngineConfig::default();
-    let mut service = EngineService::new(config, &args.output_dir)?;
+    let mut service = EngineService::new(config, &output_dir)?;
+    service.set_config_path(persist_path);
 
     // Real pipeline (default): the service owns it; its events come back over `events`.
     let mut events = None;
     if !args.simulated {
         let (tx, rx) = tokio::sync::mpsc::channel(512);
         service.attach_capture_runner(Box::new(PipelineRunner::new(tx)));
-        service.set_source(&args.source)?;
+        match service.set_source(&source) {
+            Ok(()) => {}
+            // A bad source from the config file must not stop the engine.
+            Err(err) if args.source.is_none() => {
+                warn!(source = %source, "configured capture source unavailable, using monitor:0: {err}");
+                service.set_source("monitor:0")?;
+            }
+            Err(err) => return Err(err.into()),
+        }
         events = Some(rx);
     }
     if args.autostart {
@@ -142,4 +171,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     service.lock().await.shutdown_capture();
     warn!("engine stopped");
     Ok(())
+}
+
+/// Reads the engine config file and returns the path IPC changes are saved to.
+///
+/// A file that cannot be read is not overwritten later, so saving is disabled
+/// (`None`) in that case. Corrupt files are moved aside by the loader.
+fn load_config(path: &Path) -> (EngineConfig, Option<PathBuf>) {
+    match EngineConfig::load_or_default(path) {
+        Ok((config, LoadOutcome::Loaded)) => {
+            info!(config = %path.display(), "engine config loaded");
+            (config, Some(path.to_path_buf()))
+        }
+        Ok((config, LoadOutcome::Missing)) => {
+            info!(config = %path.display(), "no engine config file, using defaults");
+            (config, Some(path.to_path_buf()))
+        }
+        Ok((config, LoadOutcome::Recovered { backup, reason })) => {
+            warn!(
+                config = %path.display(),
+                backup = %backup.display(),
+                "invalid engine config moved aside, using defaults: {reason}"
+            );
+            (config, Some(path.to_path_buf()))
+        }
+        Err(err) => {
+            warn!(config = %path.display(), "cannot read engine config, using defaults without saving: {err}");
+            (EngineConfig::default(), None)
+        }
+    }
 }
