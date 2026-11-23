@@ -53,7 +53,10 @@ pub struct AudioStreamInfo {
 pub struct StreamInfo {
     pub width: u32,
     pub height: u32,
-    /// SPS/PPS (Annex-B) if the encoder exposes it.
+    /// Codec of the packets (ADR-021); decides the MP4 sample entry.
+    pub codec: clipcore_common::Codec,
+    /// Codec config (H.264 SPS/PPS, HEVC VPS/SPS/PPS in Annex-B, or the AV1
+    /// sequence header OBU) if the encoder exposes it.
     pub codec_config: Option<Vec<u8>>,
     /// Encoder backend name (e.g. "H264 Encoder MFT").
     pub backend: String,
@@ -947,12 +950,15 @@ mod win {
                         );
                         drain_and_send(&mut old, tx, stop, stats);
                     }
+                    // Phase B: the codec will come from the config.
+                    let codec = clipcore_common::Codec::H264;
                     let enc = MfH264Encoder::new(EncoderSettings {
                         width: h.width,
                         height: h.height,
                         fps: config.fps,
                         bitrate_kbps: config.bitrate_kbps,
                         gop_frames: config.fps,
+                        codec,
                     })?;
                     if let Err(message) = check_encoder_allowed(
                         enc.backend_name(),
@@ -967,6 +973,7 @@ mod win {
                     let info = StreamInfo {
                         width: h.width,
                         height: h.height,
+                        codec,
                         codec_config: clipcore_encoder::VideoEncoder::codec_config(&enc)
                             .map(<[u8]>::to_vec),
                         backend: enc.backend_name().to_string(),

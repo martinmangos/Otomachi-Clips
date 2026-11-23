@@ -132,7 +132,7 @@ pub fn build_avcc(codec_config: &[u8]) -> Result<Vec<u8>, ClipCoreError> {
     Ok(out)
 }
 
-fn push_len_prefixed(out: &mut Vec<u8>, nal: &[u8]) -> Result<(), ClipCoreError> {
+pub(crate) fn push_len_prefixed(out: &mut Vec<u8>, nal: &[u8]) -> Result<(), ClipCoreError> {
     let len = u16::try_from(nal.len())
         .map_err(|_| ClipCoreError::Media("parameter set too large for avcC".into()))?;
     out.extend_from_slice(&len.to_be_bytes());
@@ -162,7 +162,7 @@ fn high_profile_fields(sps: &[u8]) -> Result<(u8, u8, u8), ClipCoreError> {
 }
 
 /// Removes emulation-prevention bytes (`00 00 03` → `00 00`).
-fn unescape_rbsp(payload: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape_rbsp(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload.len());
     let mut zeros = 0usize;
     for &byte in payload {
@@ -177,25 +177,34 @@ fn unescape_rbsp(payload: &[u8]) -> Vec<u8> {
 }
 
 /// MSB-first bit reader with Exp-Golomb support.
-struct BitReader<'a> {
+pub(crate) struct BitReader<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
 
-    fn bit(&mut self) -> Option<u32> {
+    pub(crate) fn bit(&mut self) -> Option<u32> {
         let byte = *self.data.get(self.pos / 8)?;
         let value = (byte >> (7 - self.pos % 8)) & 1;
         self.pos += 1;
         Some(u32::from(value))
     }
 
+    /// Reads `n <= 32` bits as an unsigned integer.
+    pub(crate) fn bits(&mut self, n: u32) -> Option<u32> {
+        let mut v = 0u64;
+        for _ in 0..n {
+            v = (v << 1) | u64::from(self.bit()?);
+        }
+        u32::try_from(v).ok()
+    }
+
     /// Unsigned Exp-Golomb code `ue(v)`.
-    fn ue(&mut self) -> Option<u32> {
+    pub(crate) fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0u32;
         while self.bit()? == 0 {
             zeros += 1;

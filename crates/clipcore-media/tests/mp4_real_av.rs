@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use clipcore_capture::CapturedFrame;
+use clipcore_common::Codec;
 use clipcore_common::capture::FrameMeta;
 use clipcore_encoder::{EncodedAudioPacket, EncodedPacket, VideoEncoder};
 use clipcore_encoder_win::{AacEncoder, EncoderSettings, MfH264Encoder};
@@ -118,6 +119,7 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
         fps: FPS,
         bitrate_kbps: 2000,
         gop_frames: FPS,
+        codec: Codec::H264,
     };
     let mut video = match MfH264Encoder::new(settings) {
         Ok(e) => e,

@@ -38,6 +38,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - ❌ Zero-copy: copia GPU→CPU (`clipcore-capture-win/src/lib.rs:500`) + `bgra_to_nv12` en CPU (`clipcore-encoder-win/src/lib.rs:228`). Cuello de botella probable (~10–20 fps reales a 1080p en tests).
 - 🟡 `EncoderCapabilities` existe (`clipcore-common/src/encoder.rs:55`) pero solo se usa en tests.
 - 🟡 Presets de calidad: `QualityPreset` sin efecto en el encoder.
+- 🟡 Códecs (§7): HEVC y AV1 por Media Foundation + MP4 (`hvc1`/`av01`, ADR-021), solo en crates; el engine sigue en H.264 (falta config/IPC/UI). HEVC verificado con NVIDIA; AV1, AMD e Intel sin verificar.
 - 🟡 GOP fijo a 1 s, no configurable.
 - ❌ HDR (detección/aviso), fallback DXGI Desktop Duplication.
 - 🟡 Device lost / access lost: recuperación por reinicio del pipeline (backoff 1-16 s, 5 intentos, ADR-020); sin detección específica de DXGI (cualquier `Fatal` se trata igual) ni prueba con hardware real.
@@ -73,7 +74,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - ❌ Publicación atómica de clips (se escribe directo al destino, `service.rs:614`, `:834`).
 - ❌ Detección de disco lleno / límite de espacio.
 - ❌ Logs a archivo (solo stdout).
-- 🟡 Metadatos: faltan juego, códec, pistas de audio, etiquetas.
+- 🟡 Metadatos: faltan juego, códec (el `StreamInfo` ya lo lleva, ADR-021), pistas de audio, etiquetas.
 
 ## Calidad, distribución y documentación (§21, §23–§25, §32)
 - ❌ CI (`.github/workflows/` vacío); clippy sin verificar.

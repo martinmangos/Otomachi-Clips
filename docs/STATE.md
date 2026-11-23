@@ -251,6 +251,11 @@ Bugs resueltos:
 - **ADR-020:** un `Fatal` del pipeline real pasa a `Recovering` y reinicia el pipeline (mismo origen/config) tras 1, 2, 4, 8, 16 s; éxito = nuevo `Stream`, vuelve a `Capturing`/`Ready` (en pausa) y limpia `last_error` y buffers. Tras 5 fallos: `Failed` con "Capture failed and could not recover after 5 attempts: ...". `SetSource`/`Reconfigure` cancelan reintentos y sacan de `Failed`.
 - No verificado: device lost real (no se puede provocar sin hardware); solo tests con `FakeRunner`.
 
+## Códecs HEVC y AV1 (fase A, 2026-11-23)
+- **ADR-021:** `MfVideoEncoder` (alias `MfH264Encoder`) con `EncoderSettings.codec` (`Codec::{H264,Hevc,Av1}` en `clipcore-common`, serde en minúsculas); `list_video_encoders(codec)`. HEVC/AV1 solo con MFT hardware (sin software: `Unsupported`). `Mp4Writer::new_with_codec` escribe `hvc1+hvcC` y `av01+av1C`; `StreamInfo.codec` llega hasta el muxer. El pipeline sigue fijo en H.264 (selección por config/IPC/UI = fase B).
+- Verificado en esta PC (RTX 3060): NVIDIA HEVC hardware → MP4 → `ffprobe` `codec_name=hevc`, 640x360, 60 frames; `ffmpeg` sin errores. Sin encoder AV1 (Ampere): tests omitidos con motivo.
+- No verificado: AV1 de extremo a extremo, AMD e Intel (HEVC/AV1). Reproducir HEVC en Windows requiere "HEVC Video Extensions".
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.

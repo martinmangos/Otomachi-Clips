@@ -10,7 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clipcore_common::{ClipCoreError, ClipMetadata, EngineConfig, EngineState, TransitionError};
+use clipcore_common::{
+    ClipCoreError, ClipMetadata, Codec, EngineConfig, EngineState, TransitionError,
+};
 use clipcore_ipc::{CaptureSourceInfo, EngineStatus, SourceKind};
 use clipcore_media::{AudioTrackConfig, Mp4Writer};
 use clipcore_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
@@ -88,8 +90,10 @@ pub struct EngineService {
     /// (`handle_pipeline_event`) instead of `record_tick`.
     real_pipeline: bool,
     capture_source_id: String,
-    /// SPS/PPS of the current encoded stream (real pipeline only).
+    /// Codec config of the current encoded stream (real pipeline only).
     codec_config: Option<Vec<u8>>,
+    /// Codec of the current encoded stream (real pipeline only).
+    stream_codec: Codec,
     /// Resolution of the current encoded stream (real pipeline only).
     stream_resolution: Option<(u32, u32)>,
     /// AAC track of the current pipeline, once its audio stream started.
@@ -148,6 +152,7 @@ impl EngineService {
             real_pipeline: false,
             capture_source_id,
             codec_config: None,
+            stream_codec: Codec::default(),
             stream_resolution: None,
             audio_config: None,
             encoder: None,
@@ -553,6 +558,7 @@ impl EngineService {
                 );
                 self.stream_resolution = Some(resolution);
                 self.codec_config = info.codec_config;
+                self.stream_codec = info.codec;
                 self.encoder = Some((info.backend, info.hardware));
                 if self.state == EngineState::Recovering
                     && self.recovery.as_ref().is_some_and(|r| r.awaiting_stream)
@@ -843,6 +849,7 @@ impl EngineService {
                 &mp4_path,
                 width,
                 height,
+                self.stream_codec,
                 codec_config,
                 &packets,
                 track.map(|config| (config, audio.as_slice())),
@@ -1094,6 +1101,7 @@ fn write_mp4_file(
     path: &Path,
     width: u32,
     height: u32,
+    codec: Codec,
     codec_config: &[u8],
     packets: &[CompressedPacket],
     audio: Option<(&AudioTrackConfig, &[CompressedPacket])>,
@@ -1103,8 +1111,13 @@ fn write_mp4_file(
         let file = std::fs::File::create(&part).map_err(|e| {
             ClipCoreError::Storage(format!("failed to create {}: {e}", part.display()))
         })?;
-        let mut writer =
-            Mp4Writer::new(std::io::BufWriter::new(file), width, height, codec_config)?;
+        let mut writer = Mp4Writer::new_with_codec(
+            std::io::BufWriter::new(file),
+            width,
+            height,
+            codec,
+            codec_config,
+        )?;
         let audio_frames: &[CompressedPacket] = match audio {
             Some((config, frames)) => {
                 writer.add_audio_track(config.clone())?;
@@ -1399,6 +1412,7 @@ mod tests {
         PipelineEvent::Stream(crate::pipeline::StreamInfo {
             width: 640,
             height: 360,
+            codec: clipcore_common::Codec::H264,
             codec_config: None,
             backend: "test".into(),
             hardware: true,
@@ -1604,6 +1618,7 @@ mod tests {
         service.handle_pipeline_event(PipelineEvent::Stream(crate::pipeline::StreamInfo {
             width: 1280,
             height: 720,
+            codec: clipcore_common::Codec::H264,
             codec_config: None,
             backend: "test".into(),
             hardware: true,
@@ -1723,6 +1738,7 @@ mod tests {
         service.handle_pipeline_event(PipelineEvent::Stream(crate::pipeline::StreamInfo {
             width: 640,
             height: 360,
+            codec: clipcore_common::Codec::H264,
             codec_config: Some(codec_config),
             backend: "test".into(),
             hardware: true,
@@ -1842,6 +1858,7 @@ mod tests {
             &path,
             640,
             360,
+            Codec::H264,
             &codec_config,
             &video,
             Some((&config, &audio)),
@@ -1853,7 +1870,16 @@ mod tests {
 
         // Without audio the same call writes a video-only file.
         let video_only = dir.path().join("v.mp4");
-        write_mp4_file(&video_only, 640, 360, &codec_config, &video, None).unwrap();
+        write_mp4_file(
+            &video_only,
+            640,
+            360,
+            Codec::H264,
+            &codec_config,
+            &video,
+            None,
+        )
+        .unwrap();
         let mp4 = std::fs::read(&video_only).unwrap();
         assert!(!has_bytes(&mp4, b"soun"));
     }
@@ -1883,7 +1909,18 @@ mod tests {
         let path = dir.path().join("bad.mp4");
         // Codec config without SPS/PPS: the muxer refuses and no file is left.
         let packets = vec![pkt(0, true, vec![0, 0, 0, 1, 0x65, 1])];
-        assert!(write_mp4_file(&path, 640, 360, &[0, 0, 0, 1, 0x65], &packets, None).is_err());
+        assert!(
+            write_mp4_file(
+                &path,
+                640,
+                360,
+                Codec::H264,
+                &[0, 0, 0, 1, 0x65],
+                &packets,
+                None
+            )
+            .is_err()
+        );
         assert!(!path.exists());
         assert!(!part_path(&path).exists());
     }

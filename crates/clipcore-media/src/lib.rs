@@ -1,12 +1,14 @@
 //! Muxing utilities and MP4 container handling.
 //!
-//! - [`mp4::Mp4Writer`]: pure-Rust H.264 → MP4 muxer (ISO/IEC 14496-12),
+//! - [`mp4::Mp4Writer`]: pure-Rust H.264/HEVC/AV1 → MP4 muxer (ISO/IEC 14496-12),
 //!   driven directly by `EncodedPacket`-style data (Annex-B access units,
 //!   nanosecond PTS). Used by the engine to export `.mp4` clips.
-//! - [`annexb`]: Annex-B NAL splitting and `avcC` construction.
+//! - [`annexb`], [`hevc`], [`av1`]: bitstream helpers and `avcC`/`hvcC`/`av1C` construction.
 //! - [`Muxer`] / [`MockMuxer`]: the original generic trait, unchanged.
 
 pub mod annexb;
+pub mod av1;
+pub mod hevc;
 pub mod mp4;
 
 pub use mp4::{AudioTrackConfig, Mp4Writer};

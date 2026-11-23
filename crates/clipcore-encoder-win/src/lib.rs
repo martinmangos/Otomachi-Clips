@@ -1,10 +1,12 @@
 //! Windows encoder backends.
 //!
-//! [`MfH264Encoder`] is an H.264 encoder on top of Media Foundation
-//! implementing the `VideoEncoder` contract of ADR-008 (PTS in nanoseconds,
-//! Annex-B output, `codec_config()` = SPS/PPS).
+//! [`MfVideoEncoder`] is an H.264 / HEVC / AV1 encoder on top of Media
+//! Foundation (ADR-021) implementing the `VideoEncoder` contract of ADR-008
+//! (PTS in nanoseconds, Annex-B output for H.264/HEVC and OBU temporal units
+//! for AV1, `codec_config()` = SPS/PPS, VPS/SPS/PPS or the AV1 sequence header).
+//! `MfH264Encoder` is the old name, kept as an alias.
 //!
-//! Backend selection ([`MfH264Encoder::with_preference`]):
+//! Backend selection ([`MfVideoEncoder::with_preference`]):
 //!
 //! 1. If hardware is preferred, the hardware H.264 MFTs (NVENC, AMF, QuickSync)
 //!    are tried in enumeration order. They are *asynchronous*: they are unlocked
@@ -14,9 +16,10 @@
 //!    ProcessOutput loop.
 //! 2. If hardware is not preferred, or every hardware candidate fails during
 //!    initialization, the synchronous Microsoft software "H264 Encoder MFT" is
-//!    used.
+//!    used. HEVC and AV1 have no software fallback: without a hardware MFT
+//!    they fail with `Unsupported`.
 //!
-//! [`list_h264_encoders`] reports every H.264 encoder MFT with its vendor.
+//! [`list_video_encoders`] reports every encoder MFT of a codec with its vendor.
 //!
 //! Colour conversion: BGRA → NV12 on the CPU using BT.709, limited (studio)
 //! range. See [`bgra_to_nv12`].
@@ -33,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use clipcore_capture::CapturedFrame;
-use clipcore_common::{ClipCoreError, Vendor};
+use clipcore_common::{ClipCoreError, Codec, Vendor};
 use clipcore_encoder::{EncodedPacket, VideoEncoder};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Foundation::VARIANT_BOOL;
@@ -53,7 +56,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
-    MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -69,6 +73,8 @@ const MFT_PROVIDES_SAMPLES_MASK: u32 = 0x100 | 0x200;
 const INTERLACE_PROGRESSIVE: u32 = 2;
 /// `eAVEncH264VProfile_Main`.
 const H264_PROFILE_MAIN: u32 = 77;
+/// `eAVEncH265VProfile_Main_420_8` and `eAVEncAV1VProfile_Main_420_8`.
+const MAIN_420_8_PROFILE: u32 = 1;
 /// MF time unit: 100 ns.
 const NS_PER_HNS: i64 = 100;
 /// Raw `MediaEventType` values of the events driving asynchronous MFTs.
@@ -93,9 +99,29 @@ pub struct EncoderSettings {
     pub bitrate_kbps: u32,
     /// Keyframe interval in frames (ADR-008: `fps` = 1 s GOP).
     pub gop_frames: u32,
+    /// Output codec (default H.264).
+    pub codec: Codec,
 }
 
-/// An H.264 encoder MFT found by [`list_h264_encoders`].
+/// Media Foundation output subtype of `codec` (`MFVideoFormat_*`, mfapi.h).
+fn mf_subtype(codec: Codec) -> GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
+    }
+}
+
+/// Human-readable codec name for logs and errors.
+fn codec_label(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "H.264",
+        Codec::Hevc => "HEVC",
+        Codec::Av1 => "AV1",
+    }
+}
+
+/// An encoder MFT found by [`list_video_encoders`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncoderInfo {
     /// Friendly name, e.g. "NVIDIA H.264 Encoder MFT".
@@ -108,16 +134,16 @@ pub struct EncoderInfo {
     pub vendor: Vendor,
 }
 
-/// Lists the H.264 encoder MFTs on this machine, hardware ones first.
+/// Lists the encoder MFTs of `codec` on this machine, hardware ones first.
 ///
 /// # Errors
 /// Fails if Media Foundation cannot start or cannot enumerate MFTs.
-pub fn list_h264_encoders() -> Result<Vec<EncoderInfo>, ClipCoreError> {
+pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, ClipCoreError> {
     let _mf = MfRuntime::start()?;
     let mut seen: Vec<GUID> = Vec::new();
     let mut out = Vec::new();
     for flags in [hardware_enum_flags(), all_enum_flags()] {
-        for act in MfH264Encoder::enumerate_h264(flags)? {
+        for act in MfVideoEncoder::enumerate(codec, flags)? {
             // SAFETY: CLSID query on an activation object from MFTEnumEx.
             if let Ok(clsid) = unsafe { act.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) } {
                 if seen.contains(&clsid) {
@@ -128,7 +154,7 @@ pub fn list_h264_encoders() -> Result<Vec<EncoderInfo>, ClipCoreError> {
             let vendor_id = allocated_string(&act, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
             out.push(EncoderInfo {
                 name: allocated_string(&act, &MFT_FRIENDLY_NAME_Attribute)
-                    .unwrap_or_else(|| "unnamed H.264 MFT".into()),
+                    .unwrap_or_else(|| format!("unnamed {} MFT", codec_label(codec))),
                 hardware: vendor_id.is_some(),
                 vendor: vendor_id
                     .as_deref()
@@ -153,7 +179,7 @@ fn vendor_from_id(id: &str) -> Vendor {
     }
 }
 
-/// Hardware H.264 MFTs, synchronous or asynchronous.
+/// Hardware MFTs, synchronous or asynchronous.
 fn hardware_enum_flags() -> MFT_ENUM_FLAG {
     MFT_ENUM_FLAG_HARDWARE
         | MFT_ENUM_FLAG_SYNCMFT
@@ -166,7 +192,7 @@ fn software_enum_flags() -> MFT_ENUM_FLAG {
     MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER
 }
 
-/// Every H.264 MFT, hardware or software, synchronous or asynchronous.
+/// Every MFT, hardware or software, synchronous or asynchronous.
 fn all_enum_flags() -> MFT_ENUM_FLAG {
     MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER
 }
@@ -332,6 +358,122 @@ pub fn contains_nal(data: &[u8], nal_type: u8) -> bool {
     false
 }
 
+/// Annex-B NAL units (header byte included) of `data`.
+fn annexb_nals(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i..i + 3] == [0, 0, 1] {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut nals = Vec::with_capacity(starts.len());
+    for (k, &begin) in starts.iter().enumerate() {
+        let mut end = starts.get(k + 1).map_or(data.len(), |&next| next - 3);
+        while end > begin && data[end - 1] == 0 {
+            end -= 1;
+        }
+        if end > begin {
+            nals.push(&data[begin..end]);
+        }
+    }
+    nals
+}
+
+/// HEVC `nal_unit_type` (`(byte0 >> 1) & 0x3f`).
+fn hevc_nal_type(nal: &[u8]) -> u8 {
+    (nal[0] >> 1) & 0x3f
+}
+
+/// Walks the OBUs of an AV1 temporal unit (low-overhead format) and returns
+/// `(obu_type, obu_bytes_with_size_field)`; stops at the first malformed OBU.
+fn av1_obus(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < data.len() {
+        let first = data[pos];
+        let header_len = if first & 0x04 != 0 { 2 } else { 1 };
+        let mut cursor = pos + header_len;
+        let len = if first & 0x02 != 0 {
+            let mut value = 0usize;
+            let mut shift = 0;
+            loop {
+                let Some(&byte) = data.get(cursor) else {
+                    return out;
+                };
+                cursor += 1;
+                value |= usize::from(byte & 0x7f) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 || shift > 28 {
+                    break;
+                }
+            }
+            value
+        } else {
+            data.len().saturating_sub(cursor)
+        };
+        let Some(end) = cursor.checked_add(len).filter(|&e| e <= data.len()) else {
+            return out;
+        };
+        // Header + size field + payload, exactly as in the stream.
+        out.push(((first >> 3) & 0x0f, data[pos..end].to_vec()));
+        pos = end;
+    }
+    out
+}
+
+/// Keyframe test on the bitstream, used when the MFT does not set `CleanPoint`.
+fn bitstream_is_keyframe(codec: Codec, data: &[u8]) -> bool {
+    match codec {
+        Codec::H264 => contains_nal(data, 5),
+        // IDR_W_RADL, IDR_N_LP, CRA.
+        Codec::Hevc => annexb_nals(data)
+            .iter()
+            .any(|n| n.len() >= 2 && (19..=21).contains(&hevc_nal_type(n))),
+        // Encoders repeat the sequence header at every key frame.
+        Codec::Av1 => av1_obus(data).iter().any(|(kind, _)| *kind == 1),
+    }
+}
+
+/// Codec configuration found in-band in a keyframe (fallback when the MFT
+/// does not expose `MF_MT_MPEG_SEQUENCE_HEADER`): Annex-B parameter sets for
+/// H.264 (7, 8) and HEVC (32, 33, 34), the sequence header OBU for AV1.
+fn inband_codec_config(codec: Codec, data: &[u8]) -> Option<Vec<u8>> {
+    let cfg = match codec {
+        Codec::H264 | Codec::Hevc => {
+            let mut out = Vec::new();
+            for nal in annexb_nals(data) {
+                let ty = if codec == Codec::H264 {
+                    nal[0] & 0x1f
+                } else if nal.len() >= 2 {
+                    hevc_nal_type(nal)
+                } else {
+                    continue;
+                };
+                let is_param_set = if codec == Codec::H264 {
+                    matches!(ty, 7 | 8)
+                } else {
+                    matches!(ty, 32..=34)
+                };
+                if is_param_set {
+                    out.extend_from_slice(&[0, 0, 0, 1]);
+                    out.extend_from_slice(nal);
+                }
+            }
+            out
+        }
+        Codec::Av1 => av1_obus(data)
+            .into_iter()
+            .find(|(kind, _)| *kind == 1)
+            .map(|(_, obu)| obu)
+            .unwrap_or_default(),
+    };
+    (!cfg.is_empty()).then_some(cfg)
+}
+
 /// Owns the process-level COM / Media Foundation initialization.
 ///
 /// `MFStartup` is refcounted and `MFShutdown` / `CoUninitialize` are balanced
@@ -377,6 +519,9 @@ impl Drop for MfRuntime {
     }
 }
 
+/// Former name of [`MfVideoEncoder`] (it started as H.264-only).
+pub type MfH264Encoder = MfVideoEncoder;
+
 /// Result of asking an MFT for one output sample.
 enum OutputStep {
     Packet(EncodedPacket),
@@ -386,9 +531,9 @@ enum OutputStep {
     Idle,
 }
 
-/// H.264 encoder backed by a Media Foundation transform (hardware async or
+/// Video encoder backed by a Media Foundation transform (hardware async or
 /// software sync, see the module docs).
-pub struct MfH264Encoder {
+pub struct MfVideoEncoder {
     settings: EncoderSettings,
     // Field order matters: `Drop` shuts the transform down first, the other
     // COM objects are released in declaration order, and `_mf` (MFShutdown)
@@ -415,11 +560,11 @@ pub struct MfH264Encoder {
 // used through `&mut self`/`&self` of this struct, so access is serialized and
 // never concurrent. They are created in the MTA and may be moved between
 // threads under that discipline.
-unsafe impl Send for MfH264Encoder {}
+unsafe impl Send for MfVideoEncoder {}
 
-impl MfH264Encoder {
+impl MfVideoEncoder {
     /// Creates and starts the encoder, preferring hardware (see
-    /// [`MfH264Encoder::with_preference`]).
+    /// [`MfVideoEncoder::with_preference`]).
     ///
     /// # Errors
     /// Odd/zero dimensions and zero fps are reported as `Encoding`; if no
@@ -430,11 +575,12 @@ impl MfH264Encoder {
 
     /// Creates and starts the encoder.
     ///
-    /// With `prefer_hardware`, hardware H.264 MFTs are tried first; any failure
-    /// during their initialization is logged and the software MFT is used.
+    /// With `prefer_hardware`, hardware MFTs are tried first; any failure
+    /// during their initialization is logged and the software MFT is used
+    /// (H.264 only: HEVC and AV1 always require a hardware MFT).
     ///
     /// # Errors
-    /// Same as [`MfH264Encoder::new`].
+    /// Same as [`MfVideoEncoder::new`].
     pub fn with_preference(
         settings: EncoderSettings,
         prefer_hardware: bool,
@@ -505,15 +651,15 @@ impl MfH264Encoder {
             .ok_or_else(|| ClipCoreError::Encoding("encoder not initialized".into()))
     }
 
-    /// Activation objects of the H.264 MFTs matching `flags` (NV12 → H.264).
-    fn enumerate_h264(flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>, ClipCoreError> {
+    /// Activation objects of the MFTs matching `flags` (NV12 → `codec`).
+    fn enumerate(codec: Codec, flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>, ClipCoreError> {
         let input = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: MFVideoFormat_NV12,
         };
         let output = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
-            guidSubtype: MFVideoFormat_H264,
+            guidSubtype: mf_subtype(codec),
         };
         let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut count = 0u32;
@@ -550,8 +696,11 @@ impl MfH264Encoder {
 
     /// Picks an MFT: hardware first when preferred, then the software MFT.
     fn init_transform(&mut self, prefer_hardware: bool) -> Result<(), ClipCoreError> {
-        if prefer_hardware {
-            match Self::enumerate_h264(hardware_enum_flags()) {
+        let codec = self.settings.codec;
+        let label = codec_label(codec);
+        // Only H.264 has a software encoder: other codecs must use hardware.
+        if prefer_hardware || codec != Codec::H264 {
+            match Self::enumerate(codec, hardware_enum_flags()) {
                 Ok(acts) => {
                     for act in &acts {
                         match self.try_activate(act, true) {
@@ -560,17 +709,25 @@ impl MfH264Encoder {
                                 error = %e,
                                 mft = %allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
                                     .unwrap_or_default(),
-                                "hardware H.264 MFT unavailable; trying the next one"
+                                codec = label,
+                                "hardware MFT unavailable; trying the next one"
                             ),
                         }
                     }
                 }
-                Err(e) => tracing::warn!(error = %e, "hardware H.264 enumeration failed"),
+                Err(e) => {
+                    tracing::warn!(error = %e, codec = label, "hardware MFT enumeration failed");
+                }
+            }
+            if codec != Codec::H264 {
+                return Err(ClipCoreError::Unsupported(format!(
+                    "no usable hardware {label} encoder MFT found (there is no software {label} encoder)"
+                )));
             }
             tracing::warn!("no usable hardware H.264 encoder; falling back to software");
         }
 
-        let acts = Self::enumerate_h264(software_enum_flags())?;
+        let acts = Self::enumerate(codec, software_enum_flags())?;
         let mut last_err = None;
         for act in acts
             .iter()
@@ -595,7 +752,7 @@ impl MfH264Encoder {
             .map_err(|e| enc_err("ActivateObject", &e))?;
         let events = Self::async_events(&t, hardware)?;
         self.backend_name = allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
-            .unwrap_or_else(|| "unnamed H.264 MFT".into());
+            .unwrap_or_else(|| format!("unnamed {} MFT", codec_label(self.settings.codec)));
         self.is_hardware = hardware;
         self.transform = Some(t);
         self.events = events;
@@ -657,7 +814,8 @@ impl MfH264Encoder {
             hardware = self.is_hardware,
             asynchronous = self.events.is_some(),
             settings = ?self.settings,
-            "MF H.264 encoder ready"
+            codec = codec_label(self.settings.codec),
+            "MF video encoder ready"
         );
         Ok(())
     }
@@ -730,7 +888,11 @@ impl MfH264Encoder {
                 ty.SetUINT32(&MF_MT_INTERLACE_MODE, INTERLACE_PROGRESSIVE)?;
                 ty.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
                 if profile {
-                    ty.SetUINT32(&MF_MT_MPEG2_PROFILE, H264_PROFILE_MAIN)?;
+                    let main = match s.codec {
+                        Codec::H264 => H264_PROFILE_MAIN,
+                        Codec::Hevc | Codec::Av1 => MAIN_420_8_PROFILE,
+                    };
+                    ty.SetUINT32(&MF_MT_MPEG2_PROFILE, main)?;
                 }
                 Ok(())
             })();
@@ -742,10 +904,11 @@ impl MfH264Encoder {
     fn set_types(&self) -> Result<(), ClipCoreError> {
         let t = self.transform()?;
         // Output type first (the MS encoder requires it), Main profile if accepted.
-        let out = self.make_type(&MFVideoFormat_H264, true, true)?;
+        let subtype = mf_subtype(self.settings.codec);
+        let out = self.make_type(&subtype, true, true)?;
         // SAFETY: valid media type, stream 0 exists on video encoder MFTs.
         if unsafe { t.SetOutputType(0, &out, 0) }.is_err() {
-            let out = self.make_type(&MFVideoFormat_H264, true, false)?;
+            let out = self.make_type(&subtype, true, false)?;
             // SAFETY: as above.
             unsafe { t.SetOutputType(0, &out, 0) }.map_err(|e| enc_err("SetOutputType", &e))?;
         }
@@ -800,7 +963,7 @@ impl MfH264Encoder {
         }
     }
 
-    fn sample_to_packet(&self, sample: &IMFSample) -> Result<EncodedPacket, ClipCoreError> {
+    fn sample_to_packet(&mut self, sample: &IMFSample) -> Result<EncodedPacket, ClipCoreError> {
         // SAFETY: the contiguous buffer is locked for reading `cur` bytes,
         // copied into an owned Vec and unlocked.
         let data = unsafe {
@@ -830,7 +993,10 @@ impl MfH264Encoder {
             || Duration::from_nanos(1_000_000_000 / u64::from(self.settings.fps)),
             |d| Duration::from_nanos(u64::try_from(d.max(0)).unwrap_or(0) * NS_PER_HNS as u64),
         );
-        let is_keyframe = clean || contains_nal(&data, 5);
+        let is_keyframe = clean || bitstream_is_keyframe(self.settings.codec, &data);
+        if is_keyframe && self.codec_config.is_none() {
+            self.codec_config = inband_codec_config(self.settings.codec, &data);
+        }
         Ok(EncodedPacket {
             pts_ns: time.saturating_mul(NS_PER_HNS),
             duration,
@@ -1092,7 +1258,7 @@ impl MfH264Encoder {
 }
 
 #[async_trait]
-impl VideoEncoder for MfH264Encoder {
+impl VideoEncoder for MfVideoEncoder {
     async fn encode(&mut self, frame: CapturedFrame) -> Result<Vec<EncodedPacket>, ClipCoreError> {
         self.encode_sync(&frame)
     }
@@ -1106,7 +1272,7 @@ impl VideoEncoder for MfH264Encoder {
     }
 }
 
-impl Drop for MfH264Encoder {
+impl Drop for MfVideoEncoder {
     fn drop(&mut self) {
         self.shutdown_transform();
     }
@@ -1257,6 +1423,7 @@ mod tests {
             fps: 30,
             bitrate_kbps: 8000,
             gop_frames: 30,
+            codec: Codec::H264,
         }
     }
 
@@ -1316,32 +1483,154 @@ mod tests {
 
     #[test]
     fn rejects_odd_dimensions() {
-        let r = MfH264Encoder::new(EncoderSettings {
+        let r = MfVideoEncoder::new(EncoderSettings {
             width: 641,
             height: 360,
             fps: 30,
             bitrate_kbps: 2000,
             gop_frames: 30,
+            codec: Codec::H264,
         });
         assert!(matches!(r, Err(ClipCoreError::Encoding(_))));
     }
 
     #[test]
-    fn lists_h264_encoders() {
-        let list = list_h264_encoders().expect("enumeration must not fail");
-        for e in &list {
-            eprintln!("encoder: {e:?}");
+    fn lists_video_encoders_per_codec() {
+        for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
+            let list = list_video_encoders(codec).expect("enumeration must not fail");
+            if list.is_empty() {
+                eprintln!("encoders {codec:?}: none");
+            }
+            for e in &list {
+                eprintln!("encoders {codec:?}: {e:?}");
+            }
+            assert!(
+                list.iter().all(|e| !e.name.is_empty()),
+                "encoder without a name"
+            );
+            if codec == Codec::H264 {
+                assert!(!list.is_empty(), "no H.264 encoder MFT found");
+            }
         }
-        assert!(!list.is_empty(), "no H.264 encoder MFT found");
-        assert!(
-            list.iter().all(|e| !e.name.is_empty()),
-            "encoder without a name"
+    }
+
+    /// Encodes 60 frames of 720p with `codec` on hardware. Returns `None`
+    /// (after printing why) when this PC has no hardware encoder for it.
+    fn encode_hardware(codec: Codec) -> Option<(Vec<EncodedPacket>, MfVideoEncoder)> {
+        let has_hw = list_video_encoders(codec)
+            .map(|l| l.iter().any(|e| e.hardware))
+            .unwrap_or(false);
+        if !has_hw {
+            eprintln!("SKIP: no hardware {codec:?} encoder on this PC");
+            return None;
+        }
+        let mut enc = MfVideoEncoder::new(EncoderSettings {
+            codec,
+            ..settings(1280, 720)
+        })
+        .unwrap_or_else(|e| panic!("hardware {codec:?} listed but encoder failed: {e}"));
+        assert!(enc.is_hardware());
+        eprintln!("{codec:?} backend: {}", enc.backend_name());
+        let mut packets = Vec::new();
+        for i in 0..60 {
+            packets.extend(enc.encode_sync(&frame(1280, 720, i)).unwrap());
+        }
+        packets.extend(enc.drain_sync().unwrap());
+        Some((packets, enc))
+    }
+
+    #[test]
+    fn encodes_60_frames_720p_hevc_hardware() {
+        let Some((packets, enc)) = encode_hardware(Codec::Hevc) else {
+            return;
+        };
+        assert!(!packets.is_empty(), "no packets produced");
+        assert!(packets[0].is_keyframe, "first packet must be a keyframe");
+        let cfg = enc.codec_config().expect("HEVC codec config");
+        eprintln!(
+            "HEVC packets={} keyframes={} codec_config={}B: {cfg:02x?}",
+            packets.len(),
+            packets.iter().filter(|p| p.is_keyframe).count(),
+            cfg.len()
         );
+        let types: Vec<u8> = annexb_nals(cfg).iter().map(|n| hevc_nal_type(n)).collect();
+        for want in [32, 33, 34] {
+            assert!(types.contains(&want), "NAL {want} missing in {types:?}");
+        }
+        assert!(
+            packets.windows(2).all(|w| w[0].pts_ns <= w[1].pts_ns),
+            "PTS not monotonic"
+        );
+        assert_eq!(packets.len(), 60, "every input frame must yield one packet");
+    }
+
+    #[test]
+    fn encodes_60_frames_720p_av1_hardware() {
+        let Some((packets, enc)) = encode_hardware(Codec::Av1) else {
+            return;
+        };
+        assert!(packets[0].is_keyframe, "first packet must be a keyframe");
+        let cfg = enc.codec_config().expect("AV1 sequence header");
+        assert!(
+            av1_obus(cfg).iter().any(|(kind, _)| *kind == 1),
+            "no sequence header OBU in codec config"
+        );
+    }
+
+    #[test]
+    fn hevc_av1_without_hardware_are_unsupported_not_software() {
+        // With a hardware MFT this builds; without one it must be Unsupported.
+        for codec in [Codec::Hevc, Codec::Av1] {
+            let has_hw = list_video_encoders(codec).is_ok_and(|l| l.iter().any(|e| e.hardware));
+            let r = MfVideoEncoder::with_preference(
+                EncoderSettings {
+                    codec,
+                    ..settings(640, 360)
+                },
+                false,
+            );
+            match (has_hw, r) {
+                (false, Err(ClipCoreError::Unsupported(m))) => assert!(m.contains("hardware")),
+                (false, other) => panic!("expected Unsupported, got {:?}", other.map(|_| ())),
+                (true, r) => assert!(r.is_ok_and(|e| e.is_hardware())),
+            }
+        }
+    }
+
+    #[test]
+    fn keyframe_and_config_detection_per_codec() {
+        // HEVC: IDR_W_RADL (19) is `0x26 0x01`, TRAIL_R (1) is `0x02 0x01`.
+        let idr = [0, 0, 0, 1, 0x26, 0x01, 0xAF];
+        let trail = [0, 0, 0, 1, 0x02, 0x01, 0xAF];
+        assert!(bitstream_is_keyframe(Codec::Hevc, &idr));
+        assert!(!bitstream_is_keyframe(Codec::Hevc, &trail));
+        let au = [
+            0, 0, 0, 1, 0x40, 0x01, 1, 0, 0, 0, 1, 0x42, 0x01, 2, 0, 0, 0, 1, 0x44, 0x01, 3, 0, 0,
+            0, 1, 0x26, 0x01, 9,
+        ];
+        let cfg = inband_codec_config(Codec::Hevc, &au).unwrap();
+        assert_eq!(
+            cfg,
+            [
+                0, 0, 0, 1, 0x40, 0x01, 1, 0, 0, 0, 1, 0x42, 0x01, 2, 0, 0, 0, 1, 0x44, 0x01, 3
+            ]
+        );
+        // AV1: temporal delimiter + sequence header (type 1) + frame (type 6).
+        let tu = [0x12, 0x00, 0x0A, 0x02, 0xAA, 0xBB, 0x32, 0x01, 0xCC];
+        assert!(bitstream_is_keyframe(Codec::Av1, &tu));
+        assert_eq!(
+            inband_codec_config(Codec::Av1, &tu).unwrap(),
+            [0x0A, 0x02, 0xAA, 0xBB]
+        );
+        assert!(!bitstream_is_keyframe(
+            Codec::Av1,
+            &[0x12, 0x00, 0x32, 0x01, 0xCC]
+        ));
     }
 
     #[tokio::test]
     async fn encodes_real_h264_software() {
-        let mut enc = match MfH264Encoder::with_preference(settings(640, 360), false) {
+        let mut enc = match MfVideoEncoder::with_preference(settings(640, 360), false) {
             Ok(e) => e,
             Err(e) => {
                 eprintln!("SKIP: no H.264 MFT available: {e}");
@@ -1367,10 +1656,10 @@ mod tests {
 
     #[tokio::test]
     async fn encodes_60_frames_720p_hardware_preferred() {
-        let listed_hw = list_h264_encoders()
+        let listed_hw = list_video_encoders(Codec::H264)
             .map(|l| l.iter().any(|e| e.hardware))
             .unwrap_or(false);
-        let mut enc = match MfH264Encoder::with_preference(settings(1280, 720), true) {
+        let mut enc = match MfVideoEncoder::with_preference(settings(1280, 720), true) {
             Ok(e) => e,
             Err(e) => {
                 eprintln!("SKIP: no H.264 MFT available: {e}");
@@ -1406,7 +1695,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_mismatched_frame() {
-        let Ok(mut enc) = MfH264Encoder::with_preference(settings(640, 360), false) else {
+        let Ok(mut enc) = MfVideoEncoder::with_preference(settings(640, 360), false) else {
             eprintln!("SKIP: no H.264 MFT available");
             return;
         };
@@ -1419,7 +1708,7 @@ mod tests {
     #[ignore = "benchmark; run with --release --ignored"]
     async fn bench_software_vs_hardware_1080p_120_frames() {
         for (label, prefer_hw) in [("software", false), ("hardware", true)] {
-            let mut enc = match MfH264Encoder::with_preference(settings(1920, 1080), prefer_hw) {
+            let mut enc = match MfVideoEncoder::with_preference(settings(1920, 1080), prefer_hw) {
                 Ok(e) => e,
                 Err(e) => {
                     eprintln!("{label}: SKIP ({e})");

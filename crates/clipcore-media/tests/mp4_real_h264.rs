@@ -8,6 +8,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use clipcore_capture::CapturedFrame;
+use clipcore_common::Codec;
 use clipcore_common::capture::FrameMeta;
 use clipcore_encoder::VideoEncoder;
 use clipcore_encoder_win::{EncoderSettings, MfH264Encoder};
@@ -61,6 +62,7 @@ async fn real_h264_muxed_to_mp4_is_accepted_by_ffprobe_and_ffmpeg() {
         fps: 30,
         bitrate_kbps: 2000,
         gop_frames: 30,
+        codec: Codec::H264,
     };
     let mut encoder = match MfH264Encoder::new(settings) {
         Ok(e) => e,

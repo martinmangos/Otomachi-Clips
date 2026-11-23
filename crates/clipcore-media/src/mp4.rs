@@ -1,4 +1,4 @@
-//! Minimal ISO/IEC 14496-12 MP4 muxer for H.264 video (pure Rust).
+//! Minimal ISO/IEC 14496-12 MP4 muxer for H.264, HEVC and AV1 video (pure Rust).
 //!
 //! Layout written by [`Mp4Writer`]:
 //!
@@ -13,7 +13,7 @@
 //!       mdhd  (timescale 90000)
 //!       hdlr  ("vide")
 //!       minf  vmhd, dinf/dref/url, stbl
-//!         stbl: stsd(avc1(avcC)), stts, stss, stsc, stsz, stco | co64
+//!         stbl: stsd(avc1(avcC) | hvc1(hvcC) | av01(av1C)), stts, stss, stsc, stsz, stco | co64
 //! ```
 //!
 //! Optional audio track (ADR-012), added with [`Mp4Writer::add_audio_track`]:
@@ -48,9 +48,11 @@
 use std::io::{Seek, SeekFrom, Write};
 use std::time::Duration;
 
-use clipcore_common::ClipCoreError;
+use clipcore_common::{ClipCoreError, Codec};
 
 use crate::annexb::{annexb_to_avcc, build_avcc};
+use crate::av1::{build_av1c, temporal_unit_to_sample};
+use crate::hevc::{annexb_to_hvcc, build_hvcc};
 
 /// Media timescale of the video track: 90 kHz.
 const MEDIA_TIMESCALE: u32 = 90_000;
@@ -127,7 +129,9 @@ pub struct Mp4Writer<W: Write + Seek> {
     out: W,
     width: u16,
     height: u16,
-    avcc: Vec<u8>,
+    codec: Codec,
+    /// Payload of the codec configuration box (`avcC`, `hvcC` or `av1C`).
+    codec_record: Vec<u8>,
     /// Absolute offset of the `mdat` box.
     mdat_pos: u64,
     /// Absolute offset of the next sample byte.
@@ -143,21 +147,44 @@ impl<W: Write + Seek> Mp4Writer<W> {
     /// Writes the `ftyp` and the `mdat` header and prepares the track.
     ///
     /// `codec_config` is the Annex-B SPS + PPS (`MF_MT_MPEG_SEQUENCE_HEADER`).
+    /// H.264 shortcut for [`Mp4Writer::new_with_codec`].
     ///
     /// # Errors
     /// `Media` for invalid dimensions or a codec config without SPS/PPS;
     /// `Storage` if the output cannot be written.
     pub fn new(
-        mut out: W,
+        out: W,
         width: u32,
         height: u32,
         codec_config: &[u8],
     ) -> Result<Self, ClipCoreError> {
+        Self::new_with_codec(out, width, height, Codec::H264, codec_config)
+    }
+
+    /// Like [`Mp4Writer::new`] for any supported codec. `codec_config` is:
+    /// H.264 SPS+PPS and HEVC VPS+SPS+PPS (Annex-B), or the AV1 sequence
+    /// header OBU. Samples passed to [`Mp4Writer::write_sample`] are in the
+    /// encoder format of that codec (Annex-B / AV1 temporal unit).
+    ///
+    /// # Errors
+    /// `Media` for invalid dimensions or an invalid codec config;
+    /// `Storage` if the output cannot be written.
+    pub fn new_with_codec(
+        mut out: W,
+        width: u32,
+        height: u32,
+        codec: Codec,
+        codec_config: &[u8],
+    ) -> Result<Self, ClipCoreError> {
         let width = dimension(width, "width")?;
         let height = dimension(height, "height")?;
-        let avcc = build_avcc(codec_config)?;
+        let codec_record = match codec {
+            Codec::H264 => build_avcc(codec_config)?,
+            Codec::Hevc => build_hvcc(codec_config)?,
+            Codec::Av1 => build_av1c(codec_config)?,
+        };
 
-        let ftyp = ftyp_box();
+        let ftyp = ftyp_box(codec);
         out.write_all(&ftyp).map_err(io_err)?;
         let mdat_pos = u64::try_from(ftyp.len()).unwrap_or(0);
         // Size is patched in `finish`, once the payload length is known.
@@ -168,7 +195,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
             out,
             width,
             height,
-            avcc,
+            codec,
+            codec_record,
             mdat_pos,
             data_pos: mdat_pos + MDAT_HEADER_LEN,
             first_pts: None,
@@ -308,9 +336,10 @@ impl<W: Write + Seek> Mp4Writer<W> {
         Ok(())
     }
 
-    /// Appends one Annex-B access unit.
+    /// Appends one access unit (Annex-B for H.264/HEVC, a temporal unit for AV1).
     ///
-    /// SPS/PPS/AUD NAL units are stripped; the rest is stored as AVCC.
+    /// Parameter sets and delimiters are stripped (they live in the codec
+    /// record); the rest is stored length-prefixed (AV1: OBUs with sizes).
     /// `pts_ns` is in nanoseconds (ADR-008) and is rebased so the first sample
     /// starts at 0.
     ///
@@ -336,7 +365,11 @@ impl<W: Write + Seek> Mp4Writer<W> {
             )));
         }
 
-        let avcc = annexb_to_avcc(access_unit)?;
+        let avcc = match self.codec {
+            Codec::H264 => annexb_to_avcc(access_unit)?,
+            Codec::Hevc => annexb_to_hvcc(access_unit)?,
+            Codec::Av1 => temporal_unit_to_sample(access_unit)?,
+        };
         let size = u32::try_from(avcc.len())
             .map_err(|_| ClipCoreError::Media("sample too large".into()))?;
         let first = *self.first_pts.get_or_insert(pts_ns);
@@ -406,7 +439,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
         let media_duration = u32::try_from(total_ticks).unwrap_or(u32::MAX);
 
         let video_stbl = sample_table(
-            stsd_box(&self.avcc, self.width, self.height),
+            stsd_box(self.codec, &self.codec_record, self.width, self.height),
             &self.samples,
             deltas,
             &self.chunks,
@@ -560,11 +593,12 @@ fn push_u32s(out: &mut Vec<u8>, values: &[u32]) {
     }
 }
 
-fn ftyp_box() -> Vec<u8> {
+fn ftyp_box(codec: Codec) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(b"isom");
     body.extend_from_slice(&0x200u32.to_be_bytes());
-    for brand in [b"isom", b"iso2", b"avc1", b"mp41"] {
+    let (sample_entry, _) = sample_entry_boxes(codec);
+    for brand in [b"isom", b"iso2", sample_entry, b"mp41"] {
         body.extend_from_slice(brand);
     }
     boxed(b"ftyp", &body)
@@ -717,7 +751,17 @@ fn stsd_audio_box(config: &AudioTrackConfig) -> Vec<u8> {
     full_box(b"stsd", 0, 0, &body)
 }
 
-fn stsd_box(avcc: &[u8], width: u16, height: u16) -> Vec<u8> {
+/// Four-character codes of the sample entry and its configuration box.
+fn sample_entry_boxes(codec: Codec) -> (&'static [u8; 4], &'static [u8; 4]) {
+    match codec {
+        Codec::H264 => (b"avc1", b"avcC"),
+        Codec::Hevc => (b"hvc1", b"hvcC"),
+        Codec::Av1 => (b"av01", b"av1C"),
+    }
+}
+
+fn stsd_box(codec: Codec, config_record: &[u8], width: u16, height: u16) -> Vec<u8> {
+    let (entry_type, config_type) = sample_entry_boxes(codec);
     // VisualSampleEntry (ISO/IEC 14496-12 §12.1.3), 78 bytes before child boxes.
     let mut avc1 = vec![0u8; 6]; // reserved
     avc1.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
@@ -731,10 +775,10 @@ fn stsd_box(avcc: &[u8], width: u16, height: u16) -> Vec<u8> {
     avc1.extend_from_slice(&[0; 32]); // compressorname
     avc1.extend_from_slice(&0x0018u16.to_be_bytes()); // depth
     avc1.extend_from_slice(&(-1i16).to_be_bytes()); // pre_defined
-    avc1.extend_from_slice(&boxed(b"avcC", avcc));
+    avc1.extend_from_slice(&boxed(config_type, config_record));
 
     let mut body = 1u32.to_be_bytes().to_vec(); // entry_count
-    body.extend_from_slice(&boxed(b"avc1", &avc1));
+    body.extend_from_slice(&boxed(entry_type, &avc1));
     full_box(b"stsd", 0, 0, &body)
 }
 
@@ -1474,5 +1518,75 @@ mod tests {
         let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
         w.add_audio_track(audio_config()).unwrap();
         assert!(w.finish().is_err(), "video is mandatory");
+    }
+
+    fn finish_with(codec: Codec, config: &[u8], sample: &[u8]) -> Vec<u8> {
+        let mut w =
+            Mp4Writer::new_with_codec(Cursor::new(Vec::new()), 640, 360, codec, config).unwrap();
+        let dur = Duration::from_nanos(FRAME_NS as u64);
+        w.write_sample(sample, 0, dur, true).unwrap();
+        w.write_sample(sample, FRAME_NS, dur, false).unwrap();
+        w.finish().unwrap().into_inner()
+    }
+
+    /// HEVC and AV1 write their own ftyp brand, sample entry and config box,
+    /// store only the stripped samples and list keyframes in `stss`.
+    #[test]
+    fn hevc_and_av1_sample_entries() {
+        let hevc_config = [
+            &[0, 0, 0, 1][..],
+            &[0x40, 0x01, 0x0c, 0x01],
+            &[0, 0, 0, 1],
+            &[
+                0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 0x5d, 0xa0,
+                0x02, 0x80, 0x80, 0x2e, 0x1f, 0x13, 0x96, 0xb4, 0xa4, 0x21,
+            ],
+            &[0, 0, 0, 1],
+            &[0x44, 0x01, 0xc0],
+        ]
+        .concat();
+        let hevc_au = [
+            &[0, 0, 0, 1][..],
+            &[0x44, 0x01, 0xc0],
+            &[0, 0, 0, 1],
+            &[0x26, 1, 0xAF],
+        ]
+        .concat();
+        let av1_tu = [&[0x12, 0x00][..], &[0x32, 0x02, 0xAA, 0xBB]].concat();
+
+        for (codec, config, sample, entry, record, stored) in [
+            (
+                Codec::Hevc,
+                hevc_config,
+                hevc_au,
+                b"hvc1",
+                b"hvcC",
+                vec![0, 0, 0, 3, 0x26, 1, 0xAF],
+            ),
+            (
+                Codec::Av1,
+                crate::av1::sample_seq_header(),
+                av1_tu,
+                b"av01",
+                b"av1C",
+                vec![0x32, 0x02, 0xAA, 0xBB],
+            ),
+        ] {
+            let bytes = finish_with(codec, &config, &sample);
+            let top = boxes(&bytes);
+            assert!(top[0].1.windows(4).any(|x| x == entry), "{codec:?} brand");
+            assert_eq!(&top[1].1[..stored.len()], &stored[..], "{codec:?} sample");
+            let moov = child(&bytes, b"moov");
+            let stbl = child(
+                child(child(child(moov, b"trak"), b"mdia"), b"minf"),
+                b"stbl",
+            );
+            let stsd = child(stbl, b"stsd");
+            let entry_box = boxes(&stsd[8..]).remove(0);
+            assert_eq!(&entry_box.0, entry);
+            assert!(!child(&entry_box.1[78..], record).is_empty());
+            // entry_count 1, sync sample 1 only.
+            assert_eq!(&child(stbl, b"stss")[4..], &[0, 0, 0, 1, 0, 0, 0, 1]);
+        }
     }
 }

@@ -15,11 +15,13 @@ pub enum Vendor {
     Software,
 }
 
-/// A specific codec supported by an encoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A video codec (ADR-021). Serialized as `"h264"`, `"hevc"`, `"av1"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Codec {
+    #[default]
     H264,
-    H265,
+    Hevc,
     Av1,
 }
 

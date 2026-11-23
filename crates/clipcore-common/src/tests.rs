@@ -356,3 +356,16 @@ fn transition_error_debug_contains_state_names() {
     assert!(debug_str.contains("Ready"));
     assert!(debug_str.contains("Capturing"));
 }
+
+#[test]
+fn codec_serializes_lowercase_and_defaults_to_h264() {
+    for (codec, name) in [
+        (Codec::H264, "\"h264\""),
+        (Codec::Hevc, "\"hevc\""),
+        (Codec::Av1, "\"av1\""),
+    ] {
+        assert_eq!(serde_json::to_string(&codec).unwrap(), name);
+        assert_eq!(serde_json::from_str::<Codec>(name).unwrap(), codec);
+    }
+    assert_eq!(Codec::default(), Codec::H264);
+}
