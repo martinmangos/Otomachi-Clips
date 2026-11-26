@@ -39,6 +39,15 @@ después de haber dejado el `.clip` a medias.
 - El índice acelera `list_clips` (`ORDER BY created_at DESC`).
 - `busy_timeout` no elimina `SQLITE_BUSY`, solo lo hace improbable.
 
+## Publicación segura del clip (2026-11-26)
+- Antes de escribir se estima el tamaño (bytes de paquetes por copia + 200 MiB
+  de suelo) y, si `free_space_bytes` da menos, falla con
+  `No hay espacio en disco: faltan X MB en <carpeta>` (`last_save_error`: lo
+  muestran el toast del dashboard y el aviso del hotkey). No se escribe nada.
+- `.clip` y `.mp4` se escriben como `*.part`, se hace `sync_all` y se renombran.
+  La fila de BD solo se inserta tras los dos renombrados; ante cualquier error
+  se borran `.part` y archivos ya publicados.
+
 ## Límites
 - Sin límite de espacio configurable ni borrado automático de clips antiguos.
 - La recuperación al arrancar solo borra `*.part` huérfanos (ADR-018); no

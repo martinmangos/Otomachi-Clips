@@ -281,6 +281,7 @@ Bugs resueltos:
 - No verificado a mano: pantalla completa exclusivo (puede tapar el aviso), sonido con auriculares, multi-monitor con DPI distinto y el menú de la bandeja.
 
 ## Robustez de almacenamiento (ADR-025, 2026-11-26)
+- **Guardado seguro:** aviso `No hay espacio en disco: faltan X MB en <carpeta>` antes de escribir (estimación + 200 MiB), `sync_all` antes del renombrado atómico de `.part`; tests de disco insuficiente y de renombrado fallido.
 - **Esquema versionado:** `PRAGMA user_version` = 1. `migrate()` crea la tabla y el índice `clips_created_at` en una transacción; una base antigua (v0 con la tabla) migra sin perder filas y una de una versión futura se rechaza con un mensaje que pide actualizar. Todas las conexiones pasan por `open_db()` con `busy_timeout` de 5 s (motor y dashboard abren conexiones separadas).
 - **Disco lleno:** `otomachi_storage::free_space_bytes()` (`GetDiskFreeSpaceExW`; `None` si no se puede saber) y, antes de escribir, `ensure_clip_space()` compara con paquetes × copias (`.clip` + `.mp4`) + 16 MiB de margen. Si no cabe, el guardado falla con "not enough disk space in ...". Los errores 112/39 de `WriteFile`/rename se traducen a "disk full while writing the clip".
 - `cargo test --workspace` → **331 tests**, 0 fallos (4 ignorados de hardware); `cargo fmt --all --check` y el clippy de `scripts/check.ps1` limpios.

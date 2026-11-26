@@ -1517,8 +1517,8 @@ fn prepare_clip_dir(dir: &Path) -> Result<(), OtomachiError> {
 const CLIP_PACKET_OVERHEAD: u64 = 21;
 
 /// Free bytes a clip needs beyond the encoded packets: MP4 boxes, the AAC
-/// track (at most ~12 MiB for a 10 minute replay) and filesystem slack.
-const CLIP_SPACE_MARGIN: u64 = 16 * 1024 * 1024;
+/// track and a floor that keeps the volume from filling up completely.
+const CLIP_SPACE_MARGIN: u64 = 200 * 1024 * 1024;
 
 /// Bytes to keep free for a clip whose packets add up to `video_bytes` and
 /// that is written `copies` times (`.clip` + `.mp4` in the real pipeline).
@@ -1533,16 +1533,20 @@ fn required_clip_bytes(video_bytes: u64, copies: u64) -> u64 {
 /// An unknown free space (other platforms, unreadable volume) never blocks a
 /// save: the write itself still reports a full disk through `storage_err`.
 fn ensure_clip_space(dir: &Path, needed: u64) -> Result<(), OtomachiError> {
+    check_free_space(dir, needed, otomachi_storage::free_space_bytes(dir))
+}
+
+/// [`ensure_clip_space`] with the free bytes given (injectable for tests).
+fn check_free_space(dir: &Path, needed: u64, free: Option<u64>) -> Result<(), OtomachiError> {
     const MIB: u64 = 1024 * 1024;
-    let Some(free) = otomachi_storage::free_space_bytes(dir) else {
+    let Some(free) = free else {
         return Ok(());
     };
     if free < needed {
         return Err(OtomachiError::Storage(format!(
-            "not enough disk space in {}: the clip needs about {} MiB and only {} MiB are free",
-            dir.display(),
-            needed / MIB,
-            free / MIB
+            "No hay espacio en disco: faltan {} MB en {}",
+            (needed - free).div_ceil(MIB),
+            dir.display()
         )));
     }
     Ok(())
@@ -1704,7 +1708,8 @@ fn write_clip_file(
             file.write_all(&packet.data).map_err(storage_err)?;
         }
 
-        file.flush().map_err(storage_err)?;
+        let file = file.into_inner().map_err(|e| storage_err(e.into_error()))?;
+        file.sync_all().map_err(storage_err)?;
         drop(file); // close the handle before renaming (Windows)
         std::fs::rename(&part, path).map_err(storage_err)
     })();
@@ -1801,7 +1806,12 @@ fn write_mp4_file(
         for frame in &audio_frames[next_audio..] {
             writer.write_audio_sample(&frame.data, frame.pts, frame.duration)?;
         }
-        writer.finish().map(drop)?; // drops (closes) the file before the rename
+        let file = writer
+            .finish()?
+            .into_inner()
+            .map_err(|e| storage_err(e.into_error()))?;
+        file.sync_all().map_err(storage_err)?;
+        drop(file); // close the handle before renaming (Windows)
         std::fs::rename(&part, path).map_err(storage_err)
     })();
     if result.is_err() {
@@ -2842,11 +2852,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let err = ensure_clip_space(dir.path(), u64::MAX).unwrap_err();
         let message = err.to_string();
-        assert!(message.contains("not enough disk space"), "{message}");
+        assert!(message.contains("No hay espacio en disco"), "{message}");
         // A clip of a few bytes always fits in the temporary folder.
         assert!(ensure_clip_space(dir.path(), 1).is_ok());
         // An unknown volume never blocks the save.
         assert!(ensure_clip_space(&dir.path().join("missing"), u64::MAX).is_ok());
+    }
+
+    #[test]
+    fn check_free_space_reports_the_missing_megabytes() {
+        let mib = 1024 * 1024;
+        let dir = Path::new("D:/clips");
+        let err = check_free_space(dir, 500 * mib, Some(300 * mib)).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("faltan 200 MB"), "{message}");
+        assert!(message.contains("clips"), "{message}");
+        assert!(check_free_space(dir, 500 * mib, Some(500 * mib)).is_ok());
+    }
+
+    #[test]
+    fn failed_rename_leaves_no_clip_and_no_part() {
+        let dir = tempfile::tempdir().unwrap();
+        // The final name is an existing folder: the rename cannot succeed.
+        let path = dir.path().join("x.clip");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_clip_file(&path, &[pkt(0, true, vec![1])], &[]).is_err());
+        assert!(part_files(dir.path()).is_empty());
+        assert!(path.is_dir());
     }
 
     #[test]
