@@ -1,8 +1,32 @@
 # OtomachiClips — Rendimiento
 
-## Metodología (spec §14)
+## Cómo medir con tu juego
 
-Script: `scripts/benchmark.ps1` (motor en release, con configuración, pipe y carpeta de clips temporales).
+`scripts/benchmark.ps1` compara los FPS de tu juego **sin** OtomachiClips (fase A) y **con** el motor grabando (fase B), y lee las estadísticas del motor. No necesitas cargo ni compilar: basta `target\release\otomachi-engine.exe` (o `-Engine <ruta>`).
+
+1. **Descarga PresentMon:** en https://github.com/GameTechDev/PresentMon/releases baja el `.exe` de consola (`PresentMon-x.y.z-x64.exe`). Guárdalo en la carpeta `scripts\` del proyecto (o en Descargas, o pásalo con `-PresentMonPath`).
+2. **Prepara el juego:** ciérralo todo lo que grabe (NVIDIA Instant Replay, Xbox Game Bar). Abre el juego y entra a una escena repetible y con movimiento (no el menú: muchos juegos limitan los FPS en menú o sin foco).
+3. **Abre PowerShell como administrador** (clic derecho, "Ejecutar como administrador"): PresentMon lo necesita.
+4. **Ejecuta** (se cierra OtomachiClips durante la prueba y se reabre al final; tu `config.toml` y tu biblioteca no se tocan, el motor de prueba usa config y carpeta temporales):
+   ```powershell
+   cd C:\Users\marti\Documents\otoclips
+   .\scripts\benchmark.ps1 -Process "TuJuego.exe" -Fps 120
+   ```
+   Sin `-Process` detecta el programa que tengas en primer plano tras la cuenta atrás de 10 s. Tras el comando, **vuelve al juego y no cambies de ventana** durante ~2,5 min (A: 60 s, B: 65 s; `-Seconds` cambia A y B es siempre >= 65 s porque el motor escribe sus estadísticas cada 60 s).
+5. **Resultado:** tabla en pantalla y en `%USERPROFILE%\Documents\OtomachiClips-bench\<fecha-hora>\resumen.md`, con los CSV de PresentMon y el log de la fase B.
+
+Qué significan los números:
+- **FPS medio / Cambio:** cuántos FPS pierde el juego por grabar. Bueno: pérdida <= 5 %.
+- **1% low, P95, P99:** los peores frames (tirones). Bueno: P95 y P99 suben poco (< 5 %).
+- **Capturados / codificados:** fps reales que entrega la captura y fps que escribe el codificador. Bueno: codificados ≈ el fps pedido (120 ± 1). Capturados puede ser menor si el juego va a menos fps; los huecos se repiten.
+- **Encodes lentos:** deben ser 0. **skipped_slots:** deben ser ~0.
+- **CPU del motor:** referencia, ~4-5 % de la máquina en pruebas anteriores.
+
+Envía de vuelta la carpeta `<fecha-hora>` (o al menos `resumen.md`) y el nombre del juego. Para probar solo el script, sin juego: `.\scripts\benchmark.ps1 -DryRun` (datos falsos).
+
+## Metodología anterior (spec §14, fases A-D)
+
+El script antiguo medía 4 fases (A sin motor, B motor en `Ready`, C replay activo, D replay + `SaveReplay` cada 10 s) con CPU/RAM/Video Encode de la GPU; está en el historial de git. Las tablas de resultados de abajo vienen de él.
 
 | Fase | Qué mide |
 |---|---|
@@ -12,15 +36,6 @@ Script: `scripts/benchmark.ps1` (motor en release, con configuración, pipe y ca
 | D | Replay activo + `SaveReplay` de 10 s cada 10 s |
 
 Por fase: CPU del motor (% de la máquina completa, desde `TotalProcessorTime`), working set medio y máximo, utilización media del motor *Video Encode* de la GPU (contador `\GPU Engine(*engtype_VideoEncode)`) y latencia de `SaveReplay` (ida y vuelta por IPC).
-Con `-GameProcess <exe> -PresentMon <ruta>` también graba los frametimes del juego en cada fase (CSV de PresentMon).
-
-```powershell
-cargo build --release -p otomachi-engine
-.\scripts\benchmark.ps1 -Seconds 60
-# Como administrador (PresentMon lo exige, o pertenecer a "Performance Log Users"), con el juego abierto:
-.\scripts\benchmark.ps1 -Seconds 120 -GameProcess "juego.exe" -PresentMon ".\target\tools\PresentMon-2.6.0-x64.exe"
-```
-
 PresentMon 2.6.0 (consola, firmado por Intel, de GitHub `GameTechDev/PresentMon`) se guarda en `target\tools\` (no versionado). Con él, el informe añade FPS medio, frametime P50/P95/P99 y 1 % low por fase.
 
 ## Resultado 2026-11-23 (sin juego)
