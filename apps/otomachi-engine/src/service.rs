@@ -902,6 +902,31 @@ impl EngineService {
             .collect()
     }
 
+    /// Video and audio of one clip, ending together. The audio path lags the
+    /// video by the AAC encoder latency, so at save time the newest audio ends
+    /// tens of ms before the newest video: the video tail past the last audio
+    /// frame is dropped (to half a video frame) instead of leaving the audio
+    /// short. Without audio the video is returned whole.
+    fn av_window<'a>(
+        &self,
+        video: &'a [CompressedPacket],
+    ) -> (&'a [CompressedPacket], Vec<CompressedPacket>) {
+        let audio = self.audio_window(video);
+        let Some(last) = audio.last() else {
+            return (video, audio);
+        };
+        let nanos = |d: Duration| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+        let audio_end = last.pts.saturating_add(nanos(last.duration));
+        let keep = video
+            .iter()
+            .take_while(|p| p.pts.saturating_add(nanos(p.duration) / 2) <= audio_end)
+            .count()
+            .max(1);
+        let video = &video[..keep];
+        let audio = self.audio_window(video);
+        (video, audio)
+    }
+
     /// Move to `Failed` after a fatal error, respecting the state machine.
     pub fn fail(&mut self, reason: &str) {
         error!(reason, "fatal engine error");
@@ -1039,7 +1064,7 @@ impl EngineService {
                 ));
             };
             let mp4_path = file_path.with_extension("mp4");
-            let audio = self.audio_window(&packets);
+            let (mp4_video, audio) = self.av_window(&packets);
             // Video-only clip when audio is absent or produced no frames in the window.
             let track = self.audio_config.as_ref().filter(|_| !audio.is_empty());
             if track.is_none() && self.audio_config.is_some() {
@@ -1051,7 +1076,7 @@ impl EngineService {
                 height,
                 self.stream_codec,
                 codec_config,
-                &packets,
+                mp4_video,
                 track.map(|config| (config, audio.as_slice())),
             ) {
                 remove_quiet(&file_path); // no orphaned `.clip` without an MP4
@@ -2620,6 +2645,45 @@ mod tests {
         assert!(
             window.iter().all(|p| p.is_keyframe),
             "AAC frames are sync samples"
+        );
+    }
+
+    #[tokio::test]
+    async fn av_window_drops_video_tail_past_the_last_audio_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = EngineConfig::default();
+        config.replay_duration_seconds = 5;
+        let mut service = EngineService::new(config, dir.path()).unwrap();
+        service.set_real_pipeline("monitor:0");
+        service.start_replay().unwrap();
+        service.handle_pipeline_event(PipelineEvent::AudioStream(
+            crate::pipeline::AudioStreamInfo {
+                sample_rate: 48_000,
+                channels: 2,
+                audio_specific_config: vec![0x11, 0x90],
+                average_bitrate: 160_000,
+            },
+        ));
+        // Audio lags: frames cover [0, 106.7 ms) while video covers [0, 330 ms).
+        for k in 0..5i64 {
+            service.handle_pipeline_event(PipelineEvent::Audio(
+                otomachi_encoder::EncodedAudioPacket {
+                    pts_ns: k * 21_333_333,
+                    duration: Duration::from_nanos(21_333_333),
+                    data: vec![0x21, 1],
+                },
+            ));
+        }
+        let video: Vec<_> = (0..10).map(|k| video_at(k * 33_000_000)).collect();
+        let (kept, audio) = service.av_window(&video);
+        // Frames whose midpoint is before the audio end are kept: 0, 33, 66 (ends 99 ms).
+        assert_eq!(kept.len(), 3, "video tail trimmed to the audio end");
+        assert_eq!(audio.len(), 5);
+        let video_end = kept.last().unwrap().pts + 33_000_000;
+        let audio_end = audio.last().unwrap().pts + 21_333_333;
+        assert!(
+            (video_end - audio_end).abs() <= 21_333_333,
+            "A/V ends within one AAC frame"
         );
     }
 

@@ -3,7 +3,8 @@
 //! Skips when WGC, an encoder MFT or the audio device is unavailable, or when
 //! ffprobe/ffmpeg are not in PATH.
 //!
-//! `OTOMACHI_IT_SECS` overrides the capture duration (default 3 s).
+//! `OTOMACHI_IT_SECS` overrides the capture duration (default 3 s) and
+//! `OTOMACHI_IT_FPS` the target frame rate (default: config default).
 #![cfg(windows)]
 
 use std::process::Command;
@@ -22,8 +23,8 @@ fn tool_available(name: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Duration in seconds of the first stream selected by `selector` ("v:0" / "a:0").
-fn stream_duration(path: &std::path::Path, selector: &str) -> f64 {
+/// `(start_time, duration)` in seconds of the stream selected by `selector` ("v:0" / "a:0").
+fn stream_times(path: &std::path::Path, selector: &str) -> (f64, f64) {
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -31,17 +32,19 @@ fn stream_duration(path: &std::path::Path, selector: &str) -> f64 {
             "-select_streams",
             selector,
             "-show_entries",
-            "stream=duration",
+            "stream=start_time,duration",
             "-of",
             "csv=p=0",
         ])
         .arg(path)
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .unwrap_or_else(|_| panic!("no duration for {selector}"))
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut it = text.trim().split(',').map(|v| v.parse::<f64>());
+    match (it.next(), it.next()) {
+        (Some(Ok(start)), Some(Ok(dur))) => (start, dur),
+        _ => panic!("no start/duration for {selector}: {text:?}"),
+    }
 }
 
 #[tokio::test]
@@ -57,7 +60,13 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::default();
-    config.replay_duration_seconds = 10;
+    config.replay_duration_seconds = (secs as u32).max(10);
+    if let Some(fps) = std::env::var("OTOMACHI_IT_FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        config.target_fps = fps;
+    }
     let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
     let mut service = EngineService::new(config, dir.path()).unwrap();
     service.set_real_pipeline("monitor:0");
@@ -108,6 +117,11 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             Ok(None) | Err(_) => break,
         }
     }
+    // Save while the pipeline is still running, as the hotkey does: the audio
+    // path lags the video by its encoder latency at this instant.
+    let saved = service.save_replay("av", secs as u32).await.unwrap();
+    assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
+
     handle.stop();
     // Events queued (and the audio drained at shutdown) before the thread stopped.
     while let Ok((_, event)) = rx.try_recv() {
@@ -131,9 +145,6 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
         audio_packets > 0,
         "audio stream started but no AAC frames arrived"
     );
-
-    let saved = service.save_replay("av", secs as u32).await.unwrap();
-    assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
 
     let probe = Command::new("ffprobe")
         .args([
@@ -160,11 +171,23 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
     );
     assert_eq!(streams.matches("codec_type=").count(), 2, "{streams}");
 
-    let dv = stream_duration(&saved.path, "v:0");
-    let da = stream_duration(&saved.path, "a:0");
-    let diff_ms = (dv - da).abs() * 1000.0;
-    eprintln!("A/V: video {dv:.3} s, audio {da:.3} s, |diff| {diff_ms:.1} ms");
-    assert!(diff_ms < 150.0, "A/V out of sync by {diff_ms:.1} ms");
+    let (sv, dv) = stream_times(&saved.path, "v:0");
+    let (sa, da) = stream_times(&saved.path, "a:0");
+    // Audio runs from its start offset to start + duration; compare end points.
+    let end_gap_ms = ((sv + dv) - (sa + da)).abs() * 1000.0;
+    let start_gap_ms = (sv - sa).abs() * 1000.0;
+    eprintln!(
+        "A/V: video {dv:.3} s (start {sv:.3}), audio {da:.3} s (start {sa:.3}),          duration gap {:.1} ms, end gap {end_gap_ms:.1} ms, start gap {start_gap_ms:.1} ms",
+        (dv - da).abs() * 1000.0
+    );
+    assert!(
+        end_gap_ms <= 20.0,
+        "A/V end out of sync by {end_gap_ms:.1} ms"
+    );
+    assert!(
+        start_gap_ms <= 25.0,
+        "A/V start offset {start_gap_ms:.1} ms"
+    );
 
     let decode = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])

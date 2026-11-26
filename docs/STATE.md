@@ -306,6 +306,12 @@ Bugs resueltos:
 - Arranque con `process:<exe>` cerrado: el motor conserva el spec y espera en `Recovering` (`wait_for_source`) hasta que el juego abre. 
 - `auto`: `watch_auto_source` vuelve a resolverlo cada 2 s y reinicia la captura (`set_source("auto")`, la config sigue en `auto`) al aparecer un juego a pantalla completa; histéresis de 2 comprobaciones seguidas y se mantiene el juego mientras su ventana exista (`auto_should_switch`). Sin test de hardware real (requiere ventana a pantalla completa en primer plano).
 
+## Sincronización del audio al guardar (2026-11-26)
+
+- Causa: el audio llega con la latencia del encoder AAC, así que al guardar en vivo el último frame de audio acaba decenas de ms antes que el último de vídeo; la ventana por pts del clip cortaba el audio al final del vídeo y la pista quedaba corta. No era un desfase constante ni AAC priming (el inicio estaba alineado: el primer delta de `stts` absorbe el offset).
+- Fix (`service.rs::av_window`): el MP4 recorta la cola de vídeo hasta medio frame tras el último frame de audio disponible y vuelve a cortar el audio por pts a ese rango. El `.clip` no cambia. Contrato del muxer sin cambios (sin ADR nuevo).
+- Medido con `av_real` (guardado en vivo, 20 s, ffprobe, `OTOMACHI_IT_FPS`): 60 fps HEAD 42.7 ms -> 7.3 ms; 120 fps HEAD 30.7 ms -> 1.0 ms; inicio vídeo/audio 0.000 s en ambos. Tests: `av_window_drops_video_tail_past_the_last_audio_frame` y `av_real` (<= 20 ms).
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
