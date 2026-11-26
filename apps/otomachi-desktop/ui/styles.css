@@ -78,8 +78,8 @@ code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; user-
 }
 
 .brand { display: flex; align-items: center; gap: 12px; padding: 4px 16px 16px; }
-.brand-mark { width: 24px; height: 24px; flex: none; }
-.brand-mark svg { width: 100%; height: 100%; display: block; }
+.brand-mark { width: 32px; height: 32px; flex: none; border-radius: 50%; overflow: hidden; }
+.brand-mark img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .brand-text { display: flex; flex-direction: column; line-height: 16px; }
 .brand-text strong { font-size: 12px; font-weight: 400; }
 .brand-text span { color: var(--text-3); font-size: 11px; }
