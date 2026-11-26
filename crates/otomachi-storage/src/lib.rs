@@ -213,8 +213,7 @@ impl StorageManager {
 
     /// Initializes the database and applies the pending schema migrations.
     fn init_db(&self) -> Result<(), OtomachiError> {
-        let mut conn = open_db(&self.db_path)?;
-        migrate(&mut conn)?;
+        let conn = open_db(&self.db_path)?;
         if let Some(parent) = self.clip_dir().parent() {
             remap_legacy_paths(&conn, &parent.join("ClipCore"), &self.clip_dir())?;
         }
@@ -342,11 +341,16 @@ impl StorageManager {
 }
 
 /// Opens a connection with the busy timeout every operation uses.
+///
+/// Every open applies the pending migrations (a cheap `user_version` check once
+/// current), so a `clips.db` deleted while the engine runs is recreated with its
+/// schema instead of failing with `no such table: clips`.
 fn open_db(path: &str) -> Result<Connection, OtomachiError> {
-    let conn = Connection::open(path)
+    let mut conn = Connection::open(path)
         .map_err(|e| OtomachiError::Storage(format!("Failed to open database: {e}")))?;
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| OtomachiError::Storage(format!("Failed to configure database: {e}")))?;
+    migrate(&mut conn)?;
     Ok(conn)
 }
 
@@ -907,6 +911,27 @@ mod tests {
         #[cfg(not(windows))]
         assert!(free.is_none());
         assert!(free_space_bytes(&dir.path().join("missing")).is_none());
+    }
+
+    #[tokio::test]
+    async fn save_survives_clips_db_deleted_while_running() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("clips.db");
+        let mgr = StorageManager::new(db.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&db).unwrap();
+        let clip = ClipMetadata {
+            id: "a".into(),
+            start_timestamp: 0,
+            end_timestamp: 1,
+            file_path: "a.mp4".into(),
+            resolution: "1080p".into(),
+            fps: 60,
+            bitrate_kbps: 1000,
+            quality_preset: "q".into(),
+            created_at: 0,
+        };
+        mgr.save_clip(clip).await.unwrap();
+        assert_eq!(mgr.list_clips().await.unwrap().len(), 1);
     }
 
     #[test]

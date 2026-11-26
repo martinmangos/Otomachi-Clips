@@ -306,6 +306,9 @@ async fn list_clips(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<ClipMetadata>, String> {
+    if !state.db_path.exists() {
+        return Ok(Vec::new()); // never create an empty library just to list it
+    }
     let storage = open_storage(&app, &state).await?;
     storage.list_clips().await.map_err(|err| err.to_string())
 }
