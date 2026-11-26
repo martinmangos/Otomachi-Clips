@@ -896,6 +896,19 @@ mod win {
         out_height: u32,
     }
 
+    /// Leaves the GPU frame path: later frames come to the CPU, and the held
+    /// frame (whose pixels stayed in VRAM) is read back so it can be encoded
+    /// and repeated.
+    fn leave_gpu_path(capture: &mut WgcCapture, held: &mut Held) -> Result<(), ClipCoreError> {
+        capture.set_gpu_frames(false);
+        let (data, w, h) = capture.read_gpu_frame()?;
+        let (data, cw, ch) = crop_bgra_to_even(data, w, h);
+        held.frame.data = data;
+        held.width = cw;
+        held.height = ch;
+        Ok(())
+    }
+
     fn is_idle_timeout(err: &ClipCoreError) -> bool {
         matches!(err, ClipCoreError::Capture(m) if m.contains("timed out"))
     }
@@ -938,6 +951,9 @@ mod win {
         let _timer = HighResTimer::begin();
         let mut capture = WgcCapture::new(config.source.clone());
         capture.set_target_fps(config.fps);
+        // ADR-026 step 5: frames stay in VRAM for a hardware MFT. Software or any
+        // failure falls back to the CPU path below; CLIPCORE_GPU_PATH=0 forces it.
+        capture.set_gpu_frames(std::env::var("CLIPCORE_GPU_PATH").map_or(true, |v| v != "0"));
         rt.block_on(capture.start())?;
         info!(source = ?config.source, fps = config.fps, "pipeline started");
 
@@ -1055,8 +1071,13 @@ mod win {
                         .frame_size()
                         .ok_or_else(|| ClipCoreError::Capture("missing frame size".into()))?;
                     let CapturedFrame { meta, data } = f;
-                    let (data, cw, ch) = crop_bgra_to_even(data, w, h);
-                    if data.is_empty() {
+                    // GPU frames carry no pixels; the crop is applied by the video processor.
+                    let (data, cw, ch) = if capture.gpu_frames() {
+                        (data, w & !1, h & !1)
+                    } else {
+                        crop_bgra_to_even(data, w, h)
+                    };
+                    if cw == 0 || ch == 0 {
                         return Err(ClipCoreError::Capture(format!(
                             "frame too small after even crop: {w}x{h}"
                         )));
@@ -1108,14 +1129,27 @@ mod win {
                         drain_and_send(&mut old, tx, stop, stats);
                     }
                     let codec = config.codec;
-                    let enc = MfH264Encoder::new(EncoderSettings {
-                        width: h.out_width,
-                        height: h.out_height,
-                        fps: config.fps,
-                        bitrate_kbps: config.bitrate_kbps,
-                        gop_frames: config.fps,
-                        codec,
-                    })?;
+                    let gpu_device = if capture.gpu_frames() {
+                        capture.d3d_device()
+                    } else {
+                        None
+                    };
+                    let enc = MfH264Encoder::with_gpu_device(
+                        EncoderSettings {
+                            width: h.out_width,
+                            height: h.out_height,
+                            fps: config.fps,
+                            bitrate_kbps: config.bitrate_kbps,
+                            gop_frames: config.fps,
+                            codec,
+                        },
+                        true,
+                        gpu_device,
+                    )?;
+                    if capture.gpu_frames() && !enc.gpu_active() {
+                        warn!(backend = %enc.backend_name(), "GPU frame path unavailable; using the CPU path");
+                        leave_gpu_path(&mut capture, h)?;
+                    }
                     if let Err(message) = check_encoder_allowed(
                         enc.backend_name(),
                         enc.is_hardware(),
@@ -1145,8 +1179,23 @@ mod win {
                 };
 
                 let started = Instant::now();
-                let packets =
-                    enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)?;
+                let packets = if capture.gpu_frames() {
+                    let Some(g) = capture.gpu_frame() else {
+                        continue;
+                    };
+                    let (pts, dur) = (h.frame.meta.pts, h.frame.meta.duration);
+                    match enc.encode_gpu(&g.texture, h.width, h.height, pts, dur) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            warn!(error = %e, "GPU encode failed; switching to the CPU path");
+                            encoder = None;
+                            leave_gpu_path(&mut capture, h)?;
+                            continue;
+                        }
+                    }
+                } else {
+                    enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)?
+                };
                 stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
                 if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
                     stats.slow_encodes.fetch_add(1, Ordering::Relaxed);

@@ -21,15 +21,19 @@
 //!
 //! [`list_video_encoders`] reports every encoder MFT of a codec with its vendor.
 //!
-//! Colour conversion: BGRA → NV12 on the CPU using BT.709, limited (studio)
-//! range. See [`bgra_to_nv12`].
+//! Colour conversion: BGRA → NV12 using BT.709, limited (studio) range. On the
+//! CPU see [`bgra_to_nv12`]; with a shared D3D11 device and a hardware MFT the
+//! video processor does it (and the scaling) on the GPU, see
+//! [`MfVideoEncoder::with_gpu_device`] (ADR-026 step 5).
 #![cfg(windows)]
 // Media Foundation / COM is only reachable through FFI; every `unsafe` block
 // below carries a `// SAFETY:` justification.
 #![allow(unsafe_code)]
 
 mod aac;
+mod gpu;
 pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
+use gpu::{GpuConverter, POOL_SIZE};
 
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
@@ -40,6 +44,7 @@ use clipcore_common::{ClipCoreError, Codec, Vendor};
 use clipcore_encoder::{EncodedPacket, VideoEncoder};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Foundation::VARIANT_BOOL;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
@@ -55,7 +60,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
     MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
     MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
     MFVideoFormat_HEVC, MFVideoFormat_NV12,
 };
@@ -649,6 +654,12 @@ pub struct MfVideoEncoder {
     /// Event source; `Some` only for asynchronous MFTs.
     events: Option<IMFMediaEventGenerator>,
     codec_api: Option<ICodecAPI>,
+    /// Device shared with the capture, offered to hardware MFTs (ADR-026).
+    gpu_device: Option<ID3D11Device>,
+    /// Active GPU conversion; `Some` only when the MFT accepted the D3D manager.
+    gpu: Option<GpuConverter>,
+    /// NV12 textures submitted whose packet has not come out yet.
+    gpu_inflight: usize,
     backend_name: String,
     is_hardware: bool,
     codec_config: Option<Vec<u8>>,
@@ -692,6 +703,21 @@ impl MfVideoEncoder {
         settings: EncoderSettings,
         prefer_hardware: bool,
     ) -> Result<Self, ClipCoreError> {
+        Self::with_gpu_device(settings, prefer_hardware, None)
+    }
+
+    /// Like [`Self::with_preference`], offering `device` (the capture's D3D11
+    /// device, created with video support and multithread protection) to a
+    /// hardware MFT. If the MFT or the GPU cannot use it, the encoder works as
+    /// without it; check [`Self::gpu_active`].
+    ///
+    /// # Errors
+    /// Same as [`MfVideoEncoder::new`].
+    pub fn with_gpu_device(
+        settings: EncoderSettings,
+        prefer_hardware: bool,
+        device: Option<ID3D11Device>,
+    ) -> Result<Self, ClipCoreError> {
         if settings.width == 0
             || settings.height == 0
             || settings.width % 2 != 0
@@ -713,6 +739,9 @@ impl MfVideoEncoder {
             transform: None,
             events: None,
             codec_api: None,
+            gpu_device: device,
+            gpu: None,
+            gpu_inflight: 0,
             backend_name: String::from("unknown"),
             is_hardware: false,
             codec_config: None,
@@ -736,6 +765,13 @@ impl MfVideoEncoder {
     #[must_use]
     pub const fn is_hardware(&self) -> bool {
         self.is_hardware
+    }
+
+    /// True when frames are converted on the GPU: feed them with
+    /// [`Self::encode_gpu`] instead of [`Self::encode_scaled_sync`].
+    #[must_use]
+    pub const fn gpu_active(&self) -> bool {
+        self.gpu.is_some()
     }
 
     /// Settings in use.
@@ -863,8 +899,12 @@ impl MfVideoEncoder {
         self.is_hardware = hardware;
         self.transform = Some(t);
         self.events = events;
+        if hardware {
+            self.enable_gpu();
+        }
 
         if let Err(e) = self.start_stream() {
+            self.gpu = None;
             self.shutdown_transform();
             self.codec_config = None;
             self.manual_gop = false;
@@ -873,6 +913,29 @@ impl MfVideoEncoder {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Hands the shared device to the MFT (before any media type, as MF
+    /// requires). Any failure is logged once and leaves the CPU path in place.
+    fn enable_gpu(&mut self) {
+        let (Some(device), Some(t)) = (self.gpu_device.as_ref(), self.transform.as_ref()) else {
+            return;
+        };
+        let (w, h) = (self.settings.width, self.settings.height);
+        let result = GpuConverter::new(device, w, h).and_then(|conv| {
+            // SAFETY: the manager pointer is valid while `conv` lives, and the
+            // MFT adds its own reference.
+            unsafe { t.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, conv.manager_param()) }
+                .map_err(|e| enc_err("SET_D3D_MANAGER", &e))?;
+            Ok(conv)
+        });
+        match result {
+            Ok(conv) => self.gpu = Some(conv),
+            Err(e) => tracing::warn!(
+                error = %e, mft = %self.backend_name,
+                "GPU frame path unavailable; converting on the CPU"
+            ),
+        }
     }
 
     /// Unlocks an asynchronous MFT (hardware only) and returns its event
@@ -920,6 +983,7 @@ impl MfVideoEncoder {
             backend = %self.backend_name,
             hardware = self.is_hardware,
             asynchronous = self.events.is_some(),
+            gpu_frames = self.gpu.is_some(),
             settings = ?self.settings,
             codec = codec_label(self.settings.codec),
             "MF video encoder ready"
@@ -929,6 +993,7 @@ impl MfVideoEncoder {
 
     /// Releases the transform (best-effort end-of-stream messages first).
     fn shutdown_transform(&mut self) {
+        self.gpu_inflight = 0;
         self.events = None;
         self.codec_api = None;
         self.input_credits = 0;
@@ -1046,17 +1111,24 @@ impl MfVideoEncoder {
     }
 
     fn build_input_sample(
-        &self,
         nv12: &[u8],
         pts_ns: i64,
         duration: Duration,
     ) -> Result<IMFSample, ClipCoreError> {
         let buf = nv12_memory_buffer(nv12)?;
+        Self::timed_sample(&buf, pts_ns, duration)
+    }
+
+    fn timed_sample(
+        buf: &IMFMediaBuffer,
+        pts_ns: i64,
+        duration: Duration,
+    ) -> Result<IMFSample, ClipCoreError> {
         // SAFETY: sample creation and time stamping on valid objects.
         unsafe {
             let sample = MFCreateSample().map_err(|e| enc_err("MFCreateSample", &e))?;
             sample
-                .AddBuffer(&buf)
+                .AddBuffer(buf)
                 .map_err(|e| enc_err("AddBuffer", &e))?;
             sample
                 .SetSampleTime(pts_ns / NS_PER_HNS)
@@ -1100,6 +1172,7 @@ impl MfVideoEncoder {
             || Duration::from_nanos(1_000_000_000 / u64::from(self.settings.fps)),
             |d| Duration::from_nanos(u64::try_from(d.max(0)).unwrap_or(0) * NS_PER_HNS as u64),
         );
+        self.gpu_inflight = self.gpu_inflight.saturating_sub(1);
         let is_keyframe = clean || bitstream_is_keyframe(self.settings.codec, &data);
         if is_keyframe && self.codec_config.is_none() {
             self.codec_config = inband_codec_config(self.settings.codec, &data);
@@ -1301,7 +1374,50 @@ impl MfVideoEncoder {
         } else {
             frame.meta.duration
         };
-        let sample = self.build_input_sample(&nv12, frame.meta.pts, duration)?;
+        let sample = Self::build_input_sample(&nv12, frame.meta.pts, duration)?;
+        self.submit(&sample)
+    }
+
+    /// Encodes one BGRA texture of the shared device (the even crop
+    /// `crop_w`x`crop_h` at its top-left), converted to NV12 and scaled to the
+    /// configured size on the GPU and given to the MFT without leaving VRAM.
+    ///
+    /// # Errors
+    /// `Unsupported` when [`Self::gpu_active`] is false; otherwise any GPU or MF
+    /// failure. The caller should then fall back to the CPU path.
+    pub fn encode_gpu(
+        &mut self,
+        src: &ID3D11Texture2D,
+        crop_w: u32,
+        crop_h: u32,
+        pts_ns: i64,
+        duration: Duration,
+    ) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        let duration = if duration.is_zero() {
+            Duration::from_nanos(1_000_000_000 / u64::from(self.settings.fps))
+        } else {
+            duration
+        };
+        // A ring texture may still be read by the MFT until its packet is out.
+        let mut packets = Vec::new();
+        let deadline = Instant::now() + ASYNC_TIMEOUT;
+        while self.gpu_inflight + 1 >= POOL_SIZE {
+            self.wait_for_event(&mut packets, deadline)?;
+        }
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Err(ClipCoreError::Unsupported("GPU path not active".into()));
+        };
+        let texture = gpu.convert(src, crop_w, crop_h)?;
+        let buf = gpu::surface_buffer(&texture)?;
+        let sample = Self::timed_sample(&buf, pts_ns, duration)?;
+        self.gpu_inflight += 1;
+        packets.extend(self.submit(&sample)?);
+        Ok(packets)
+    }
+
+    /// Feeds one input sample (forcing a keyframe on the manual GOP boundary)
+    /// and returns the packets that are ready.
+    fn submit(&mut self, sample: &IMFSample) -> Result<Vec<EncodedPacket>, ClipCoreError> {
 
         if self.manual_gop && self.frame_index % u64::from(self.settings.gop_frames.max(1)) == 0 {
             if let Some(api) = &self.codec_api {
@@ -1313,12 +1429,12 @@ impl MfVideoEncoder {
         self.frame_index += 1;
 
         if self.events.is_some() {
-            return self.encode_async(&sample);
+            return self.encode_async(sample);
         }
 
         let t = self.transform()?;
         // SAFETY: valid sample for input stream 0.
-        unsafe { t.ProcessInput(0, &sample, 0) }.map_err(|e| enc_err("ProcessInput", &e))?;
+        unsafe { t.ProcessInput(0, sample, 0) }.map_err(|e| enc_err("ProcessInput", &e))?;
         let mut packets = Vec::new();
         self.collect_outputs(&mut packets)?;
         Ok(packets)
@@ -1372,6 +1488,7 @@ impl MfVideoEncoder {
         // Every output arrived with its METransformHaveOutput event above.
         self.pending_input = false;
         self.input_credits = 0;
+        self.gpu_inflight = 0;
         // SAFETY: re-arms the stream so the encoder accepts input after a drain.
         unsafe { t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0) }
             .map_err(|e| enc_err("START_OF_STREAM (after drain)", &e))?;

@@ -1,6 +1,6 @@
 # ADR-026: Captura WGC sin interferir con el juego (borrador)
 
-Estado: parcialmente implementado (pasos 1-4: ritmo, descarte previo a la copia, `Closed`, fuentes `process:`/`auto`). Pendiente: ruta GPU (paso 5).
+Estado: implementado (pasos 1-4: ritmo, descarte previo a la copia, `Closed`, fuentes `process:`/`auto`; paso 5: ruta GPU). Pendiente: medir con un juego real.
 
 Notas de implementación: `MinUpdateInterval` = medio intervalo (a 143 Hz un valor de 1/fps entregaría ~47 fps por redondeo a vblanks); el descarte previo a la copia usa el mismo umbral. Medición con el escritorio inactivo (1,4 fps reales): 0 descartes y 60 fps codificados; falta medir con un juego.
 
@@ -49,3 +49,10 @@ entregando BGRA en CPU para la ruta software; la ruta GPU va en el encoder Windo
   device de captura y el MFT compartan adaptador (el de la salida capturada).
 - Cerrar la ventana capturada (`GraphicsCaptureItem::Closed`) debe terminar en
   recuperación (ADR-020), no en repeticiones infinitas del último frame.
+
+## Paso 5: ruta GPU (implementado)
+- `WgcCapture::set_gpu_frames(true)` (por defecto en el pipeline; `CLIPCORE_GPU_PATH=0` la desactiva): cada frame de WGC se copia GPU a GPU (`CopyResource`, sin `Map`) a una textura BGRA propia y `next_frame` devuelve `data` vacío. El device D3D11 se crea con `VIDEO_SUPPORT` y protección multihilo, y se comparte con el encoder (`d3d_device()`, `gpu_frame()`). El trait `Capture` no cambia.
+- `MfVideoEncoder::with_gpu_device`: si el MFT hardware acepta `MFT_MESSAGE_SET_D3D_MANAGER` (`IMFDXGIDeviceManager`), `encode_gpu` convierte con `ID3D11VideoProcessor` (BGRA a NV12, BT.709 limitado vía color spaces DXGI, recorte par y escalado a `output_resolution` en el mismo paso) hacia un anillo de 12 texturas NV12 y entrega `MFCreateDXGISurfaceBuffer`. Una textura solo se reutiliza cuando los paquetes en vuelo (`gpu_inflight`) dejan sitio. H.264 y HEVC usan la misma ruta (AV1 no tiene MFT en esta GPU).
+- Repetición de frames: se vuelve a convertir la última textura BGRA (barato, en GPU).
+- Fallback (una línea de log): MFT software, fallo del video processor o del D3D manager (`gpu_frames=false` en "MF video encoder ready"), o error en `encode_gpu`: el pipeline pasa la captura a modo CPU, lee la textura retenida (`read_gpu_frame`) y sigue por `encode_scaled_sync`. La captura nunca falla por esto.
+- Medición (RTX 3060, 1920x1080, H.264 NVENC 60 fps, monitor con una página con barras de color y bloques animados; 1 min; mismo escenario, la fuente entregó 24-39 fps reales, no 60+): CPU del engine 38,6-42,5 % de un núcleo con `CLIPCORE_GPU_PATH=0` frente a 5,3 % con la ruta GPU; 0 encodes lentos en ambos; clips de 568 y 587 frames en ~9,5 s, reproducibles (ffprobe). Tests: conversión de color contra `bgra_to_nv12` (tolerancia 4), escalado y codificación real de 36 texturas con reutilización del anillo.

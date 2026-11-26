@@ -32,10 +32,11 @@ use windows::{
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
-                D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
                 D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-                ID3D11Texture2D,
+                D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
+                ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
             },
             Dxgi::IDXGIDevice,
             Gdi::{
@@ -59,6 +60,9 @@ use windows::{
     },
     core::{BOOL, IInspectable, Interface, PWSTR, factory},
 };
+
+/// D3D11 types a GPU frame consumer needs, so callers need no `windows` dependency.
+pub use windows::Win32::Graphics::Direct3D11::{ID3D11Device as D3d11Device, ID3D11Texture2D as D3d11Texture};
 
 /// Maximum time `next_frame` waits for a new frame before failing.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
@@ -378,6 +382,21 @@ struct Staging {
     height: u32,
 }
 
+/// Newest captured frame kept on the GPU (BGRA, shader-readable).
+struct GpuSlot {
+    texture: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+}
+
+/// The latest frame of a capture in GPU mode; see [`WgcCapture::gpu_frame`].
+#[derive(Clone)]
+pub struct GpuFrame {
+    pub texture: ID3D11Texture2D,
+    pub width: u32,
+    pub height: u32,
+}
+
 struct Session {
     device: IDirect3DDevice,
     d3d_device: ID3D11Device,
@@ -387,6 +406,7 @@ struct Session {
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
     staging: Option<Staging>,
+    gpu_slot: Option<GpuSlot>,
     /// Set by `GraphicsCaptureItem.Closed` (the captured window went away).
     closed: Arc<AtomicBool>,
 }
@@ -432,6 +452,9 @@ pub struct WgcCapture {
     copy_stats: CopyStats,
     /// Minimum spacing between delivered frames (0 = deliver everything).
     min_interval: Duration,
+    /// GPU mode: frames stay in VRAM (see [`WgcCapture::gpu_frame`]) and
+    /// `CapturedFrame::data` is empty.
+    gpu_frames: bool,
 }
 
 impl WgcCapture {
@@ -450,7 +473,59 @@ impl WgcCapture {
                 total: Duration::ZERO,
             },
             min_interval: Duration::ZERO,
+            gpu_frames: false,
         }
+    }
+
+    /// Switches GPU mode (ADR-026 step 5). On, `next_frame` copies each frame
+    /// GPU to GPU into a texture read through [`Self::gpu_frame`] and returns
+    /// an empty `data`; off (the default) it returns BGRA pixels in `data`.
+    /// May be changed while running.
+    pub const fn set_gpu_frames(&mut self, on: bool) {
+        self.gpu_frames = on;
+    }
+
+    /// Whether GPU mode is on.
+    #[must_use]
+    pub const fn gpu_frames(&self) -> bool {
+        self.gpu_frames
+    }
+
+    /// The capture's D3D11 device (video support, multithread protected) for a
+    /// consumer that reads [`Self::gpu_frame`]. `None` before `start`.
+    #[must_use]
+    pub fn d3d_device(&self) -> Option<D3d11Device> {
+        self.session.as_ref().map(|s| s.d3d_device.clone())
+    }
+
+    /// The newest frame delivered in GPU mode. Valid until the next `next_frame`.
+    #[must_use]
+    pub fn gpu_frame(&self) -> Option<GpuFrame> {
+        let slot = self.session.as_ref()?.gpu_slot.as_ref()?;
+        Some(GpuFrame {
+            texture: slot.texture.clone(),
+            width: slot.width,
+            height: slot.height,
+        })
+    }
+
+    /// Reads the newest GPU-mode frame back to CPU as tightly packed BGRA, for
+    /// when the consumer cannot use [`Self::gpu_frame`] after all.
+    ///
+    /// # Errors
+    /// When there is no GPU frame or the copy fails.
+    pub fn read_gpu_frame(&mut self) -> Result<(Vec<u8>, u32, u32), ClipCoreError> {
+        let s = self
+            .session
+            .as_mut()
+            .ok_or_else(|| cap_err("read_gpu_frame", "capture not started"))?;
+        let texture = s
+            .gpu_slot
+            .as_ref()
+            .map(|g| g.texture.clone())
+            .ok_or_else(|| cap_err("read_gpu_frame", "no GPU frame yet"))?;
+        let (w, h, data, _) = Self::copy_texture(s, &texture, None)?;
+        Ok((data, w, h))
     }
 
     /// Asks for about `fps` frames per second: frames that arrive sooner than
@@ -535,26 +610,38 @@ impl WgcCapture {
 
         let item = self.create_item()?;
 
-        let mut dev: Option<ID3D11Device> = None;
-        let mut ctx: Option<ID3D11DeviceContext> = None;
-        // SAFETY: out-pointers reference live locals.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
-                Some(&mut ctx),
-            )
-        }
-        .map_err(|e| ClipCoreError::Device(format!("D3D11CreateDevice: {e}")))?;
+        let create = |flags: D3D11_CREATE_DEVICE_FLAG| {
+            let mut dev: Option<ID3D11Device> = None;
+            let mut ctx: Option<ID3D11DeviceContext> = None;
+            // SAFETY: out-pointers reference live locals.
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    HMODULE::default(),
+                    flags,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                )
+            }
+            .map(|()| (dev, ctx))
+        };
+        // Video support lets the encoder run the video processor on this device;
+        // old drivers without it still capture.
+        let (dev, ctx) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+            .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+            .map_err(|e| ClipCoreError::Device(format!("D3D11CreateDevice: {e}")))?;
         let d3d_device = dev.ok_or_else(|| ClipCoreError::Device("no D3D11 device".into()))?;
         let context = ctx.ok_or_else(|| ClipCoreError::Device("no D3D11 context".into()))?;
 
+        // The hardware MFT uses this device from its own threads.
+        if let Ok(mt) = d3d_device.cast::<ID3D11Multithread>() {
+            // SAFETY: plain flag set on a valid device.
+            let _ = unsafe { mt.SetMultithreadProtected(true) };
+        }
         let dxgi: IDXGIDevice = d3d_device
             .cast()
             .map_err(|e| cap_err("cast IDXGIDevice", e))?;
@@ -622,6 +709,7 @@ impl WgcCapture {
             session,
             pool_size,
             staging: None,
+            gpu_slot: None,
             closed,
         })
     }
@@ -633,14 +721,68 @@ impl WgcCapture {
         frame: &Direct3D11CaptureFrame,
         buf: Option<Vec<u8>>,
     ) -> Result<(u32, u32, Vec<u8>, Duration), ClipCoreError> {
+        let texture = Self::frame_texture(frame)?;
+        Self::copy_texture(s, &texture, buf)
+    }
+
+    fn frame_texture(frame: &Direct3D11CaptureFrame) -> Result<ID3D11Texture2D, ClipCoreError> {
         let surface = frame.Surface().map_err(|e| cap_err("frame surface", e))?;
         let access: IDirect3DDxgiInterfaceAccess = surface
             .cast()
             .map_err(|e| cap_err("cast IDirect3DDxgiInterfaceAccess", e))?;
         // SAFETY: the surface is backed by an ID3D11Texture2D.
-        let texture: ID3D11Texture2D = unsafe { access.GetInterface() }
-            .map_err(|e| cap_err("GetInterface<ID3D11Texture2D>", e))?;
+        unsafe { access.GetInterface() }.map_err(|e| cap_err("GetInterface<ID3D11Texture2D>", e))
+    }
 
+    /// GPU mode: copies the frame texture into the session's shader-readable
+    /// slot (no CPU involved, no wait for the GPU).
+    fn copy_to_slot(
+        s: &mut Session,
+        frame: &Direct3D11CaptureFrame,
+    ) -> Result<(u32, u32), ClipCoreError> {
+        let texture = Self::frame_texture(frame)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `desc` is a valid out-pointer.
+        unsafe { texture.GetDesc(&mut desc) };
+        let (w, h) = (desc.Width, desc.Height);
+        if w == 0 || h == 0 {
+            return Err(cap_err("frame", format!("empty texture {w}x{h}")));
+        }
+        if s.gpu_slot
+            .as_ref()
+            .is_none_or(|g| g.width != w || g.height != h)
+        {
+            let sd = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+                ..desc
+            };
+            let mut tex: Option<ID3D11Texture2D> = None;
+            // SAFETY: valid descriptor and out-pointer.
+            unsafe { s.d3d_device.CreateTexture2D(&sd, None, Some(&mut tex)) }
+                .map_err(|e| cap_err("CreateTexture2D(gpu slot)", e))?;
+            let texture = tex.ok_or_else(|| cap_err("CreateTexture2D", "null texture"))?;
+            s.gpu_slot = Some(GpuSlot {
+                texture,
+                width: w,
+                height: h,
+            });
+        }
+        if let Some(g) = &s.gpu_slot {
+            // SAFETY: both textures are valid and share size/format.
+            unsafe { s.context.CopyResource(&g.texture, &texture) };
+        }
+        Ok((w, h))
+    }
+
+    /// Reads `texture` into a tightly packed BGRA buffer through the staging texture.
+    fn copy_texture(
+        s: &mut Session,
+        texture: &ID3D11Texture2D,
+        buf: Option<Vec<u8>>,
+    ) -> Result<(u32, u32, Vec<u8>, Duration), ClipCoreError> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` is a valid out-pointer.
         unsafe { texture.GetDesc(&mut desc) };
@@ -696,7 +838,7 @@ impl WgcCapture {
         // holds at least RowPitch * Height bytes, which is all that is read; it is
         // unmapped before returning on every path after a successful Map.
         unsafe {
-            s.context.CopyResource(&staging.texture, &texture);
+            s.context.CopyResource(&staging.texture, texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             s.context
                 .Map(&staging.texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
@@ -752,7 +894,11 @@ impl WgcCapture {
             }
         }
 
-        let copied = Self::copy_frame(s, &frame, self.spare.take());
+        let copied = if self.gpu_frames {
+            Self::copy_to_slot(s, &frame).map(|(w, h)| (w, h, Vec::new(), Duration::ZERO))
+        } else {
+            Self::copy_frame(s, &frame, self.spare.take())
+        };
         // Return the frame to the pool even when the copy failed.
         let _ = frame.Close();
         let (w, h, data, copy_time) = copied?;
