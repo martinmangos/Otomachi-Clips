@@ -1,6 +1,7 @@
 //! SQLite metadata storage and file management.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use clipcore_common::{ClipCoreError, ClipMetadata};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -9,6 +10,46 @@ use tokio::task;
 /// Extensions a clip can have on disk. Only files with these extensions are
 /// ever removed by [`StorageManager::delete_clip_and_files`].
 const CLIP_FILE_EXTENSIONS: [&str; 3] = ["mp4", "clip", "h264"];
+
+/// Schema version written to `PRAGMA user_version` by this build.
+///
+/// 1 — `clips` table plus the `clips_created_at` index.
+const SCHEMA_VERSION: i64 = 1;
+
+/// How long a connection waits for another one's write lock before failing.
+///
+/// The engine and the dashboard open separate connections on the same file, so
+/// a save and a library refresh can overlap.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bytes available to the current user on the volume that holds `dir`.
+///
+/// Windows: `GetDiskFreeSpaceExW`. Other platforms and failed queries return
+/// `None`, and callers must treat that as "unknown", never as "no space".
+#[allow(unsafe_code)]
+pub fn free_space_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        use windows::core::PCWSTR;
+
+        let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut available = 0_u64;
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path that outlives the
+        // call; the optional output pointers are null.
+        unsafe {
+            GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut available), None, None).ok()?;
+        }
+        Some(available)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        None
+    }
+}
 
 /// Default directory where clips and the metadata database live.
 ///
@@ -121,36 +162,17 @@ impl StorageManager {
         Ok(resolved)
     }
 
-    /// Initializes the SQLite database and creates the clips table if it doesn't exist.
+    /// Initializes the database and applies the pending schema migrations.
     fn init_db(&self) -> Result<(), ClipCoreError> {
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {}", e)))?;
-
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS clips (
-                id TEXT PRIMARY KEY,
-                start_timestamp INTEGER NOT NULL,
-                end_timestamp INTEGER NOT NULL,
-                file_path TEXT NOT NULL,
-                resolution TEXT NOT NULL,
-                fps INTEGER NOT NULL,
-                bitrate_kbps INTEGER NOT NULL,
-                quality_preset TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            )",
-            [],
-        )
-        .map_err(|e| ClipCoreError::Storage(format!("Failed to create table: {}", e)))?;
-
-        Ok(())
+        let mut conn = open_db(&self.db_path)?;
+        migrate(&mut conn)
     }
 
     /// Saves a new clip's metadata to the database.
     pub async fn save_clip(&self, metadata: ClipMetadata) -> Result<(), ClipCoreError> {
         let db_path = self.db_path.clone();
         task::spawn_blocking(move || {
-            let conn = Connection::open(&db_path)
-                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {}", e)))?;
+            let conn = open_db(&db_path)?;
 
             conn.execute(
                 "INSERT INTO clips (id, start_timestamp, end_timestamp, file_path, resolution, fps, bitrate_kbps, quality_preset, created_at)
@@ -176,8 +198,7 @@ impl StorageManager {
     pub async fn list_clips(&self) -> Result<Vec<ClipMetadata>, ClipCoreError> {
         let db_path = self.db_path.clone();
         task::spawn_blocking(move || {
-            let conn = Connection::open(&db_path)
-                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {}", e)))?;
+            let conn = open_db(&db_path)?;
 
             let mut stmt = conn.prepare("SELECT id, start_timestamp, end_timestamp, file_path, resolution, fps, bitrate_kbps, quality_preset, created_at FROM clips ORDER BY created_at DESC")
                 .map_err(|e| ClipCoreError::Storage(format!("Failed to prepare statement: {}", e)))?;
@@ -198,8 +219,7 @@ impl StorageManager {
         let db_path = self.db_path.clone();
         let id = id.to_string();
         task::spawn_blocking(move || {
-            let conn = Connection::open(&db_path)
-                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {e}")))?;
+            let conn = open_db(&db_path)?;
 
             conn.query_row(
                 "SELECT id, start_timestamp, end_timestamp, file_path, resolution, fps, bitrate_kbps, quality_preset, created_at FROM clips WHERE id = ?1",
@@ -221,8 +241,7 @@ impl StorageManager {
         let db_path = self.db_path.clone();
         let id = id.to_string();
         task::spawn_blocking(move || {
-            let conn = Connection::open(&db_path)
-                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {}", e)))?;
+            let conn = open_db(&db_path)?;
 
             conn.execute("DELETE FROM clips WHERE id = ?1", [id])
                 .map_err(|e| ClipCoreError::Storage(format!("Failed to delete clip: {}", e)))?;
@@ -247,8 +266,7 @@ impl StorageManager {
         let clip_dirs = self.allowed_dirs();
         let id = id.to_string();
         task::spawn_blocking(move || {
-            let conn = Connection::open(&db_path)
-                .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {e}")))?;
+            let conn = open_db(&db_path)?;
 
             let file_path: String = conn
                 .query_row("SELECT file_path FROM clips WHERE id = ?1", [&id], |row| {
@@ -268,6 +286,61 @@ impl StorageManager {
         .await
         .map_err(|e| ClipCoreError::Storage(format!("Task join error: {e}")))?
     }
+}
+
+/// Opens a connection with the busy timeout every operation uses.
+fn open_db(path: &str) -> Result<Connection, ClipCoreError> {
+    let conn = Connection::open(path)
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to open database: {e}")))?;
+    conn.busy_timeout(BUSY_TIMEOUT)
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to configure database: {e}")))?;
+    Ok(conn)
+}
+
+/// Brings the schema up to [`SCHEMA_VERSION`] inside one transaction.
+///
+/// Databases created before versioning have `user_version = 0` and the table
+/// already, so migration 1 is `CREATE ... IF NOT EXISTS` (it also adds the
+/// index). A database from a newer build is rejected instead of being written
+/// with a schema this build does not know.
+fn migrate(conn: &mut Connection) -> Result<(), ClipCoreError> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to read schema version: {e}")))?;
+    if version > SCHEMA_VERSION {
+        return Err(ClipCoreError::Storage(format!(
+            "database schema version {version} is newer than this build supports \
+             ({SCHEMA_VERSION}); update ClipCore"
+        )));
+    }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    let tx = conn
+        .transaction()
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to start migration: {e}")))?;
+    if version < 1 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS clips (
+                id TEXT PRIMARY KEY,
+                start_timestamp INTEGER NOT NULL,
+                end_timestamp INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                resolution TEXT NOT NULL,
+                fps INTEGER NOT NULL,
+                bitrate_kbps INTEGER NOT NULL,
+                quality_preset TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS clips_created_at ON clips (created_at DESC);",
+        )
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to migrate schema to 1: {e}")))?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to record schema version: {e}")))?;
+    tx.commit()
+        .map_err(|e| ClipCoreError::Storage(format!("Failed to commit migration: {e}")))
 }
 
 /// Maps a `clips` row (in the column order used by every query) to metadata.
@@ -645,5 +718,92 @@ mod tests {
         assert!(report.removed.is_empty());
         assert_eq!(report.skipped_outside.len(), 1);
         assert!(in_other.exists());
+    }
+
+    #[test]
+    fn fresh_database_records_the_schema_version_and_index() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("clips.db");
+        let _manager = StorageManager::new(db.to_str().unwrap()).unwrap();
+
+        let conn = Connection::open(&db).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let index: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'clips_created_at'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+    }
+
+    #[tokio::test]
+    async fn unversioned_database_is_migrated_and_keeps_its_rows() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("clips.db");
+        // A database written before versioning: table, one row, user_version 0.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE clips (
+                    id TEXT PRIMARY KEY,
+                    start_timestamp INTEGER NOT NULL,
+                    end_timestamp INTEGER NOT NULL,
+                    file_path TEXT NOT NULL,
+                    resolution TEXT NOT NULL,
+                    fps INTEGER NOT NULL,
+                    bitrate_kbps INTEGER NOT NULL,
+                    quality_preset TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO clips VALUES
+                    ('old', 0, 1000, 'old.mp4', '1280x720', 60, 8000, 'Balanced', 1);",
+            )
+            .unwrap();
+        }
+
+        let manager = StorageManager::new(db.to_str().unwrap()).unwrap();
+        let clips = manager.list_clips().await.unwrap();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].id, "old");
+
+        let conn = Connection::open(&db).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn database_from_a_newer_build_is_rejected() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("clips.db");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+
+        let err = match StorageManager::new(db.to_str().unwrap()) {
+            Ok(_) => panic!("a newer schema must not be opened"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("newer"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn free_space_of_an_existing_folder_is_known_on_windows() {
+        let dir = tempdir().unwrap();
+        let free = free_space_bytes(dir.path());
+        #[cfg(windows)]
+        assert!(free.is_some_and(|bytes| bytes > 0), "free space: {free:?}");
+        #[cfg(not(windows))]
+        assert!(free.is_none());
+        assert!(free_space_bytes(&dir.path().join("missing")).is_none());
     }
 }

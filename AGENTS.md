@@ -6,7 +6,7 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 324 tests unitarios + integración
+cargo test --workspace                  # 331 tests unitarios + integración
 .\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests
 cargo build --release -p clipcore-engine -p clipcore-desktop
 cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
@@ -29,9 +29,9 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
 
 ## Puntos de extensión
-- **M1/M2/M3:** Pipeline integrado (WGC + H.264 Media Foundation + WASAPI loopback con audio AAC-LC en contenedor MP4). Pausa de captura/encode en `Ready`.
-- **M10:** instalador NSIS (ADR-015), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016).
-- **Pendiente:** control desde bandeja del sistema (tray), firma de código, soporte NVENC/AMF async directo.
+- **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Pausa de captura/encode en `Ready`.
+- **M10:** instalador NSIS (ADR-015), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
+- **Pendiente:** firma de código, zero-copy GPU (`IMFDXGIDeviceManager`), verificar AMD/Intel/AV1, miniaturas y pantalla de diagnósticos.
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`clipcore-ipc`) y framing `[u32 BE][JSON]`.
@@ -42,7 +42,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (324 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
+- `cargo test --workspace` pasa (331 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.

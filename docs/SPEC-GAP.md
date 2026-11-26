@@ -72,11 +72,11 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - 🟡 Accesibilidad: foco visible solo en inputs; sin `aria-label` en botones de icono.
 
 ## Persistencia (§18)
-- ❌ Migraciones versionadas de SQLite.
-- ❌ Recuperación al arrancar.
-- ❌ Publicación atómica de clips (se escribe directo al destino, `service.rs:614`, `:834`).
-- ❌ Detección de disco lleno / límite de espacio.
-- ❌ Logs a archivo (solo stdout).
+- ✅ Migraciones versionadas de SQLite (`PRAGMA user_version` + índice `clips_created_at`, ADR-025).
+- 🟡 Recuperación al arrancar: se borran los `*.part` huérfanos (ADR-018); falta reconciliar filas sin fichero y ficheros sin fila.
+- ✅ Publicación atómica de clips (`.part` + rename, ADR-018).
+- ✅ Detección de disco lleno antes de escribir y traducción de los errores 112/39 (ADR-025); sin límite de espacio configurable.
+- ✅ Logs a archivo (`logs/engine.log`, ADR-018).
 - 🟡 Metadatos: faltan juego, códec (el `StreamInfo` ya lo lleva, ADR-021), pistas de audio, etiquetas.
 
 ## Calidad, distribución y documentación (§21, §23–§25, §32)
@@ -88,8 +88,8 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 
 ## Orden sugerido
 
-1. **Cerrar el MVP:** encoder efectivo y fallback en IPC/UI (sin software silencioso); benchmark inicial con PresentMon → `docs/PERFORMANCE.md`.
-2. **Robustez:** publicación atómica de clips, logs a archivo, migraciones SQLite, disco lleno, recuperación tras device lost (hecho por reinicio de pipeline, ADR-020).
+1. **Cerrar el MVP:** ✅ encoder efectivo y fallback en IPC/UI (ADR-017/021); benchmark inicial con PresentMon → `docs/PERFORMANCE.md`.
+2. **Robustez:** ✅ publicación atómica, logs a archivo, migraciones SQLite, disco lleno y recuperación tras device lost (ADR-018/020/025); queda reconciliar la biblioteca al arrancar.
 3. **Rendimiento:** ruta GPU (conversión NV12 en GPU + `IMFDXGIDeviceManager`), medida antes y después.
-4. **Producto:** micrófono, hotkey desde la UI, pantalla de diagnósticos.
+4. **Producto:** ✅ micrófono (ADR-023), ✅ hotkey desde la UI (ADR-022), ✅ aviso de clip (ADR-024); queda la pantalla de diagnósticos y las miniaturas.
 5. **Calidad:** CI (fmt, clippy, tests), docs que faltan, risk register.

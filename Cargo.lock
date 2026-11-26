@@ -491,6 +491,7 @@ dependencies = [
  "rusqlite",
  "tempfile",
  "tokio",
+ "windows",
 ]
 
 [[package]]

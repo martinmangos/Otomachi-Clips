@@ -991,6 +991,14 @@ impl EngineService {
         }
 
         let codec_config = self.codec_config.as_deref().unwrap_or(&[]);
+        // Fail before writing anything when the volume cannot hold the clip:
+        // the `.clip` and the `.mp4` are written back to back.
+        let video_bytes: u64 = packets
+            .iter()
+            .map(|p| p.data.len() as u64 + CLIP_PACKET_OVERHEAD)
+            .sum();
+        let copies = if self.real_pipeline { 2 } else { 1 };
+        ensure_clip_space(&self.output_dir, required_clip_bytes(video_bytes, copies))?;
         write_clip_file(&file_path, &packets, codec_config)?;
 
         // The playable export is MP4 (same stem). Simulated packets are not
@@ -1451,6 +1459,42 @@ fn prepare_clip_dir(dir: &Path) -> Result<(), ClipCoreError> {
     Ok(())
 }
 
+/// Bytes a packet adds to the `.clip` container besides its data
+/// (`pts` + `duration` + `is_keyframe` + length).
+const CLIP_PACKET_OVERHEAD: u64 = 21;
+
+/// Free bytes a clip needs beyond the encoded packets: MP4 boxes, the AAC
+/// track (at most ~12 MiB for a 10 minute replay) and filesystem slack.
+const CLIP_SPACE_MARGIN: u64 = 16 * 1024 * 1024;
+
+/// Bytes to keep free for a clip whose packets add up to `video_bytes` and
+/// that is written `copies` times (`.clip` + `.mp4` in the real pipeline).
+fn required_clip_bytes(video_bytes: u64, copies: u64) -> u64 {
+    video_bytes
+        .saturating_mul(copies)
+        .saturating_add(CLIP_SPACE_MARGIN)
+}
+
+/// Fails with a clear message when `dir` has less than `needed` free bytes.
+///
+/// An unknown free space (other platforms, unreadable volume) never blocks a
+/// save: the write itself still reports a full disk through `storage_err`.
+fn ensure_clip_space(dir: &Path, needed: u64) -> Result<(), ClipCoreError> {
+    const MIB: u64 = 1024 * 1024;
+    let Some(free) = clipcore_storage::free_space_bytes(dir) else {
+        return Ok(());
+    };
+    if free < needed {
+        return Err(ClipCoreError::Storage(format!(
+            "not enough disk space in {}: the clip needs about {} MiB and only {} MiB are free",
+            dir.display(),
+            needed / MIB,
+            free / MIB
+        )));
+    }
+    Ok(())
+}
+
 /// Validates the text of `output_dir`: `""` means "library folder" (`None`);
 /// otherwise an absolute folder path that exists or can be created.
 fn parse_output_dir(text: &str) -> Result<Option<PathBuf>, String> {
@@ -1714,6 +1758,10 @@ fn write_mp4_file(
 }
 
 fn storage_err(error: std::io::Error) -> ClipCoreError {
+    // ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL from WriteFile or the rename.
+    if matches!(error.raw_os_error(), Some(112 | 39)) {
+        return ClipCoreError::Storage(format!("disk full while writing the clip: {error}"));
+    }
     ClipCoreError::Storage(error.to_string())
 }
 
@@ -2625,6 +2673,37 @@ mod tests {
         let path = dir.path().join("missing").join("x.clip");
         assert!(write_clip_file(&path, &[pkt(0, true, vec![1])], &[]).is_err());
         assert!(!path.exists() && !part_path(&path).exists());
+    }
+
+    #[test]
+    fn required_clip_bytes_counts_every_copy_plus_the_margin() {
+        assert_eq!(required_clip_bytes(0, 2), CLIP_SPACE_MARGIN);
+        assert_eq!(required_clip_bytes(1_000, 2), 2_000 + CLIP_SPACE_MARGIN);
+        assert_eq!(required_clip_bytes(1_000, 1), 1_000 + CLIP_SPACE_MARGIN);
+        // Saturates instead of overflowing on absurd sizes.
+        assert_eq!(required_clip_bytes(u64::MAX, 2), u64::MAX);
+    }
+
+    #[test]
+    fn ensure_clip_space_rejects_an_impossible_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = ensure_clip_space(dir.path(), u64::MAX).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("not enough disk space"), "{message}");
+        // A clip of a few bytes always fits in the temporary folder.
+        assert!(ensure_clip_space(dir.path(), 1).is_ok());
+        // An unknown volume never blocks the save.
+        assert!(ensure_clip_space(&dir.path().join("missing"), u64::MAX).is_ok());
+    }
+
+    #[test]
+    fn storage_err_calls_a_full_disk_a_full_disk() {
+        let full = std::io::Error::from_raw_os_error(112);
+        assert!(storage_err(full).to_string().contains("disk full"));
+        let handle_full = std::io::Error::from_raw_os_error(39);
+        assert!(storage_err(handle_full).to_string().contains("disk full"));
+        let other = std::io::Error::from_raw_os_error(5);
+        assert!(!storage_err(other).to_string().contains("disk full"));
     }
 
     #[tokio::test]

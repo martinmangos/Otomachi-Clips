@@ -14,7 +14,7 @@
 |------|--------|
 | Workspace / toolchain | ✅ Rust 1.100.0, MSVC, VS Build Tools 2022 |
 | `cargo check --workspace --all-targets` | ✅ Sin errores ni warnings |
-| `cargo test --workspace` | ✅ **324 tests** (4 ignorados de hardware) |
+| `cargo test --workspace` | ✅ **331 tests** (4 ignorados de hardware) |
 | UI Tauri 2 | ✅ Dashboard, biblioteca, ajustes, bandeja y aviso de clip |
 | IPC Named Pipes | ✅ Servidor, cliente y tests E2E |
 | Captura WGC | ✅ M1 (monitor y ventana) |
