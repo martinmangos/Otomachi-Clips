@@ -162,6 +162,15 @@ fn display(app: &AppHandle, show: Show) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SHOW_FOR).await;
         if GENERATION.load(Ordering::Relaxed) == id {
+            // Shown via raw ShowWindow, so tao thinks it is already hidden and
+            // window.hide() would be a no-op: hide the same raw way.
+            #[cfg(windows)]
+            if let Ok(hwnd) = window.hwnd() {
+                use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+                // SAFETY: hwnd belongs to our live window.
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            }
+            #[cfg(not(windows))]
             let _ = window.hide();
         }
     });
