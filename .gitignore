@@ -19,3 +19,6 @@ node_modules/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Voces al guardar (licencia incierta): se recrean con scripts/import-sounds.ps1
+apps/otomachi-desktop/sounds/*.wav

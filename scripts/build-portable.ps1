@@ -12,6 +12,13 @@ New-Item -ItemType Directory -Force $out | Out-Null
 # The dashboard starts otomachi-engine.exe from its own folder (engine_launcher.rs).
 Copy-Item target\release\otomachi-desktop.exe, target\release\otomachi-engine.exe $out -Force
 
+# Voces opcionales (scripts\import-sounds.ps1); sin ellas la app usa el sonido del sistema.
+$sounds = Join-Path $root 'apps\otomachi-desktop\sounds'
+if (Get-ChildItem $sounds -Filter *.wav -ErrorAction SilentlyContinue) {
+    New-Item -ItemType Directory -Force (Join-Path $out 'sounds') | Out-Null
+    Copy-Item (Join-Path $sounds '*.wav') (Join-Path $out 'sounds') -Force
+}
+
 @'
 @echo off
 rem OtomachiClips portable: opens the dashboard; it starts the engine if it is not running.

@@ -129,7 +129,10 @@ pub fn notify(app: &AppHandle, show: Show) {
     let state = app.state::<AppState>();
     let prefs = prefs::load(&prefs::path_for(&state.config_path));
     if prefs.sound {
-        play_sound(show.kind == "ok");
+        let ok = show.kind == "ok";
+        if !crate::sounds::play_result(ok, &show.detail, prefs.sound_volume) {
+            play_sound(ok);
+        }
     }
     if prefs.overlay {
         display(app, show);

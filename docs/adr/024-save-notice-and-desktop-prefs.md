@@ -60,3 +60,9 @@ de dónde venía el clip.
 - Sin verificar a mano: sonido con auriculares, multi-monitor con DPI distinto y
   el menú de la bandeja (sin test automático).
 - El escalado del aviso usa solo el monitor principal.
+
+## Addendum: voces al guardar (2026-11-26)
+- El sonido al guardar ya no es `SystemAsterisk`: se reproducen WAV de voz desde `sounds/` junto al exe (`ok_1..6.wav` al azar sin repetir seguidos, `error.wav`, `no_space.wav` cuando el error empieza por "No hay espacio en disco"). Si falta la carpeta o el fichero, se usa el sonido del sistema anterior, sin error.
+- Volumen: `sound_volume` (0-100, defecto 45) en `ui-prefs.txt`; los ficheros antiguos sin la clave usan el defecto. `PlaySoundW` no tiene volumen, así que las muestras (PCM16/24/float32) se escalan en memoria y se reproducen con `SND_MEMORY|SND_ASYNC`; el buffer se guarda en un `static` hasta la siguiente reproducción.
+- Los WAV NO van en git (licencia del banco de voces incierta): `.gitignore` los excluye y `scripts/import-sounds.ps1 -Source <dir>` los recrea. `sounds/.gitkeep` hace que el glob `sounds/*` del overlay de instalador (`resources`) siempre case; `build-portable.ps1` copia los `.wav` si existen. En desarrollo se busca también `apps/otomachi-desktop/sounds` (ruta de compilación).
+- Ajustes: deslizador de volumen + botón "Probar" (desactivados con el sonido apagado).

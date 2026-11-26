@@ -1,5 +1,6 @@
 {
   "bundle": {
-    "externalBin": ["binaries/otomachi-engine"]
+    "externalBin": ["binaries/otomachi-engine"],
+    "resources": ["sounds/*"]
   }
 }

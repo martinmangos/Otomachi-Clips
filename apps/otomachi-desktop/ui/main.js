@@ -622,14 +622,23 @@ async function refreshUiPrefs() {
     const prefs = await api("get_ui_prefs");
     $("s-overlay").checked = Boolean(prefs.overlay);
     $("s-sound").checked = Boolean(prefs.sound);
+    $("s-volume").value = prefs.sound_volume;
+    $("o-volume").value = prefs.sound_volume;
+    syncSoundControls();
   } catch {
     // ignore
   }
 }
 
+function syncSoundControls() {
+  const off = !$("s-sound").checked;
+  $("s-volume").disabled = off;
+  $("btn-sound-test").disabled = off;
+}
+
 async function saveUiPrefs(key) {
   try {
-    await api("set_ui_prefs", { overlay: $("s-overlay").checked, sound: $("s-sound").checked });
+    await api("set_ui_prefs", { overlay: $("s-overlay").checked, sound: $("s-sound").checked, soundVolume: Number($("s-volume").value) });
     fb(key, "Guardado", "ok");
   } catch (error) {
     fb(key, String(error), "err");
@@ -943,7 +952,13 @@ $("s-mic").addEventListener("change", (e) => applyPatch({ mic_enabled: e.target.
 $("s-micdev").addEventListener("change", (e) => applyPatch({ mic_device_id: e.target.value }, "micdev"));
 $("s-autostart").addEventListener("change", toggleAutostart);
 $("s-overlay").addEventListener("change", () => saveUiPrefs("overlay"));
-$("s-sound").addEventListener("change", () => saveUiPrefs("sound"));
+$("s-sound").addEventListener("change", () => {
+  syncSoundControls();
+  saveUiPrefs("sound");
+});
+$("s-volume").addEventListener("input", () => ($("o-volume").value = $("s-volume").value));
+$("s-volume").addEventListener("change", () => saveUiPrefs("volume"));
+$("btn-sound-test").addEventListener("click", () => api("play_test_sound", { volume: Number($("s-volume").value) }).catch(() => {}));
 
 $("btn-shutdown").addEventListener("click", shutdownEngine);
 $("confirm-ok").addEventListener("click", () => settleConfirm(true));

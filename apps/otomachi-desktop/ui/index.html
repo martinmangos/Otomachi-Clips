@@ -204,6 +204,10 @@ try{navigator.userAgentData.getHighEntropyValues(["platformVersion"]).then(funct
             <label class="row-label" for="s-sound">Sonido al guardar</label>
             <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-sound" /><span class="fb" id="fb-sound" aria-live="polite"></span></div>
           </div>
+          <div class="row">
+            <label class="row-label" for="s-volume">Volumen del sonido<small>Voces al guardar (carpeta sounds).</small></label>
+            <div class="row-ctl"><input type="range" class="slider" id="s-volume" min="0" max="100" step="5" value="45" /><output id="o-volume">45</output><button class="btn small" type="button" id="btn-sound-test">Probar</button><span class="fb" id="fb-volume" aria-live="polite"></span></div>
+          </div>
         </article>
 
         <article class="card settings">

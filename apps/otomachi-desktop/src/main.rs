@@ -10,6 +10,7 @@ mod engine_launcher;
 mod overlay;
 mod picker;
 mod prefs;
+mod sounds;
 mod tray;
 
 use std::path::{Path, PathBuf};
@@ -195,11 +196,26 @@ fn get_ui_prefs(state: State<'_, AppState>) -> prefs::UiPrefs {
 }
 
 #[tauri::command]
-fn set_ui_prefs(state: State<'_, AppState>, overlay: bool, sound: bool) -> Result<(), String> {
+fn set_ui_prefs(
+    state: State<'_, AppState>,
+    overlay: bool,
+    sound: bool,
+    sound_volume: u8,
+) -> Result<(), String> {
     prefs::save(
         &prefs::path_for(&state.config_path),
-        &prefs::UiPrefs { overlay, sound },
+        &prefs::UiPrefs {
+            overlay,
+            sound,
+            sound_volume: sound_volume.min(100),
+        },
     )
+}
+
+/// "Probar" button: a random OK voice at the slider's volume.
+#[tauri::command]
+fn play_test_sound(volume: u8) -> bool {
+    sounds::play_result(true, "", volume.min(100))
 }
 
 #[tauri::command]
@@ -480,6 +496,7 @@ fn main() {
             pick_folder,
             get_ui_prefs,
             set_ui_prefs,
+            play_test_sound,
             set_source,
             get_active_source,
             open_clips_dir,

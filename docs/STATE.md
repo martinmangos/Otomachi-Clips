@@ -344,3 +344,6 @@ Bugs resueltos:
 ## Respaldo a CPU de la ruta GPU, con tests (ADR-026 paso 5, 2026-11-26)
 - `otomachi-encoder-win::fault` (feature `fault-injection`, inerte sin ella) fuerza: MFT rechaza `SET_D3D_MANAGER`, falla el video processor y `encode_gpu` falla tras N frames. `apps/otomachi-engine/tests/gpu_fallback_real.rs` tiene un test por caso: el motor sigue por la ruta CPU, fallback registrado una vez, pts monótonos, buffer sin reiniciar, clip decodificable (ffprobe/ffmpeg) con frames = paquetes.
 - Hueco por recrear el encoder en el fallo en marcha: ~8 frames a 60 fps. Sin bugs hallados. Sin probar en AMD/Intel reales.
+
+## Voces al guardar (ADR-024, 2026-11-26)
+- Sonido al guardar con voces WAV (6 de éxito al azar sin repetir, 1 de error, 1 de disco lleno) desde `sounds/` (gitignored; `scripts/import-sounds.ps1`), volumen configurable (`sound_volume`, defecto 45) con deslizador y botón "Probar" en Ajustes. Sin las voces cae al sonido del sistema. Probado: tests de prefs/picker/mapeo/escalado y `PlaySoundW` devolviendo TRUE con los ficheros reales; no verificado a oído ni el empaquetado NSIS con `resources`.
