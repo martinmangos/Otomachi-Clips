@@ -73,9 +73,8 @@ impl GpuConverter {
         // SAFETY: plain query of the immediate context of a valid device.
         let ctx = unsafe { device.GetImmediateContext() }
             .map_err(|e| gpu_err("GetImmediateContext", &e))?;
-        let video_ctx: ID3D11VideoContext1 = ctx
-            .cast()
-            .map_err(|e| gpu_err("ID3D11VideoContext1", &e))?;
+        let video_ctx: ID3D11VideoContext1 =
+            ctx.cast().map_err(|e| gpu_err("ID3D11VideoContext1", &e))?;
 
         let mut token = 0u32;
         let mut manager: Option<IMFDXGIDeviceManager> = None;
@@ -183,9 +182,10 @@ impl GpuConverter {
                 .map_err(|e| gpu_err("CreateVideoProcessor", &e))?;
             let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                },
+                Anonymous:
+                    windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                    },
             };
             let mut views = Vec::with_capacity(self.textures.len());
             for tex in &self.textures {
@@ -193,20 +193,28 @@ impl GpuConverter {
                 self.video_device
                     .CreateVideoProcessorOutputView(tex, &enumerator, &view_desc, Some(&mut view))
                     .map_err(|e| gpu_err("CreateVideoProcessorOutputView", &e))?;
-                views.push(view.ok_or_else(|| {
-                    ClipCoreError::Encoding("GPU path: null output view".into())
-                })?);
+                views.push(
+                    view.ok_or_else(|| {
+                        ClipCoreError::Encoding("GPU path: null output view".into())
+                    })?,
+                );
             }
             // Fixed colour handling, matching the CPU path: full-range RGB in,
             // BT.709 limited-range YCbCr out; no driver "enhancements".
-            self.video_ctx
-                .VideoProcessorSetStreamColorSpace1(&processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+            self.video_ctx.VideoProcessorSetStreamColorSpace1(
+                &processor,
+                0,
+                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            );
             self.video_ctx.VideoProcessorSetOutputColorSpace1(
                 &processor,
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
             );
-            self.video_ctx
-                .VideoProcessorSetStreamFrameFormat(&processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+            self.video_ctx.VideoProcessorSetStreamFrameFormat(
+                &processor,
+                0,
+                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            );
             self.video_ctx
                 .VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
             let target = RECT {
@@ -215,10 +223,17 @@ impl GpuConverter {
                 right: self.out_w as i32,
                 bottom: self.out_h as i32,
             };
-            self.video_ctx
-                .VideoProcessorSetOutputTargetRect(&processor, true, Some(&raw const target));
-            self.video_ctx
-                .VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&raw const target));
+            self.video_ctx.VideoProcessorSetOutputTargetRect(
+                &processor,
+                true,
+                Some(&raw const target),
+            );
+            self.video_ctx.VideoProcessorSetStreamDestRect(
+                &processor,
+                0,
+                true,
+                Some(&raw const target),
+            );
             self.proc = Some(Processor {
                 enumerator,
                 processor,
@@ -243,7 +258,11 @@ impl GpuConverter {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` is a valid out-pointer.
         unsafe { src.GetDesc(&mut desc) };
-        if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || w == 0 || h == 0 || w > desc.Width || h > desc.Height
+        if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            || w == 0
+            || h == 0
+            || w > desc.Width
+            || h > desc.Height
         {
             return Err(ClipCoreError::Encoding(format!(
                 "GPU path: unusable source {}x{} {:?} for crop {w}x{h}",
@@ -265,12 +284,13 @@ impl GpuConverter {
         let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            Anonymous: windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV {
-                    MipSlice: 0,
-                    ArraySlice: 0,
+            Anonymous:
+                windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPIV {
+                        MipSlice: 0,
+                        ArraySlice: 0,
+                    },
                 },
-            },
         };
         // SAFETY: valid COM objects and descriptors; the stream's view is
         // released exactly once below (ManuallyDrop in the FFI struct).
@@ -279,8 +299,12 @@ impl GpuConverter {
             self.video_device
                 .CreateVideoProcessorInputView(src, &p.enumerator, &in_desc, Some(&mut view))
                 .map_err(|e| gpu_err("CreateVideoProcessorInputView", &e))?;
-            self.video_ctx
-                .VideoProcessorSetStreamSourceRect(&p.processor, 0, true, Some(&raw const crop));
+            self.video_ctx.VideoProcessorSetStreamSourceRect(
+                &p.processor,
+                0,
+                true,
+                Some(&raw const crop),
+            );
             let stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 pInputSurface: ManuallyDrop::new(view),
@@ -350,11 +374,18 @@ mod tests {
 
     /// Four flat quadrants (red, green, blue, grey) of `size`x`size` BGRA.
     fn quadrants(size: usize) -> Vec<u8> {
-        let colors = [[0u8, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255], [128, 128, 128, 255]];
+        let colors = [
+            [0u8, 0, 255, 255],
+            [0, 255, 0, 255],
+            [255, 0, 0, 255],
+            [128, 128, 128, 255],
+        ];
         let mut v = Vec::with_capacity(size * size * 4);
         for y in 0..size {
             for x in 0..size {
-                v.extend_from_slice(&colors[usize::from(y >= size / 2) * 2 + usize::from(x >= size / 2)]);
+                v.extend_from_slice(
+                    &colors[usize::from(y >= size / 2) * 2 + usize::from(x >= size / 2)],
+                );
             }
         }
         v
@@ -370,7 +401,10 @@ mod tests {
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
             CPUAccessFlags: 0,
@@ -385,7 +419,9 @@ mod tests {
         // SAFETY: valid descriptor/data; `bgra` outlives the call.
         unsafe { dev.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }.ok()?;
         let mut conv = GpuConverter::new(&dev, out as u32, out as u32).ok()?;
-        let nv12 = conv.convert(&tex?, src as u32, src as u32).expect("convert");
+        let nv12 = conv
+            .convert(&tex?, src as u32, src as u32)
+            .expect("convert");
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Width: out as u32,
             Height: out as u32,
@@ -398,7 +434,8 @@ mod tests {
         let mut staging = None;
         // SAFETY: valid descriptor; the mapped memory covers RowPitch * height * 3/2.
         unsafe {
-            dev.CreateTexture2D(&staging_desc, None, Some(&mut staging)).ok()?;
+            dev.CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                .ok()?;
             let staging = staging?;
             ctx.CopyResource(&staging, &nv12);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
@@ -422,7 +459,12 @@ mod tests {
             let uv = size * size + (y / 2) * size + (x & !1);
             for i in ys.into_iter().chain([uv, uv + 1]) {
                 let d = (i32::from(gpu[i]) - i32::from(cpu[i])).abs();
-                assert!(d <= tol, "byte {i} (quadrant {qx},{qy}): gpu {} vs cpu {}", gpu[i], cpu[i]);
+                assert!(
+                    d <= tol,
+                    "byte {i} (quadrant {qx},{qy}): gpu {} vs cpu {}",
+                    gpu[i],
+                    cpu[i]
+                );
             }
         }
     }
@@ -465,7 +507,10 @@ mod tests {
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
             CPUAccessFlags: 0,
@@ -493,7 +538,10 @@ mod tests {
             return;
         };
         if !enc.gpu_active() {
-            eprintln!("skipped: encoder did not take the GPU path ({})", enc.backend_name());
+            eprintln!(
+                "skipped: encoder did not take the GPU path ({})",
+                enc.backend_name()
+            );
             return;
         }
         let step = Duration::from_nanos(1_000_000_000 / 60);
@@ -501,7 +549,10 @@ mod tests {
         // More frames than the NV12 ring, so texture reuse is exercised.
         for i in 0..(3 * POOL_SIZE) {
             let pts = i64::try_from(step.as_nanos() * i as u128).expect("pts");
-            packets.extend(enc.encode_gpu(&tex, w as u32, h as u32, pts, step).expect("encode_gpu"));
+            packets.extend(
+                enc.encode_gpu(&tex, w as u32, h as u32, pts, step)
+                    .expect("encode_gpu"),
+            );
         }
         packets.extend(enc.drain_sync().expect("drain"));
         assert_eq!(packets.len(), 3 * POOL_SIZE);

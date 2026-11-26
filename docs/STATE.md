@@ -292,6 +292,12 @@ Bugs resueltos:
 - Fuentes `process:<exe>` y `auto` (`parse_dynamic_source`/`resolve_dynamic`) → `Application { pid }`; `auto` sin ventana a pantalla completa usa el monitor principal. UI: "sin encoder hardware" solo con la lista cargada.
 - Pendiente: ruta GPU (paso 5) y medir con un juego real.
 
+## Grabación a 120 fps (ADR-027, 2026-11-26)
+- Valores de fps 30/60/120 (120 = preset "personalizado"). Pacer: repeticiones con el pts del hueco, margen según el refresco, `skipped_slots` en la línea de stats; pool de WGC de 4.
+- Medido (RTX 3060, 1080p, 143 Hz, fuente `flip_source` con carga de GPU): 120 fps captured 143,9, encoded 120,0, repeated 0, skipped 0 (5 min); 60 fps encoded 60,0. Clip 60 s: `120/1`, 7126 frames, A/V a 36 ms.
+- Replay limitado a 60 s (UI 15 s/30 s/1 min; el engine rechaza más y recorta configs antiguas a 60 s).
+- Herramienta de perfil: `crates/clipcore-capture-win/examples/flip_source.rs` (`tests/performance/README.md`).
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.

@@ -18,6 +18,7 @@ use clipcore_capture::{Capture, CapturedFrame};
 use clipcore_common::{CaptureSource, ClipCoreError, FrameMeta};
 use tracing::{debug, info, warn};
 use windows::{
+    Foundation::{TimeSpan, TypedEventHandler},
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
@@ -26,22 +27,23 @@ use windows::{
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
-    Foundation::{TimeSpan, TypedEventHandler},
     Win32::{
         Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
-                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
-                D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-                ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+                ID3D11Texture2D,
             },
             Dxgi::IDXGIDevice,
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL,
-                MONITORINFOEXW, MonitorFromWindow,
+                DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW,
+                GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
+                MonitorFromWindow,
             },
         },
         System::Threading::{
@@ -62,12 +64,29 @@ use windows::{
 };
 
 /// D3D11 types a GPU frame consumer needs, so callers need no `windows` dependency.
-pub use windows::Win32::Graphics::Direct3D11::{ID3D11Device as D3d11Device, ID3D11Texture2D as D3d11Texture};
+pub use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device as D3d11Device, ID3D11Texture2D as D3d11Texture,
+};
 
+/// WGC frame pool depth: 2 loses grid slots at 120 fps (ADR-027).
+const FRAME_POOL_SIZE: i32 = 4;
 /// Maximum time `next_frame` waits for a new frame before failing.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// Polling interval while waiting for a frame.
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
+
+/// Refresh rate in Hz of the primary display mode, if Windows reports one.
+#[must_use]
+pub fn display_refresh_hz() -> Option<f64> {
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `mode` is a valid DEVMODEW with `dmSize` set.
+    let ok = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool();
+    // 0 and 1 mean "hardware default".
+    (ok && mode.dmDisplayFrequency > 1).then(|| f64::from(mode.dmDisplayFrequency))
+}
 
 /// RAII guard that requests 1 ms system timer resolution (`timeBeginPeriod`).
 ///
@@ -631,9 +650,10 @@ impl WgcCapture {
         };
         // Video support lets the encoder run the video processor on this device;
         // old drivers without it still capture.
-        let (dev, ctx) = create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
-            .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
-            .map_err(|e| ClipCoreError::Device(format!("D3D11CreateDevice: {e}")))?;
+        let (dev, ctx) =
+            create(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+                .or_else(|_| create(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+                .map_err(|e| ClipCoreError::Device(format!("D3D11CreateDevice: {e}")))?;
         let d3d_device = dev.ok_or_else(|| ClipCoreError::Device("no D3D11 device".into()))?;
         let context = ctx.ok_or_else(|| ClipCoreError::Device("no D3D11 context".into()))?;
 
@@ -654,7 +674,7 @@ impl WgcCapture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            FRAME_POOL_SIZE,
             pool_size,
         )
         .map_err(|e| cap_err("CreateFreeThreaded", e))?;
@@ -682,12 +702,12 @@ impl WgcCapture {
         }
         let closed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&closed);
-        if let Err(e) = item.Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(
-            move |_, _| {
+        if let Err(e) = item.Closed(
+            &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
                 flag.store(true, Ordering::SeqCst);
                 Ok(())
-            },
-        )) {
+            }),
+        ) {
             warn!("could not watch the capture item for closing: {e}");
         }
         session
@@ -873,10 +893,12 @@ impl WgcCapture {
             {
                 debug!("capture size changed to {}x{}", cs.Width, cs.Height);
                 s.pool_size = cs;
-                if let Err(e) =
-                    s.pool
-                        .Recreate(&s.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, cs)
-                {
+                if let Err(e) = s.pool.Recreate(
+                    &s.device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    FRAME_POOL_SIZE,
+                    cs,
+                ) {
                     warn!("pool Recreate failed: {e}");
                 }
             }

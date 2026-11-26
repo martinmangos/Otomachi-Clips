@@ -142,7 +142,7 @@ async fn update_settings_applies_persists_and_rejects_atomically() {
     // One bad field: the error names it and the good ones are not applied either.
     let message = error_text(
         h.update(SettingsPatch {
-            replay_duration_seconds: Some(100),
+            replay_duration_seconds: Some(45),
             fps: Some(45),
             ..SettingsPatch::default()
         })

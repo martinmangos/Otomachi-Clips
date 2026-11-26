@@ -1129,10 +1129,10 @@ impl EngineService {
         let mut next = self.config.clone();
 
         if let Some(seconds) = patch.replay_duration_seconds {
-            if !(5..=600).contains(&seconds) {
+            if !(5..=60).contains(&seconds) {
                 return Err(Self::invalid(
                     "replay_duration_seconds",
-                    format!("must be between 5 and 600 seconds, got {seconds}"),
+                    format!("must be between 5 and 60 seconds, got {seconds}"),
                 ));
             }
             next.replay_duration_seconds = seconds;
@@ -1156,13 +1156,13 @@ impl EngineService {
         }
         if let Some(fps) = patch.fps {
             let valid = if strict_fps {
-                fps == 30 || fps == 60
+                matches!(fps, 30 | 60 | 120)
             } else {
                 (1..=240).contains(&fps)
             };
             if !valid {
                 let expected = if strict_fps {
-                    "30 or 60"
+                    "30, 60 or 120"
                 } else {
                     "between 1 and 240"
                 };
@@ -2818,7 +2818,7 @@ mod tests {
             (
                 "replay_duration_seconds",
                 SettingsPatch {
-                    replay_duration_seconds: Some(601),
+                    replay_duration_seconds: Some(61),
                     ..patch()
                 },
             ),
@@ -3313,7 +3313,7 @@ mod tests {
         service.set_config_path(Some(config_path.clone()));
         service
             .update_settings(&SettingsPatch {
-                replay_duration_seconds: Some(90),
+                replay_duration_seconds: Some(45),
                 hotkey: Some("Alt+F10".into()),
                 replay_enabled: Some(false),
                 system_audio_enabled: Some(false),
@@ -3327,7 +3327,7 @@ mod tests {
         service.persist_config();
 
         let (saved, _) = EngineConfig::load_or_default(&config_path).unwrap();
-        assert_eq!(saved.replay_duration_seconds, 90);
+        assert_eq!(saved.replay_duration_seconds, 45);
         assert_eq!(saved.hotkey_save, "Alt+F10");
         assert!(!saved.replay_enabled && !saved.system_audio_enabled && saved.mic_enabled);
         assert_eq!(saved.mic_device_id.as_deref(), Some("m1"));

@@ -111,7 +111,7 @@ fn default_native() -> String {
 /// unchanged, `""` = back to the library folder, else an absolute folder path.
 /// `quality_preset` (`rendimiento`, `equilibrado`, `alta`, `personalizado`)
 /// also sets fps and bitrate unless the same patch gives them explicitly.
-/// `fps` must be 30 or 60; `output_resolution` is `native`, `1080p` or `720p`.
+/// `fps` must be 30, 60 or 120; `output_resolution` is `native`, `1080p` or `720p`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsPatch {

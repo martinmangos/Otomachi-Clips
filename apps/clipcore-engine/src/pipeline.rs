@@ -210,6 +210,8 @@ pub struct FramePacer {
     /// The last accepted frame was a repeat: a real frame that shows up a bit
     /// late is still accepted (without moving the grid) instead of dropped.
     after_repeat: bool,
+    /// Grid slots passed without any frame (a resync jumped over them).
+    skipped_slots: u64,
 }
 
 impl FramePacer {
@@ -220,7 +222,14 @@ impl FramePacer {
             interval_ns: 1_000_000_000 / i64::from(fps.max(1)),
             next_due_ns: None,
             after_repeat: false,
+            skipped_slots: 0,
         }
+    }
+
+    /// Slots the grid jumped over because no frame arrived for them.
+    #[must_use]
+    pub const fn skipped_slots(&self) -> u64 {
+        self.skipped_slots
     }
 
     /// Like [`Self::accept`] for a repeat of the last frame (idle source).
@@ -255,8 +264,11 @@ impl FramePacer {
         }
         self.after_repeat = false;
         let next = due + self.interval_ns;
-        // If we fell more than one interval behind, resync instead of bursting.
-        self.next_due_ns = Some(if pts_ns >= next {
+        // If we fell more than one and a half intervals behind, resync instead of
+        // bursting. A frame up to half an interval past `next` (delivery latency
+        // under WGC jitter) still fills this slot rather than skipping one.
+        self.next_due_ns = Some(if pts_ns >= next + self.interval_ns / 2 {
+            self.skipped_slots += ((pts_ns - due) / self.interval_ns) as u64;
             pts_ns + self.interval_ns
         } else {
             next
@@ -322,6 +334,8 @@ pub struct PipelineStats {
     pub frames_repeated: std::sync::atomic::AtomicU64,
     /// Encode calls slower than two frame intervals.
     pub slow_encodes: std::sync::atomic::AtomicU64,
+    /// Grid slots that got no frame at all (real stalls, not repeats).
+    pub skipped_slots: std::sync::atomic::AtomicU64,
     /// Packets produced by the encoder.
     pub packets: std::sync::atomic::AtomicU64,
     /// Bytes produced by the encoder.
@@ -336,6 +350,7 @@ pub struct StatsSnapshot {
     pub frames_encoded: u64,
     pub frames_repeated: u64,
     pub slow_encodes: u64,
+    pub skipped_slots: u64,
     pub packets: u64,
     pub bytes: u64,
 }
@@ -351,6 +366,7 @@ impl PipelineStats {
             frames_encoded: self.frames_encoded.load(Relaxed),
             frames_repeated: self.frames_repeated.load(Relaxed),
             slow_encodes: self.slow_encodes.load(Relaxed),
+            skipped_slots: self.skipped_slots.load(Relaxed),
             packets: self.packets.load(Relaxed),
             bytes: self.bytes.load(Relaxed),
         }
@@ -362,7 +378,7 @@ const STATS_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6
 
 /// Per-second rates between two snapshots: real frames from the source,
 /// repeats, pacer drops and slow encodes (evidence for performance work).
-fn stats_rates(prev: &StatsSnapshot, now: &StatsSnapshot, secs: f64) -> [f64; 5] {
+fn stats_rates(prev: &StatsSnapshot, now: &StatsSnapshot, secs: f64) -> [f64; 6] {
     let rate = |a: u64, b: u64| (b.saturating_sub(a)) as f64 / secs.max(f64::EPSILON);
     [
         rate(prev.frames_captured, now.frames_captured),
@@ -370,13 +386,14 @@ fn stats_rates(prev: &StatsSnapshot, now: &StatsSnapshot, secs: f64) -> [f64; 5]
         rate(prev.frames_repeated, now.frames_repeated),
         rate(prev.frames_dropped, now.frames_dropped),
         rate(prev.slow_encodes, now.slow_encodes),
+        rate(prev.skipped_slots, now.skipped_slots),
     ]
 }
 
 #[cfg(windows)]
 fn log_stats(prev: &StatsSnapshot, now: &StatsSnapshot, elapsed: std::time::Duration) {
     let secs = elapsed.as_secs_f64();
-    let [captured, encoded, repeated, dropped, slow] = stats_rates(prev, now, secs);
+    let [captured, encoded, repeated, dropped, slow, skipped] = stats_rates(prev, now, secs);
     let kbps = now.bytes.saturating_sub(prev.bytes) as f64 * 8.0 / 1000.0 / secs.max(f64::EPSILON);
     tracing::info!(
         captured_fps = format!("{captured:.1}"),
@@ -384,6 +401,7 @@ fn log_stats(prev: &StatsSnapshot, now: &StatsSnapshot, elapsed: std::time::Dura
         repeated_fps = format!("{repeated:.1}"),
         dropped_fps = format!("{dropped:.1}"),
         slow_encodes_per_s = format!("{slow:.2}"),
+        skipped_slots_per_s = format!("{skipped:.2}"),
         kbps = format!("{kbps:.0}"),
         "pipeline stats"
     );
@@ -414,6 +432,15 @@ pub struct PipelineConfig {
 pub fn repeat_timeout(fps: u32) -> Duration {
     let interval = Duration::from_nanos(1_000_000_000 / u64::from(fps.max(1)));
     (interval * 3 / 2).max(Duration::from_millis(5))
+}
+
+/// How long past a slot's due time the thread waits for a real frame before
+/// repeating the last one: half an interval, but at least 1.5 display refresh
+/// periods (WGC delivers on vblanks, with jitter of about one) (ADR-027).
+#[must_use]
+pub fn repeat_slack_ns(interval_ns: i64, refresh_hz: f64) -> i64 {
+    let refresh_ns = (1e9 / refresh_hz.max(1.0)) as i64;
+    (interval_ns / 2).max(refresh_ns * 3 / 2)
 }
 
 /// A [`PipelineEvent`] tagged with the generation of the pipeline that produced
@@ -519,8 +546,8 @@ mod win {
     use tracing::{error, info, warn};
 
     use super::{
-        CaptureRunner, CfrClock, FramePacer, PipelineConfig, PipelineEvent, PipelineStats,
-        DynamicSource, StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size,
+        CaptureRunner, CfrClock, DynamicSource, FramePacer, PipelineConfig, PipelineEvent,
+        PipelineStats, StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size,
         parse_dynamic_source, parse_source, repeat_timeout,
     };
 
@@ -566,7 +593,10 @@ mod win {
             }),
             DynamicSource::Auto => {
                 if let Some(pid) = clipcore_capture_win::foreground_fullscreen_pid() {
-                    info!(pid, "auto source: capturing the fullscreen foreground window");
+                    info!(
+                        pid,
+                        "auto source: capturing the fullscreen foreground window"
+                    );
                     return Ok(CaptureSource::Application { pid });
                 }
                 let monitors = enumerate_monitors()?;
@@ -959,6 +989,12 @@ mod win {
 
         let mut pacer = FramePacer::new(config.fps);
         let interval_ns = pacer.interval_ns();
+        // shortcut: primary display only; a game on another monitor with a
+        // different refresh rate just gets the 60 Hz fallback or the primary's.
+        let slack_ns = super::repeat_slack_ns(
+            interval_ns,
+            clipcore_capture_win::display_refresh_hz().unwrap_or(60.0),
+        );
         let initial_wait = repeat_timeout(config.fps);
         let mut encoder: Option<MfH264Encoder> = None;
         let mut held: Option<Held> = None;
@@ -1031,12 +1067,11 @@ mod win {
                 // Wait until the next frame is due; if nothing new arrives by
                 // then, the last frame is repeated (idle source).
                 let wait = match (t0, pacer.next_due_ns()) {
-                    // Half an interval of slack: a real frame arriving a bit
-                    // late still wins over a repeat.
+                    // Slack: a real frame arriving a bit late still wins over a repeat.
                     (Some(base), Some(due)) => (base
-                        + Duration::from_nanos((due + interval_ns / 2).max(0) as u64))
-                        .saturating_duration_since(Instant::now())
-                        .max(Duration::from_millis(1)),
+                        + Duration::from_nanos((due + slack_ns).max(0) as u64))
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
                     _ => initial_wait,
                 };
                 let fresh = match rt
@@ -1063,7 +1098,15 @@ mod win {
                         }
                     };
                     let pts = ns_since(base, f.meta.timestamp);
-                    if !pacer.accept(pts) {
+                    let (due_before, skipped_before) = (pacer.next_due_ns(), pacer.skipped_slots());
+                    let accepted = pacer.accept(pts);
+                    stats
+                        .skipped_slots
+                        .fetch_add(pacer.skipped_slots() - skipped_before, Ordering::Relaxed);
+                    // Grid unchanged: this frame arrived late for a slot a repeat
+                    // already filled. Encoding it too would push the timeline ahead
+                    // of real time, so it is dropped (the next slot shows it).
+                    if !accepted || pacer.next_due_ns() == due_before {
                         stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
@@ -1095,13 +1138,18 @@ mod win {
                     if let Some(old) = old {
                         capture.recycle_buffer(old.frame.data);
                     }
-                    pts
+                    // The frame fills slot `due`: never stamp it later than that.
+                    due_before.map_or(pts, |d| pts.min(d))
                 } else {
                     // Idle source: repeat the last frame to keep CFR + keyframes.
-                    let (Some(base), Some(_)) = (t0, held.as_ref()) else {
+                    let (Some(_), Some(_)) = (t0, held.as_ref()) else {
                         continue;
                     };
-                    let pts = ns_since(base, Instant::now());
+                    // The repeat takes the timestamp of the slot it fills, never the
+                    // wall clock, so it cannot move the grid.
+                    let Some(pts) = pacer.next_due_ns() else {
+                        continue;
+                    };
                     if !pacer.accept_repeat(pts) {
                         continue;
                     }
@@ -1438,7 +1486,7 @@ mod tests {
         };
         assert_eq!(
             super::stats_rates(&prev, &now, 60.0),
-            [20.0, 60.0, 40.0, 1.0, 0.05]
+            [20.0, 60.0, 40.0, 1.0, 0.05, 0.0]
         );
     }
 
@@ -1532,6 +1580,79 @@ mod tests {
         // 2 packets out of a 150-packet buffer (5 s x 30 fps) = 1.3 %.
         let usage = service.lock().await.status().buffer_usage_percent;
         assert_eq!(usage, 1.3);
+    }
+
+    /// Runs the pipeline's pacing decisions against a vblank source: refresh
+    /// `hz`, `loss` of the refreshes never delivered, delivery delayed by 0..=`jitter_ms`.
+    /// Returns `(encoded, repeated, skipped_slots)` over `secs` seconds.
+    fn simulate(fps: u32, hz: f64, loss: f64, jitter_ms: i64, secs: i64) -> (u64, u64, u64) {
+        let mut seed = 12345u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let period = 1e9 / hz;
+        // (capture pts, arrival time), in delivery order.
+        let mut frames = Vec::new();
+        let mut k = 0.0;
+        while (k * period) < (secs * 1_000_000_000) as f64 {
+            if rnd() >= loss {
+                let pts = (k * period) as i64;
+                // WGC delivers in order: a late frame holds back the ones behind it.
+                let last = frames.last().map_or(0, |f: &(i64, i64)| f.1);
+                frames.push((pts, last.max(pts + (rnd() * jitter_ms as f64 * 1e6) as i64)));
+            }
+            k += 1.0;
+        }
+        let mut pacer = FramePacer::new(fps);
+        let slack = repeat_slack_ns(pacer.interval_ns(), hz);
+        let (mut encoded, mut repeated) = (0u64, 0u64);
+        let mut now = 0i64;
+        let mut i = 0;
+        let end = secs * 1_000_000_000;
+        while now < end && i < frames.len() {
+            let deadline = pacer.next_due_ns().map_or(i64::MAX, |d| d + slack);
+            if frames[i].1 <= deadline {
+                let (pts, arrival) = frames[i];
+                i += 1;
+                now = now.max(arrival);
+                let before = pacer.next_due_ns();
+                if pacer.accept(pts) && pacer.next_due_ns() != before {
+                    encoded += 1;
+                }
+            } else {
+                now = deadline;
+                let due = pacer.next_due_ns().unwrap();
+                assert!(pacer.accept_repeat(due));
+                encoded += 1;
+                repeated += 1;
+            }
+        }
+        (encoded, repeated, pacer.skipped_slots())
+    }
+
+    #[test]
+    fn pacer_holds_120_on_a_143_hz_source_with_lost_refreshes() {
+        let (encoded, repeated, skipped) = simulate(120, 143.9, 0.10, 7, 60);
+        let rate = encoded as f64 / 60.0;
+        assert!(
+            (119.5..=120.5).contains(&rate),
+            "encoded {rate} fps rep {repeated} skip {skipped}"
+        );
+        assert_eq!(skipped, 0, "repeated {repeated}");
+        // A clean source needs no repeats at all.
+        let (encoded, repeated, skipped) = simulate(120, 143.9, 0.0, 0, 60);
+        assert!((119.5..=120.5).contains(&(encoded as f64 / 60.0)));
+        assert_eq!((repeated, skipped), (0, 0));
+    }
+
+    #[test]
+    fn repeat_slack_is_at_least_one_and_a_half_refreshes() {
+        // 120 fps on 143 Hz: ~10.4 ms (above interval / 2 = 4.2 ms).
+        let s = repeat_slack_ns(8_333_333, 143.0);
+        assert!((10_000_000..=10_600_000).contains(&s), "{s}");
+        // 30 fps: half an interval (16.7 ms) wins.
+        assert_eq!(repeat_slack_ns(33_333_333, 143.0), 16_666_666);
     }
 
     #[test]

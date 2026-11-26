@@ -280,6 +280,8 @@ impl EngineConfig {
         config.quality_preset = normalize_quality_preset(&config.quality_preset)
             .unwrap_or("personalizado")
             .to_string();
+        // Replays are at most one minute; older files may hold longer ones.
+        config.replay_duration_seconds = config.replay_duration_seconds.min(60);
         config.validate().map_err(|err| err.to_string())?;
         Ok(config)
     }
@@ -330,7 +332,7 @@ mod tests {
 
     fn sample() -> EngineConfig {
         EngineConfig {
-            replay_duration_seconds: 90,
+            replay_duration_seconds: 45,
             target_fps: 120,
             target_bitrate_kbps: 25_000,
             capture_source_id: "window:131350".to_string(),
@@ -355,7 +357,7 @@ mod tests {
 
         let (loaded, outcome) = EngineConfig::load_or_default(&path).unwrap();
         assert_eq!(outcome, LoadOutcome::Loaded);
-        assert_eq!(loaded.replay_duration_seconds, 90);
+        assert_eq!(loaded.replay_duration_seconds, 45);
         assert_eq!(loaded.replay_mode, ReplayMode::Auto);
         assert_eq!(loaded.target_fps, 120);
         assert_eq!(loaded.target_bitrate_kbps, 25_000);
@@ -445,6 +447,21 @@ mod tests {
         let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(config.quality_preset, "personalizado");
+    }
+
+    #[test]
+    fn replay_longer_than_a_minute_is_clamped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "replay_duration_seconds = 300
+",
+        )
+        .unwrap();
+        let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(config.replay_duration_seconds, 60);
     }
 
     #[test]
