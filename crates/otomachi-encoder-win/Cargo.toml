@@ -8,6 +8,10 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only hooks that force GPU-path failures (see src/fault.rs).
+fault-injection = []
+
 [dependencies]
 otomachi-common = { path = "../otomachi-common" }
 otomachi-capture = { path = "../otomachi-capture" }

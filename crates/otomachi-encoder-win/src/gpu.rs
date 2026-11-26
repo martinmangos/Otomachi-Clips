@@ -67,6 +67,9 @@ impl GpuConverter {
         out_w: u32,
         out_h: u32,
     ) -> Result<Self, OtomachiError> {
+        if crate::fault::video_processor() {
+            return Err(OtomachiError::Encoding("injected: video processor".into()));
+        }
         let video_device: ID3D11VideoDevice = device
             .cast()
             .map_err(|e| gpu_err("ID3D11VideoDevice (device lacks VIDEO_SUPPORT)", &e))?;

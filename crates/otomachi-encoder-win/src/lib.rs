@@ -31,6 +31,7 @@
 #![allow(unsafe_code)]
 
 mod aac;
+pub mod fault;
 mod gpu;
 pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
 use gpu::{GpuConverter, POOL_SIZE};
@@ -923,6 +924,9 @@ impl MfVideoEncoder {
         };
         let (w, h) = (self.settings.width, self.settings.height);
         let result = GpuConverter::new(device, w, h).and_then(|conv| {
+            if fault::d3d_manager() {
+                return Err(OtomachiError::Encoding("injected: SET_D3D_MANAGER".into()));
+            }
             // SAFETY: the manager pointer is valid while `conv` lives, and the
             // MFT adds its own reference.
             unsafe { t.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, conv.manager_param()) }
@@ -1393,6 +1397,9 @@ impl MfVideoEncoder {
         pts_ns: i64,
         duration: Duration,
     ) -> Result<Vec<EncodedPacket>, OtomachiError> {
+        if fault::encode_gpu() {
+            return Err(OtomachiError::Encoding("injected: encode_gpu".into()));
+        }
         let duration = if duration.is_zero() {
             Duration::from_nanos(1_000_000_000 / u64::from(self.settings.fps))
         } else {
