@@ -229,6 +229,10 @@ pub struct EngineStatus {
     /// Reason the last save failed (e.g. empty buffer); cleared by the next success.
     #[serde(default)]
     pub last_save_error: Option<String>,
+    /// Non-fatal problem of the running pipeline (e.g. the microphone could not
+    /// be opened); cleared when the pipeline restarts. Not an error state.
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// Engine configuration parameters.
@@ -575,6 +579,7 @@ mod tests {
                 source: "hotkey".to_string(),
             }),
             last_save_error: Some("replay buffer is empty".to_string()),
+            warning: Some("microphone unavailable".to_string()),
         };
         let json = serde_json::to_string(&status).unwrap();
         let restored: EngineStatus = serde_json::from_str(&json).unwrap();
@@ -594,6 +599,7 @@ mod tests {
         assert_eq!(status.clips_saved, 0);
         assert_eq!(status.last_clip, None);
         assert_eq!(status.last_save_error, None);
+        assert_eq!(status.warning, None);
     }
 
     #[test]

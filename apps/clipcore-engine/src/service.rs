@@ -131,6 +131,8 @@ pub struct EngineService {
     clips_saved: u64,
     last_clip: Option<LastClip>,
     last_save_error: Option<String>,
+    /// Non-fatal pipeline warning (`PipelineEvent::Warning`); never enters recovery.
+    last_warning: Option<String>,
 }
 
 impl EngineService {
@@ -191,6 +193,7 @@ impl EngineService {
             clips_saved: 0,
             last_clip: None,
             last_save_error: None,
+            last_warning: None,
         })
     }
 
@@ -253,6 +256,9 @@ impl EngineService {
         if !self.is_recording() {
             runner.pause();
         }
+        // Startup config reaches the runner (system audio is set by the caller: `--no-audio`).
+        runner.set_mic(self.config.mic_enabled, self.config.mic_device_id.clone());
+        runner.set_resolution(self.config.output_resolution);
         self.real_pipeline = true;
         self.runner = Some(runner);
     }
@@ -375,6 +381,7 @@ impl EngineService {
         self.audio_config = None;
         self.encoder = None;
         self.last_error = None;
+        self.last_warning = None;
     }
 
     /// Current state.
@@ -431,6 +438,7 @@ impl EngineService {
             clips_saved: self.clips_saved,
             last_clip: self.last_clip.clone(),
             last_save_error: self.last_save_error.clone(),
+            warning: self.last_warning.clone(),
         }
     }
 
@@ -721,6 +729,10 @@ impl EngineService {
                 if let Err(err) = self.audio_replay.append(packet) {
                     warn!("audio replay append failed: {err}");
                 }
+            }
+            PipelineEvent::Warning(message) => {
+                warn!(%message, "pipeline warning");
+                self.last_warning = Some(message);
             }
             PipelineEvent::Fatal(message) => return self.on_fatal(&message),
         }
@@ -1278,6 +1290,8 @@ impl EngineService {
             || (next.mic_enabled && next.mic_device_id != old.mic_device_id);
         let audio_changed = next.system_audio_enabled != old.system_audio_enabled;
         let old_audio = old.system_audio_enabled;
+        let old_mic = (old.mic_enabled, old.mic_device_id.clone());
+        let old_resolution = old.output_resolution;
         let new_dir = next
             .output_dir
             .clone()
@@ -1318,6 +1332,8 @@ impl EngineService {
             let rollback = |service: &mut Self| {
                 if let Some(runner) = service.runner.as_mut() {
                     runner.set_audio(old_audio);
+                    runner.set_mic(old_mic.0, old_mic.1.clone());
+                    runner.set_resolution(old_resolution);
                 }
                 // shortcut: if no hotkey was registered before, the new one stays registered.
                 if let (Some(prev), Some(binding)) = (&previous_hotkey, service.hotkey.as_mut()) {
@@ -1330,6 +1346,10 @@ impl EngineService {
             }
             if audio_changed && let Some(runner) = self.runner.as_mut() {
                 runner.set_audio(next.system_audio_enabled);
+            }
+            if let Some(runner) = self.runner.as_mut() {
+                runner.set_mic(next.mic_enabled, next.mic_device_id.clone());
+                runner.set_resolution(next.output_resolution);
             }
             let source_id = self.capture_source_id.clone();
             match self.restart_pipeline(
@@ -2222,6 +2242,22 @@ mod tests {
         service.start_replay().unwrap();
         service.fail("boom");
         assert!(service.set_source("window:desktop").is_err());
+    }
+
+    #[test]
+    fn warning_is_shown_in_status_without_recovery_or_state_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(EngineConfig::default(), dir.path()).unwrap();
+        service.start_replay().unwrap();
+        let state = service.state();
+        assert_eq!(service.status().warning, None);
+        let retry = service.handle_pipeline_event(PipelineEvent::Warning("mic".into()));
+        assert!(retry.is_none());
+        assert_eq!(service.state(), state);
+        assert_eq!(service.status().warning.as_deref(), Some("mic"));
+        assert_eq!(service.status().last_error, None);
+        service.reset_stream();
+        assert_eq!(service.status().warning, None);
     }
 
     #[test]

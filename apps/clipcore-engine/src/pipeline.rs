@@ -94,6 +94,9 @@ pub enum PipelineEvent {
     AudioStream(AudioStreamInfo),
     /// One AAC frame. `pts_ns` is on the video timeline (origin = first frame).
     Audio(EncodedAudioPacket),
+    /// Non-fatal problem (e.g. the microphone could not be opened). The pipeline
+    /// keeps running; the service only shows it in the status.
+    Warning(String),
     /// Unrecoverable error; the pipeline thread exits afterwards.
     Fatal(String),
 }
@@ -146,6 +149,35 @@ pub fn crop_bgra_to_even(data: Vec<u8>, width: u32, height: u32) -> (Vec<u8>, u3
         out.extend_from_slice(&data[y * src_row..y * src_row + dst_row]);
     }
     (out, w, h)
+}
+
+/// Output size for a source of `width`x`height` (even, from [`crop_bgra_to_even`])
+/// under `resolution`: fits inside 1920x1080 / 1280x720 keeping the aspect
+/// ratio, with even dimensions, and never upscales (a smaller source stays as is).
+#[must_use]
+pub fn fit_size(
+    width: u32,
+    height: u32,
+    resolution: clipcore_common::OutputResolution,
+) -> (u32, u32) {
+    use clipcore_common::OutputResolution as R;
+    let (mw, mh) = match resolution {
+        R::Native => return (width, height),
+        R::P1080 => (1920u64, 1080u64),
+        R::P720 => (1280u64, 720u64),
+    };
+    let (w, h) = (u64::from(width), u64::from(height));
+    if w <= mw && h <= mh {
+        return (width, height);
+    }
+    // Nearest even value of `n / d`.
+    let even = |n: u64, d: u64| (((n + d) / (2 * d)) * 2).max(2);
+    let (ow, oh) = if w * mh >= h * mw {
+        (mw, even(h * mw, w).min(mh))
+    } else {
+        (even(w * mh, h).min(mw), mh)
+    };
+    (ow as u32, oh as u32)
 }
 
 /// Limits a frame stream to a target rate without drift or bursts.
@@ -330,6 +362,12 @@ pub struct PipelineConfig {
     pub bitrate_kbps: u32,
     /// Capture system audio (WASAPI loopback) next to the video.
     pub audio: bool,
+    /// Capture the microphone and mix it into the audio track (ADR-023).
+    pub mic_enabled: bool,
+    /// Microphone endpoint id; `None` = default capture device.
+    pub mic_device_id: Option<String>,
+    /// Output resolution cap (ADR-023).
+    pub output_resolution: clipcore_common::OutputResolution,
     /// Accept the CPU H.264 encoder when no hardware encoder works.
     pub allow_software_encoder: bool,
     /// Video codec (ADR-021). Only H.264 has a CPU fallback.
@@ -385,6 +423,13 @@ pub trait CaptureRunner: Send {
 
     /// Enables or disables system audio for the pipelines started after this call.
     fn set_audio(&mut self, _enabled: bool) {}
+
+    /// Microphone settings for the pipelines started after this call
+    /// (`device_id` `None` = default capture device).
+    fn set_mic(&mut self, _enabled: bool, _device_id: Option<String>) {}
+
+    /// Output resolution for the pipelines started after this call.
+    fn set_resolution(&mut self, _resolution: clipcore_common::OutputResolution) {}
 }
 
 /// Feeds tagged pipeline events into the service until the channel closes.
@@ -440,7 +485,7 @@ mod win {
 
     use super::{
         CaptureRunner, CfrClock, FramePacer, PipelineConfig, PipelineEvent, PipelineStats,
-        StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, parse_source,
+        StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size, parse_source,
         repeat_timeout,
     };
 
@@ -653,6 +698,9 @@ mod win {
         generation: u64,
         current: Option<PipelineHandle>,
         audio: bool,
+        mic_enabled: bool,
+        mic_device_id: Option<String>,
+        output_resolution: clipcore_common::OutputResolution,
         allow_software_encoder: bool,
         paused: Arc<AtomicBool>,
     }
@@ -667,6 +715,9 @@ mod win {
                 generation: 0,
                 current: None,
                 audio: true,
+                mic_enabled: false,
+                mic_device_id: None,
+                output_resolution: clipcore_common::OutputResolution::Native,
                 allow_software_encoder: false,
                 paused: Arc::new(AtomicBool::new(false)),
             }
@@ -706,6 +757,9 @@ mod win {
                     fps,
                     bitrate_kbps,
                     audio: self.audio,
+                    mic_enabled: self.mic_enabled,
+                    mic_device_id: self.mic_device_id.clone(),
+                    output_resolution: self.output_resolution,
                     allow_software_encoder: self.allow_software_encoder,
                     codec,
                 },
@@ -756,12 +810,25 @@ mod win {
         fn set_audio(&mut self, enabled: bool) {
             self.audio = enabled;
         }
+
+        fn set_mic(&mut self, enabled: bool, device_id: Option<String>) {
+            self.mic_enabled = enabled;
+            self.mic_device_id = device_id;
+        }
+
+        fn set_resolution(&mut self, resolution: clipcore_common::OutputResolution) {
+            self.output_resolution = resolution;
+        }
     }
 
     struct Held {
         frame: CapturedFrame,
+        /// Size of `frame.data` (even-cropped capture).
         width: u32,
         height: u32,
+        /// Encoded size (`fit_size`): the scaler runs inside the NV12 conversion.
+        out_width: u32,
+        out_height: u32,
     }
 
     fn is_idle_timeout(err: &ClipCoreError) -> bool {
@@ -822,7 +889,7 @@ mod win {
         let origin_ns: Arc<AtomicI64> = Arc::new(AtomicI64::new(i64::MIN));
         let audio_stop = Arc::new(AtomicBool::new(false));
         let audio_paused = Arc::new(AtomicBool::new(paused.load(Ordering::SeqCst)));
-        let audio_worker = if config.audio {
+        let audio_worker = if config.audio || config.mic_enabled {
             let sink = tx.clone();
             let stop_audio = Arc::clone(&audio_stop);
             let send_audio: Box<dyn FnMut(PipelineEvent) -> bool + Send> =
@@ -831,6 +898,11 @@ mod win {
                 Arc::clone(&origin_ns),
                 Arc::clone(&audio_stop),
                 Arc::clone(&audio_paused),
+                crate::audio::AudioOptions {
+                    system: config.audio,
+                    mic: config.mic_enabled,
+                    mic_device_id: config.mic_device_id.clone(),
+                },
                 send_audio,
             ) {
                 Ok(handle) => Some(handle),
@@ -920,10 +992,13 @@ mod win {
                             "frame too small after even crop: {w}x{h}"
                         )));
                     }
+                    let (out_width, out_height) = fit_size(cw, ch, config.output_resolution);
                     let old = held.replace(Held {
                         frame: CapturedFrame { meta, data },
                         width: cw,
                         height: ch,
+                        out_width,
+                        out_height,
                     });
                     // The previous frame is fully encoded: hand its pixel
                     // buffer back to the capture so it is reused.
@@ -955,18 +1030,18 @@ mod win {
                     let s = e.settings();
                     (s.width, s.height)
                 });
-                if current != Some((h.width, h.height)) {
+                if current != Some((h.out_width, h.out_height)) {
                     if let Some(mut old) = encoder.take() {
                         info!(
-                            from = ?current, to = ?(h.width, h.height),
+                            from = ?current, to = ?(h.out_width, h.out_height),
                             "resolution changed; recreating encoder"
                         );
                         drain_and_send(&mut old, tx, stop, stats);
                     }
                     let codec = config.codec;
                     let enc = MfH264Encoder::new(EncoderSettings {
-                        width: h.width,
-                        height: h.height,
+                        width: h.out_width,
+                        height: h.out_height,
                         fps: config.fps,
                         bitrate_kbps: config.bitrate_kbps,
                         gop_frames: config.fps,
@@ -983,8 +1058,8 @@ mod win {
                         warn!(backend = %enc.backend_name(), "using the CPU H.264 encoder (allowed by config)");
                     }
                     let info = StreamInfo {
-                        width: h.width,
-                        height: h.height,
+                        width: h.out_width,
+                        height: h.out_height,
                         codec,
                         codec_config: clipcore_encoder::VideoEncoder::codec_config(&enc)
                             .map(<[u8]>::to_vec),
@@ -1001,7 +1076,8 @@ mod win {
                 };
 
                 let started = Instant::now();
-                let packets = enc.encode_sync(&h.frame)?;
+                let packets =
+                    enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)?;
                 stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
                 if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
                     stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
@@ -1097,6 +1173,34 @@ mod tests {
         let (d, w, h) = crop_bgra_to_even(vec![0; 4], 1, 1);
         assert_eq!((w, h), (0, 0));
         assert!(d.is_empty());
+    }
+
+    #[test]
+    fn fit_size_keeps_aspect_stays_even_and_never_upscales() {
+        use clipcore_common::OutputResolution as R;
+        assert_eq!(fit_size(2560, 1440, R::P1080), (1920, 1080));
+        assert_eq!(fit_size(1920, 1080, R::P720), (1280, 720));
+        assert_eq!(fit_size(3840, 2160, R::P720), (1280, 720));
+        assert_eq!(fit_size(3440, 1440, R::P1080), (1920, 804));
+        assert_eq!(fit_size(1366, 768, R::P720), (1280, 720));
+        assert_eq!(fit_size(800, 1600, R::P720), (360, 720));
+        // No upscale and native pass through.
+        assert_eq!(fit_size(1920, 1080, R::P1080), (1920, 1080));
+        assert_eq!(fit_size(1280, 720, R::P1080), (1280, 720));
+        assert_eq!(fit_size(1024, 768, R::P720), (960, 720));
+        assert_eq!(fit_size(640, 480, R::P720), (640, 480));
+        assert_eq!(fit_size(3840, 2160, R::Native), (3840, 2160));
+        for (w, h) in [(2560, 1440), (2000, 1002), (3000, 1998), (1922, 1082)] {
+            for r in [R::P1080, R::P720] {
+                let (ow, oh) = fit_size(w, h, r);
+                assert!(
+                    ow % 2 == 0 && oh % 2 == 0 && ow >= 2 && oh >= 2,
+                    "{w}x{h} {r:?}"
+                );
+                let ratio = (f64::from(ow) / f64::from(oh)) / (f64::from(w) / f64::from(h));
+                assert!((ratio - 1.0).abs() < 0.01, "{w}x{h} -> {ow}x{oh}");
+            }
+        }
     }
 
     #[test]

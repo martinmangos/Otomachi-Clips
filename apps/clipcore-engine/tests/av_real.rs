@@ -71,6 +71,9 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             fps,
             bitrate_kbps,
             audio: true,
+            mic_enabled: false,
+            mic_device_id: None,
+            output_resolution: clipcore_common::OutputResolution::Native,
             allow_software_encoder: false,
             codec: clipcore_common::Codec::H264,
         },
@@ -96,7 +99,9 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
                     PipelineEvent::Packet(_) => video_packets += 1,
                     PipelineEvent::AudioStream(_) => audio_stream = true,
                     PipelineEvent::Audio(_) => audio_packets += 1,
-                    PipelineEvent::Stream(_) | PipelineEvent::Fatal(_) => {}
+                    PipelineEvent::Stream(_)
+                    | PipelineEvent::Warning(_)
+                    | PipelineEvent::Fatal(_) => {}
                 }
                 service.handle_pipeline_event(event);
             }
@@ -110,7 +115,7 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             PipelineEvent::Packet(_) => video_packets += 1,
             PipelineEvent::AudioStream(_) => audio_stream = true,
             PipelineEvent::Audio(_) => audio_packets += 1,
-            PipelineEvent::Stream(_) | PipelineEvent::Fatal(_) => {}
+            PipelineEvent::Stream(_) | PipelineEvent::Warning(_) | PipelineEvent::Fatal(_) => {}
         }
         service.handle_pipeline_event(event);
     }

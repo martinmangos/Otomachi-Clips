@@ -296,6 +296,113 @@ pub fn bgra_to_nv12(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
+/// Horizontal bilinear taps of one destination column: source columns `x0`,
+/// `x1` and the weight of `x1` in 0..=256.
+#[derive(Clone, Copy)]
+struct Tap {
+    i0: usize,
+    i1: usize,
+    w: i32,
+}
+
+/// Taps for `dst` samples taken from `src` (pixel-centre aligned, edge clamped).
+/// `stride` multiplies the indices (4 for BGRA columns, 1 for rows).
+fn bilinear_taps(src: usize, dst: usize, stride: usize) -> Vec<Tap> {
+    (0..dst)
+        .map(|d| {
+            // Source coordinate (d + 0.5) * src/dst - 0.5, in units of 1/(2*dst).
+            let num = ((2 * d + 1) * src) as i64 - dst as i64;
+            let den = 2 * dst as i64;
+            if num <= 0 {
+                return Tap { i0: 0, i1: 0, w: 0 };
+            }
+            let i0 = ((num / den) as usize).min(src - 1);
+            let i1 = (i0 + 1).min(src - 1);
+            Tap {
+                i0: i0 * stride,
+                i1: i1 * stride,
+                w: ((num % den) * 256 / den) as i32,
+            }
+        })
+        .collect()
+}
+
+/// Scales tightly packed BGRA `sw`x`sh` to `dw`x`dh` (bilinear) and converts it
+/// to NV12 in one pass over the output, so no intermediate full frame exists.
+///
+/// Same colour conversion as [`bgra_to_nv12`] (BT.709 limited range, chroma from
+/// the 2x2 block of scaled pixels). With `(sw, sh) == (dw, dh)` it is exactly
+/// [`bgra_to_nv12`]. `dw`/`dh` must be even and non-zero. Plain bilinear
+/// aliases above ~2x downscale; ClipCore only goes down to 1280x720 from at most
+/// 4K-ish sources, where the ratio stays near 1.5x.
+///
+/// # Panics
+/// If a dimension is zero or odd (`dw`, `dh`), or `bgra` is too short.
+#[must_use]
+pub fn bgra_scale_to_nv12(bgra: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
+    if (sw, sh) == (dw, dh) {
+        return bgra_to_nv12(bgra, dw, dh);
+    }
+    assert!(
+        dw > 0 && dh > 0 && dw % 2 == 0 && dh % 2 == 0,
+        "output must be even"
+    );
+    assert!(sw > 0 && sh > 0, "source must not be empty");
+    assert!(bgra.len() >= sw * sh * 4, "BGRA buffer too small");
+    let cols = bilinear_taps(sw, dw, 4);
+    let rows = bilinear_taps(sh, dh, 1);
+    let src_row = sw * 4;
+    let mut out = vec![0u8; dw * dh * 3 / 2];
+    let (y_plane, uv_plane) = out.split_at_mut(dw * dh);
+
+    // One destination row of RGB (r, g, b per pixel).
+    let scale_row = |dy: usize, buf: &mut [[i32; 3]]| {
+        let Tap {
+            i0: y0,
+            i1: y1,
+            w: wy,
+        } = rows[dy];
+        let top = &bgra[y0 * src_row..(y0 + 1) * src_row];
+        let bottom = &bgra[y1 * src_row..(y1 + 1) * src_row];
+        let (wy0, wy1) = (256 - wy, wy);
+        for (px, c) in buf.iter_mut().zip(&cols) {
+            let (w0, w1) = (256 - c.w, c.w);
+            // One bounds-checked 4-byte read per tap instead of one per channel.
+            let tap = |row: &[u8], i: usize| -> [i32; 3] {
+                let p: &[u8; 4] = row[i..i + 4].try_into().expect("4 bytes");
+                [i32::from(p[2]), i32::from(p[1]), i32::from(p[0])]
+            };
+            let (a, b) = (tap(top, c.i0), tap(top, c.i1));
+            let (d, e) = (tap(bottom, c.i0), tap(bottom, c.i1));
+            for k in 0..3 {
+                let t = a[k] * w0 + b[k] * w1;
+                let u = d[k] * w0 + e[k] * w1;
+                px[k] = (t * wy0 + u * wy1 + 32_768) >> 16;
+            }
+        }
+    };
+
+    let mut r0 = vec![[0i32; 3]; dw];
+    let mut r1 = vec![[0i32; 3]; dw];
+    for (cy, uv_row) in uv_plane.chunks_exact_mut(dw).enumerate() {
+        scale_row(2 * cy, &mut r0);
+        scale_row(2 * cy + 1, &mut r1);
+        let (y_top, y_bottom) = y_plane[2 * cy * dw..(2 * cy + 2) * dw].split_at_mut(dw);
+        for x in 0..dw / 2 {
+            let (a, b, c, d) = (r0[2 * x], r0[2 * x + 1], r1[2 * x], r1[2 * x + 1]);
+            y_top[2 * x] = luma_bt709(a);
+            y_top[2 * x + 1] = luma_bt709(b);
+            y_bottom[2 * x] = luma_bt709(c);
+            y_bottom[2 * x + 1] = luma_bt709(d);
+            let avg = |k: usize| (a[k] + b[k] + c[k] + d[k] + 2) / 4;
+            let avg = [avg(0), avg(1), avg(2)];
+            uv_row[2 * x] = chroma_cb(avg);
+            uv_row[2 * x + 1] = chroma_cr(avg);
+        }
+    }
+    out
+}
+
 /// Reads the pixel at byte offset `i` of a BGRA slice as `[r, g, b]`.
 #[inline]
 fn bgra_rgb(px: &[u8], i: usize) -> [i32; 3] {
@@ -1164,16 +1271,31 @@ impl MfVideoEncoder {
         frame: &CapturedFrame,
     ) -> Result<Vec<EncodedPacket>, ClipCoreError> {
         let (w, h) = (self.settings.width as usize, self.settings.height as usize);
-        if frame.data.len() != w * h * 4 {
+        self.encode_scaled_sync(frame, w, h)
+    }
+
+    /// Like [`Self::encode_sync`] for a frame of `src_w`x`src_h` BGRA that is
+    /// scaled to the configured size during the NV12 conversion (ADR-023).
+    ///
+    /// # Errors
+    /// Fails if the data length does not match `src_w`x`src_h` or MF fails.
+    pub fn encode_scaled_sync(
+        &mut self,
+        frame: &CapturedFrame,
+        src_w: usize,
+        src_h: usize,
+    ) -> Result<Vec<EncodedPacket>, ClipCoreError> {
+        let (w, h) = (self.settings.width as usize, self.settings.height as usize);
+        if frame.data.len() != src_w * src_h * 4 || src_w == 0 || src_h == 0 {
             return Err(ClipCoreError::Encoding(format!(
                 "frame size mismatch: expected {}x{} BGRA ({} bytes), got {} bytes",
-                w,
-                h,
-                w * h * 4,
+                src_w,
+                src_h,
+                src_w * src_h * 4,
                 frame.data.len()
             )));
         }
-        let nv12 = bgra_to_nv12(&frame.data, w, h);
+        let nv12 = bgra_scale_to_nv12(&frame.data, src_w, src_h, w, h);
         let duration = if frame.meta.duration.is_zero() {
             Duration::from_nanos(1_000_000_000 / u64::from(self.settings.fps))
         } else {
@@ -1407,6 +1529,99 @@ mod tests {
             "bgra_to_nv12 {w}x{h}: {:.3} ms/frame ({iterations} iterations)",
             per_frame.as_secs_f64() * 1000.0
         );
+    }
+
+    #[test]
+    fn scale_same_size_is_plain_conversion() {
+        let src = noise_bgra(34, 18, 7);
+        assert_eq!(
+            bgra_scale_to_nv12(&src, 34, 18, 34, 18),
+            bgra_to_nv12(&src, 34, 18)
+        );
+    }
+
+    #[test]
+    fn scale_output_size_and_flat_color_are_preserved() {
+        for (sw, sh, dw, dh) in [(64, 36, 32, 18), (50, 30, 34, 20), (1920, 1080, 1280, 720)] {
+            let out = bgra_scale_to_nv12(&px(sw, sh, 40, 120, 200), sw, sh, dw, dh);
+            assert_eq!(out.len(), dw * dh * 3 / 2);
+            let flat = bgra_to_nv12(&px(2, 2, 40, 120, 200), 2, 2);
+            assert!(out[..dw * dh].iter().all(|&y| y == flat[0]), "{sw}x{sh}");
+            assert!(
+                out[dw * dh..].chunks(2).all(|c| c == &flat[4..6]),
+                "{sw}x{sh}"
+            );
+        }
+    }
+
+    #[test]
+    fn scale_horizontal_ramp_matches_hand_computed_bilinear() {
+        // Gray ramp 0, 64, 128, 192 over 4 columns -> 2 columns sample at 0.5 and 2.5.
+        let mut src = Vec::new();
+        for _ in 0..4 {
+            for v in [0u8, 64, 128, 192] {
+                src.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let expected = {
+            let mut e = Vec::new();
+            for _ in 0..2 {
+                for v in [32u8, 160] {
+                    e.extend_from_slice(&[v, v, v, 255]);
+                }
+            }
+            bgra_to_nv12(&e, 2, 2)
+        };
+        assert_eq!(bgra_scale_to_nv12(&src, 4, 4, 2, 2), expected);
+    }
+
+    #[test]
+    fn scale_up_is_monotonic_and_stays_in_range() {
+        // 2x1-ish ramp stretched: values never leave the source range.
+        let mut src = Vec::new();
+        for _ in 0..2 {
+            for v in [0u8, 255] {
+                src.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let out = bgra_scale_to_nv12(&src, 2, 2, 8, 4);
+        let row = &out[..8];
+        assert!(row.windows(2).all(|p| p[0] <= p[1]), "{row:?}");
+        assert!(row.iter().all(|&y| (16..=235).contains(&y)));
+    }
+
+    /// Per-frame time of the scale+convert path.
+    /// Run: `cargo test --release -p clipcore-encoder-win -- --ignored --nocapture bench_scale`.
+    #[test]
+    #[ignore = "benchmark: run in --release with --nocapture"]
+    fn bench_scale_to_nv12() {
+        for (sw, sh, dw, dh) in [(2560, 1440, 1920, 1080), (1920, 1080, 1280, 720)] {
+            let src = noise_bgra(sw, sh, 0x9E37_79B9);
+            for _ in 0..5 {
+                std::hint::black_box(bgra_scale_to_nv12(
+                    std::hint::black_box(&src),
+                    sw,
+                    sh,
+                    dw,
+                    dh,
+                ));
+            }
+            let iterations = 60u32;
+            let start = std::time::Instant::now();
+            for _ in 0..iterations {
+                std::hint::black_box(bgra_scale_to_nv12(
+                    std::hint::black_box(&src),
+                    sw,
+                    sh,
+                    dw,
+                    dh,
+                ));
+            }
+            eprintln!(
+                "bgra_scale_to_nv12 {sw}x{sh} -> {dw}x{dh}: {:.3} ms/frame ({iterations} iterations)",
+                (start.elapsed() / iterations).as_secs_f64() * 1000.0
+            );
+        }
     }
 
     #[test]

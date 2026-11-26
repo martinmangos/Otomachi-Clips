@@ -41,6 +41,9 @@ async fn real_pipeline_saves_playable_mp4() {
             bitrate_kbps,
             // This test checks the video path only; see `av_real.rs` for audio.
             audio: false,
+            mic_enabled: false,
+            mic_device_id: None,
+            output_resolution: clipcore_common::OutputResolution::Native,
             allow_software_encoder: false,
             codec: clipcore_common::Codec::H264,
         },
@@ -69,6 +72,7 @@ async fn real_pipeline_saves_playable_mp4() {
                     PipelineEvent::Packet(_) => packets += 1,
                     PipelineEvent::Stream(info) => resolution = Some((info.width, info.height)),
                     PipelineEvent::Fatal(_)
+                    | PipelineEvent::Warning(_)
                     | PipelineEvent::AudioStream(_)
                     | PipelineEvent::Audio(_) => {}
                 }
