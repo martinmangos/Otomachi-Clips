@@ -1,6 +1,6 @@
 # Local quality gate (spec §24): format, clippy (default lints as errors), tests.
 # Pedantic/nursery/cargo lints stay as non-blocking warnings (workspace Cargo.toml).
-# shortcut: local script only, no GitHub Actions workflow until the repo has a remote.
+# Also run by .github/workflows/ci.yml on windows-latest.
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 

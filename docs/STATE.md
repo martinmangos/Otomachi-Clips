@@ -329,3 +329,8 @@ Bugs resueltos:
 1. **Rendimiento:** conversión NV12 en GPU + `IMFDXGIDeviceManager` (zero-copy) y medir antes/después; hoy la captura copia GPU→CPU y escala en CPU.
 2. **Producto:** miniaturas en la biblioteca y pantalla de diagnósticos; firma del instalador NSIS.
 3. **Robustez restante:** reconciliar la biblioteca al arrancar (filas sin fichero y ficheros sin fila) y límite de espacio configurable.
+
+## CI (2026-11-26)
+- `.github/workflows/ci.yml` (`windows-latest`, push y PR a `main`): checkout, Rust estable con rustfmt+clippy, `Swatinem/rust-cache` y `./scripts/check.ps1` (fmt, clippy con sus flags, tests).
+- Tests de hardware que se saltan solos (`SKIP`/`skipped` por stderr): sin monitor, sin endpoint WASAPI de render/captura, sin encoder HEVC por hardware, sin ffprobe/ffmpeg, WGC no soportado o sin ventana, y fallo fatal del pipeline sin paquetes. Si hay `CI` y el pipeline no produce ningún frame, el test se salta (sesión sin escritorio). Con hardware presente las aserciones no cambian.
+- No verificable aquí: la ejecución real en GitHub Actions.

@@ -46,6 +46,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
+- CI (`.github/workflows/ci.yml`) ejecuta `scripts/check.ps1` en `windows-latest`; los tests de hardware real se saltan solos si falta el dispositivo.
 
 ## Limitaciones conocidas
 - Pipeline real por defecto (WGC + H.264 por MFT con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
