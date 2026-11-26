@@ -21,10 +21,13 @@ use tauri::{
 use crate::{AppState, prefs};
 
 const LABEL: &str = "overlay";
-const WIDTH: f64 = 340.0;
-const HEIGHT: f64 = 68.0;
-const MARGIN: f64 = 24.0;
+// The window is larger than the 340x68 card so the CSS shadow is not clipped.
+const WIDTH: f64 = 372.0;
+const HEIGHT: f64 = 100.0;
+const MARGIN: f64 = 8.0;
+/// Hold time (the page's progress bar lasts the same) and fade-out time (matches the CSS).
 const SHOW_FOR: Duration = Duration::from_secs(3);
+const OUT_FOR: Duration = Duration::from_millis(260);
 
 /// Increments on every show so an older timer never hides a newer notice.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -60,7 +63,7 @@ impl Tracker {
         } else if status.last_save_error.is_some() && status.last_save_error != error {
             Some(Show {
                 kind: "error",
-                title: "✗ No se pudo guardar".to_string(),
+                title: "No se pudo guardar".to_string(),
                 detail: status.last_save_error.clone().unwrap_or_default(),
             })
         } else {
@@ -70,20 +73,16 @@ impl Tracker {
 }
 
 fn saved(status: &EngineStatus) -> Show {
-    let (length, source) = status.last_clip.as_ref().map_or_else(
-        || (status.replay_duration_seconds, ""),
-        |clip| (clip.duration_seconds.round() as u32, clip.source.as_str()),
-    );
-    let detail = match source {
-        "hotkey" => "Con el atajo",
-        "tray" => "Desde la bandeja",
-        "ui" => "Desde la app",
-        _ => "",
-    };
+    let length = status
+        .last_clip
+        .as_ref()
+        .map_or(status.replay_duration_seconds, |clip| {
+            clip.duration_seconds.round() as u32
+        });
     Show {
         kind: "ok",
-        title: format!("✓ Clip guardado · {}", fmt_length(length)),
-        detail: detail.to_string(),
+        title: "Clip guardado".to_string(),
+        detail: format!("Últimos {} · {} fps", fmt_length(length), status.fps),
     }
 }
 
@@ -143,7 +142,6 @@ fn display(app: &AppHandle, show: Show) {
         return;
     };
     let id = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    let _ = app.emit_to(LABEL, "overlay-show", &show);
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let scale = monitor.scale_factor();
         let (origin, size) = (monitor.position(), monitor.size());
@@ -153,29 +151,38 @@ fn display(app: &AppHandle, show: Show) {
         let _ = window.set_position(PhysicalPosition::new(x, origin.y + (MARGIN * scale) as i32));
     }
     let _ = window.set_always_on_top(true);
-    #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
-        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
-        // SAFETY: hwnd belongs to our live window; SW_SHOWNOACTIVATE never takes focus.
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-    }
-    #[cfg(not(windows))]
-    let _ = window.show();
+    set_visible(&window, true);
+    // The page plays "in" only if the card is not already in; a repeat just restarts the hold.
+    let _ = app.emit_to(LABEL, "overlay-show", &show);
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SHOW_FOR).await;
+        if GENERATION.load(Ordering::Relaxed) != id {
+            return;
+        }
+        let _ = app.emit_to(LABEL, "overlay-hide", ());
+        tokio::time::sleep(OUT_FOR).await;
         if GENERATION.load(Ordering::Relaxed) == id {
-            // Shown via raw ShowWindow, so tao thinks it is already hidden and
-            // window.hide() would be a no-op: hide the same raw way.
-            #[cfg(windows)]
-            if let Ok(hwnd) = window.hwnd() {
-                use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-                // SAFETY: hwnd belongs to our live window.
-                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-            }
-            #[cfg(not(windows))]
-            let _ = window.hide();
+            set_visible(&window, false);
         }
     });
+}
+
+/// Shown/hidden via raw `ShowWindow` (`SW_SHOWNOACTIVATE` never takes focus); tao
+/// would think it is already hidden, so `window.hide()` would be a no-op.
+fn set_visible(window: &tauri::WebviewWindow, visible: bool) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow};
+        // SAFETY: hwnd belongs to our live window.
+        let _ = unsafe { ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+    }
+    #[cfg(not(windows))]
+    let _ = if visible {
+        window.show()
+    } else {
+        window.hide()
+    };
 }
 
 #[cfg(test)]
@@ -223,8 +230,8 @@ mod tests {
         tracker.observe(&status(1, None));
         let show = tracker.observe(&status(2, None)).unwrap();
         assert_eq!(show.kind, "ok");
-        assert_eq!(show.title, "✓ Clip guardado · 2 min");
-        assert_eq!(show.detail, "Con el atajo");
+        assert_eq!(show.title, "Clip guardado");
+        assert_eq!(show.detail, "Últimos 2 min · 60 fps");
     }
 
     #[test]
