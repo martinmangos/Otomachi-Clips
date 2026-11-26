@@ -171,8 +171,13 @@ function renderStatus(status) {
   }
 }
 
+const AUTO_SOURCE = "auto";
+
 function sourceName(id) {
-  return state.sources.find((item) => item.id === id)?.name || id || "";
+  if (id === AUTO_SOURCE) return "Juego automático";
+  const name = state.sources.find((item) => item.id === id)?.name;
+  if (name) return name;
+  return id?.startsWith("process:") ? `Ventana: ${id.slice(8)} (cerrada)` : id || "";
 }
 
 /* "Pantalla 1, 1920×1080 60 fps, HEVC (NVIDIA HEVC Encoder MFT)". */
@@ -439,9 +444,10 @@ function renderScreenSelect() {
     select.appendChild(group);
   };
   addGroup("Pantallas", state.sources.filter(isMonitor));
+  addGroup("Automático", [{ id: AUTO_SOURCE, name: "Juego automático" }]);
   if (showWindows) addGroup("Ventanas", state.sources.filter((item) => !isMonitor(item)));
   if (current && ![...select.options].some((option) => option.value === current)) {
-    fillSelect(select, current, current);
+    fillSelect(select, current, sourceName(current));
   } else if (current) {
     select.value = current;
   }

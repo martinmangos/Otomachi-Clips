@@ -152,6 +152,54 @@ pub fn parse_dynamic_source(spec: &str) -> Option<DynamicSource> {
     (kind == "process" && !exe.is_empty()).then(|| DynamicSource::Process(exe.to_string()))
 }
 
+static ACTIVE_AUTO: std::sync::Mutex<Option<CaptureSource>> = std::sync::Mutex::new(None);
+
+/// Records what `auto` resolved to when capture last started (`None` for any
+/// other source). The `auto` watcher seeds its current target from it.
+pub fn set_active_auto(source: Option<CaptureSource>) {
+    *ACTIVE_AUTO.lock().unwrap_or_else(|e| e.into_inner()) = source;
+}
+
+/// Target `auto` is capturing right now, if the active source is `auto`.
+#[must_use]
+pub fn active_auto() -> Option<CaptureSource> {
+    ACTIVE_AUTO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Consecutive identical checks before `auto` follows a new target.
+pub const AUTO_STABLE_CHECKS: u32 = 2;
+
+/// Decides whether the `auto` watcher restarts capture. `current` is the target
+/// being captured, `resolved` what `auto` resolves to now. A different target
+/// must win [`AUTO_STABLE_CHECKS`] checks in a row (`pending` keeps the count),
+/// and a game whose window still exists is kept when `auto` falls back to the
+/// monitor (alt-tab, loss of fullscreen).
+pub fn auto_should_switch<T: PartialEq + Clone>(
+    current: &T,
+    resolved: &T,
+    resolved_is_fallback: bool,
+    current_alive: bool,
+    pending: &mut Option<(T, u32)>,
+) -> bool {
+    if resolved == current || (resolved_is_fallback && current_alive) {
+        *pending = None;
+        return false;
+    }
+    let n = match pending {
+        Some((t, n)) if t == resolved => *n + 1,
+        _ => 1,
+    };
+    if n >= AUTO_STABLE_CHECKS {
+        *pending = None;
+        return true;
+    }
+    *pending = Some((resolved.clone(), n));
+    false
+}
+
 /// Crops tightly packed BGRA to even dimensions (H.264/NV12 requirement) by
 /// dropping the last odd column/row. Returns `(data, width, height)`; the data
 /// is returned untouched (no copy) when the size is already even. A result with
@@ -514,7 +562,7 @@ pub async fn forward_events(mut rx: Receiver<TaggedEvent>, service: Arc<Mutex<En
 
 /// Sleeps (without the service lock) and then runs the recovery attempt,
 /// following up while restarts keep failing. See ADR-020.
-fn spawn_recovery(service: Arc<Mutex<EngineService>>, mut retry: RecoveryRetry) {
+pub fn spawn_recovery(service: Arc<Mutex<EngineService>>, mut retry: RecoveryRetry) {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(retry.delay).await;
@@ -528,7 +576,9 @@ fn spawn_recovery(service: Arc<Mutex<EngineService>>, mut retry: RecoveryRetry) 
 }
 
 #[cfg(windows)]
-pub use win::{PipelineHandle, PipelineRunner, real_sources, resolve_source, spawn_pipeline};
+pub use win::{
+    PipelineHandle, PipelineRunner, real_sources, resolve_source, spawn_pipeline, watch_auto_source,
+};
 
 #[cfg(windows)]
 mod win {
@@ -551,7 +601,7 @@ mod win {
         parse_dynamic_source, parse_source, repeat_timeout,
     };
 
-    /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `window:HWND`).
+    /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `process:<exe>`).
     ///
     /// # Errors
     /// Propagates enumeration failures.
@@ -570,10 +620,19 @@ mod win {
                 resolution: Some((m.width, m.height)),
             });
         }
+        // One entry per executable: the id is the `process:<exe>` spec (re-resolved
+        // on every restart), never a pid or HWND.
+        let mut seen = std::collections::HashSet::new();
         for w in enumerate_windows()? {
+            let Some(exe) = otomachi_capture_win::exe_name_of_pid(w.pid) else {
+                continue;
+            };
+            if !seen.insert(exe.to_lowercase()) {
+                continue;
+            }
             out.push(CaptureSourceInfo {
-                id: format!("window:{}", w.hwnd),
-                name: w.title,
+                id: format!("process:{exe}"),
+                name: format!("Ventana: {} ({exe})", w.title),
                 kind: SourceKind::Window,
                 resolution: None,
             });
@@ -610,6 +669,54 @@ mod win {
                     id: m.id,
                     name: m.name.clone(),
                 })
+            }
+        }
+    }
+
+    /// While the configured source is `auto`, re-resolves it every 2 s and
+    /// restarts capture (through `set_source`, config keeps `auto`) when the
+    /// game appears or goes away. See [`super::auto_should_switch`].
+    pub async fn watch_auto_source(
+        service: std::sync::Arc<tokio::sync::Mutex<crate::service::EngineService>>,
+    ) {
+        use otomachi_common::EngineState;
+        let mut current: Option<CaptureSource> = None;
+        let mut pending = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mut guard = service.lock().await;
+            let is_auto = parse_dynamic_source(&guard.config().capture_source_id)
+                == Some(DynamicSource::Auto);
+            if !is_auto {
+                current = None;
+                pending = None;
+                continue;
+            }
+            if !matches!(guard.state(), EngineState::Ready | EngineState::Capturing) {
+                continue;
+            }
+            let Ok(resolved) = resolve_dynamic(&DynamicSource::Auto) else {
+                continue;
+            };
+            // Seeded from what capture actually started with, so a game that
+            // appeared right after the start is still noticed.
+            let Some(cur) = current.clone().or_else(super::active_auto) else {
+                continue;
+            };
+            current = Some(cur.clone());
+            let alive = match &cur {
+                CaptureSource::Application { pid } => enumerate_windows()
+                    .map(|ws| ws.iter().any(|w| w.pid == *pid))
+                    .unwrap_or(true),
+                _ => true,
+            };
+            let fallback = matches!(resolved, CaptureSource::Monitor { .. });
+            if super::auto_should_switch(&cur, &resolved, fallback, alive, &mut pending) {
+                info!(from = ?cur, to = ?resolved, "auto source: target changed, restarting capture");
+                match guard.set_source("auto") {
+                    Ok(()) => current = Some(resolved),
+                    Err(err) => warn!("auto source: restart failed: {err}"),
+                }
             }
         }
     }
@@ -763,10 +870,12 @@ mod win {
     /// Runs before any running pipeline is stopped, so a bad source is reported
     /// without interrupting the current capture.
     fn validate_source(spec: &str) -> Result<CaptureSource, OtomachiError> {
-        let source = match parse_dynamic_source(spec) {
-            Some(d) => resolve_dynamic(&d)?,
+        let dynamic = parse_dynamic_source(spec);
+        let source = match &dynamic {
+            Some(d) => resolve_dynamic(d)?,
             None => resolve_source(parse_source(spec)?)?,
         };
+        super::set_active_auto((dynamic == Some(DynamicSource::Auto)).then(|| source.clone()));
         let found = match &source {
             CaptureSource::Monitor { id, .. } => enumerate_monitors()?.iter().any(|m| m.id == *id),
             CaptureSource::Window { name } => {
@@ -1294,6 +1403,43 @@ mod tests {
         assert!(check_encoder_allowed("CPU", false, true).is_ok());
         let msg = check_encoder_allowed("CPU", false, false).unwrap_err();
         assert!(msg.contains("allow_software_encoder"), "{msg}");
+    }
+
+    #[test]
+    fn auto_switch_needs_two_stable_checks_and_keeps_a_live_game() {
+        let (game, other, monitor) = ("game", "other", "mon");
+        let mut p = None;
+        // Game appears: first check waits, second switches.
+        assert!(!auto_should_switch(&monitor, &game, false, true, &mut p));
+        assert!(auto_should_switch(&monitor, &game, false, true, &mut p));
+        // A flapping resolution never reaches two in a row.
+        assert!(!auto_should_switch(&monitor, &game, false, true, &mut p));
+        assert!(!auto_should_switch(&monitor, &other, false, true, &mut p));
+        assert!(!auto_should_switch(&monitor, &game, false, true, &mut p));
+        // Back on the current target resets the count.
+        assert!(!auto_should_switch(&monitor, &monitor, true, true, &mut p));
+        assert!(p.is_none());
+        // Alt-tab: fallback to the monitor while the game window exists -> keep.
+        for _ in 0..5 {
+            assert!(!auto_should_switch(&game, &monitor, true, true, &mut p));
+        }
+        // Game window gone: go back to the monitor after two checks.
+        assert!(!auto_should_switch(&game, &monitor, true, false, &mut p));
+        assert!(auto_should_switch(&game, &monitor, true, false, &mut p));
+        // Seeded target (monitor captured at start) vs a game that showed up at once.
+        set_active_auto(Some(CaptureSource::Monitor {
+            id: 0,
+            name: "m".into(),
+        }));
+        let seed = active_auto().unwrap();
+        let appeared = CaptureSource::Application { pid: 7 };
+        let mut q = None;
+        assert!(!auto_should_switch(&seed, &appeared, false, true, &mut q));
+        assert!(auto_should_switch(&seed, &appeared, false, true, &mut q));
+        set_active_auto(None);
+        // Another fullscreen game replaces the current one even if it is alive.
+        assert!(!auto_should_switch(&game, &other, false, true, &mut p));
+        assert!(auto_should_switch(&game, &other, false, true, &mut p));
     }
 
     #[test]

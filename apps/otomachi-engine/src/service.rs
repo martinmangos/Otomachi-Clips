@@ -61,6 +61,22 @@ pub const RECOVERY_BACKOFF: [Duration; 5] = [
     Duration::from_secs(16),
 ];
 
+/// Retry period while the configured source is dynamic (`auto` / `process:<exe>`):
+/// the game may stay closed for a long time, so recovery never gives up.
+pub const DYNAMIC_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// Wait before recovery attempt number `attempts` (0-based); `None` = give up.
+/// Dynamic sources retry forever, at most [`DYNAMIC_RETRY_DELAY`] apart.
+#[must_use]
+pub fn recovery_delay(attempts: usize, dynamic: bool) -> Option<Duration> {
+    let base = RECOVERY_BACKOFF.get(attempts).copied();
+    if dynamic {
+        Some(base.map_or(DYNAMIC_RETRY_DELAY, |d| d.min(DYNAMIC_RETRY_DELAY)))
+    } else {
+        base
+    }
+}
+
 /// A restarted pipeline that emits no stream in this time counts as a failed
 /// attempt (e.g. a minimized window delivers no frames).
 pub const RECOVERY_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -247,6 +263,17 @@ impl EngineService {
         self.real_pipeline = true;
         self.capture_source_id = source_id.to_string();
         self.config.capture_source_id = source_id.to_string();
+    }
+
+    /// Keeps a dynamic `spec` (`process:<exe>`) that could not be resolved at
+    /// startup as the configured source and waits for it in `Recovering`
+    /// (ADR-020), instead of replacing it with another source. The caller must
+    /// honour the returned retry. Call after [`Self::start_replay`] so recovery
+    /// goes back to the right state.
+    pub fn wait_for_source(&mut self, spec: &str, reason: &str) -> Option<RecoveryRetry> {
+        self.capture_source_id = spec.to_string();
+        self.config.capture_source_id = spec.to_string();
+        self.on_fatal(reason)
     }
 
     /// Gives the service control of the real capture pipeline and enables
@@ -778,7 +805,8 @@ impl EngineService {
             r.awaiting_stream = false;
             r.attempts
         })?;
-        let Some(&delay) = RECOVERY_BACKOFF.get(attempts) else {
+        let dynamic = crate::pipeline::parse_dynamic_source(&self.capture_source_id).is_some();
+        let Some(delay) = recovery_delay(attempts, dynamic) else {
             let message = format!(
                 "Capture failed and could not recover after {} attempts: {reason}",
                 RECOVERY_BACKOFF.len()
@@ -2203,6 +2231,67 @@ mod tests {
         assert_eq!(
             service.status().last_error.as_deref(),
             Some("Capture failed and could not recover after 5 attempts: lost 5")
+        );
+    }
+
+    #[test]
+    fn unresolved_dynamic_source_at_startup_is_kept_and_awaited() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        service.start_replay().unwrap();
+
+        let retry = service
+            .wait_for_source("process:game.exe", "not running")
+            .expect("retry scheduled");
+        assert_eq!(service.state(), EngineState::Recovering);
+        assert!(retry.delay <= DYNAMIC_RETRY_DELAY);
+        assert_eq!(service.config().capture_source_id, "process:game.exe");
+
+        // The game appears: the retry starts it with the spec and capture resumes.
+        service.retry_recovery(retry.token);
+        assert_eq!(calls.lock().unwrap().last().unwrap().0, "process:game.exe");
+        service.handle_pipeline_event(stream_event());
+        assert_eq!(service.state(), EngineState::Capturing);
+        assert_eq!(service.config().capture_source_id, "process:game.exe");
+    }
+
+    #[test]
+    fn recovery_delay_dynamic_never_gives_up() {
+        assert_eq!(recovery_delay(5, false), None);
+        assert_eq!(recovery_delay(0, false), Some(RECOVERY_BACKOFF[0]));
+        assert_eq!(recovery_delay(0, true), Some(RECOVERY_BACKOFF[0]));
+        assert_eq!(recovery_delay(4, true), Some(DYNAMIC_RETRY_DELAY));
+        assert_eq!(recovery_delay(500, true), Some(DYNAMIC_RETRY_DELAY));
+    }
+
+    #[test]
+    fn dynamic_source_is_re_resolved_on_every_retry_and_persisted_as_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = recovery_service(dir.path(), &calls, true);
+        service.set_source("process:game.exe").unwrap();
+        service.handle_pipeline_event(stream_event());
+        assert_eq!(service.config().capture_source_id, "process:game.exe");
+
+        let mut retry = service.handle_pipeline_event(fatal("window closed"));
+        // Game stays closed far beyond the 5 attempts of a fixed source.
+        for i in 0..12 {
+            let r = retry.expect("dynamic recovery keeps retrying");
+            assert!(r.delay <= DYNAMIC_RETRY_DELAY);
+            service.retry_recovery(r.token);
+            retry = service.handle_pipeline_event(fatal(&format!("not found {i}")));
+        }
+        assert_eq!(service.state(), EngineState::Recovering);
+        let log = calls.lock().unwrap();
+        assert!(log.len() > 12);
+        // Each retry hands the runner the spec (so it re-resolves), never a pid.
+        assert!(
+            log.iter()
+                .rev()
+                .take(12)
+                .all(|(id, ..)| id == "process:game.exe")
         );
     }
 

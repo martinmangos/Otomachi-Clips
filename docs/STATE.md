@@ -298,6 +298,14 @@ Bugs resueltos:
 - Replay limitado a 60 s (UI 15 s/30 s/1 min; el engine rechaza más y recorta configs antiguas a 60 s).
 - Herramienta de perfil: `crates/otomachi-capture-win/examples/flip_source.rs` (`tests/performance/README.md`).
 
+## Captura por ventana o juego desde la UI (ADR-026 paso 6, 2026-11-26)
+- Ajustes > Pantalla: "Juego automático" (`auto`) y, con "mostrar ventanas", "Ventana: <título> (<exe>)" (`process:<exe>`, una entrada por ejecutable). La config guarda el spec (`auto` / `process:<exe>` / `monitor:N`), nunca un pid; valores antiguos (`monitor:N`, `window:HWND`) siguen válidos. IPC sin cambios.
+- Recuperación (ADR-020): cada reintento pasa el spec al runner, que lo vuelve a resolver. Con fuente dinámica los reintentos no se rinden (cada 2 s como máximo) y el motor sigue en `Recovering` hasta que el juego vuelve (`recovery_delay`).
+- `WgcCapture` vigila también `IsWindow(hwnd)`: `GraphicsCaptureItem.Closed` no se disparaba al matar el proceso.
+- Test real `tests/dynamic_source_real.rs`: ventana propia (copia renombrada de powershell.exe), `process:<exe>`, cerrar, comprobar `Recovering`, reabrir y comprobar que vuelve `Capturing`.
+- Arranque con `process:<exe>` cerrado: el motor conserva el spec y espera en `Recovering` (`wait_for_source`) hasta que el juego abre. 
+- `auto`: `watch_auto_source` vuelve a resolverlo cada 2 s y reinicia la captura (`set_source("auto")`, la config sigue en `auto`) al aparecer un juego a pantalla completa; histéresis de 2 comprobaciones seguidas y se mantiene el juego mientras su ventana exista (`auto_should_switch`). Sin test de hardware real (requiere ventana a pantalla completa en primer plano).
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.

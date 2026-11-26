@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use otomachi_common::{EngineConfig, LoadOutcome};
 use otomachi_engine::hotkey::{HotkeyBinding, HotkeyController};
-use otomachi_engine::pipeline::{PipelineRunner, forward_events};
+use otomachi_engine::pipeline::{
+    PipelineRunner, forward_events, parse_dynamic_source, spawn_recovery,
+};
 use otomachi_engine::server;
 use otomachi_engine::service::EngineService;
 use otomachi_ipc::transport::DEFAULT_PIPE_NAME;
@@ -153,6 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Real pipeline (default): the service owns it; its events come back over `events`.
     let mut events = None;
+    let mut pending_source = None;
     if !args.simulated {
         let (tx, rx) = tokio::sync::mpsc::channel(512);
         service.attach_capture_runner(Box::new(
@@ -162,6 +165,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
         match service.set_source(&source) {
             Ok(()) => {}
+            // A game that is not running yet stays configured and is awaited.
+            Err(err) if parse_dynamic_source(&source).is_some() => {
+                warn!(source = %source, "capture source not available yet, waiting for it: {err}");
+                pending_source = Some((source.clone(), err.to_string()));
+            }
             // A bad source from the config file must not stop the engine.
             Err(err) if args.source.is_none() => {
                 warn!(source = %source, "configured capture source unavailable, using monitor:0: {err}");
@@ -175,7 +183,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         service.start_replay()?;
     }
 
+    let retry = pending_source
+        .and_then(|(spec, reason): (String, String)| service.wait_for_source(&spec, &reason));
     let service = Arc::new(Mutex::new(service));
+    if let Some(retry) = retry {
+        spawn_recovery(Arc::clone(&service), retry);
+    }
 
     // Global save hotkey: works with a game focused and no dashboard open.
     // If the combo is invalid or taken, the warning is logged and the engine runs without it;
@@ -192,6 +205,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match events {
         Some(rx) => {
             tokio::spawn(forward_events(rx, Arc::clone(&service)));
+            #[cfg(windows)]
+            tokio::spawn(otomachi_engine::pipeline::watch_auto_source(Arc::clone(
+                &service,
+            )));
         }
         None => {
             let ticker_service = Arc::clone(&service);

@@ -6,6 +6,8 @@ Set-Location (Join-Path $PSScriptRoot '..')
 
 function Invoke-Step([string]$name, [scriptblock]$cmd) {
     Write-Host "== $name" -ForegroundColor Cyan
+    # cargo writes progress to stderr; only the exit code decides (function-local setting).
+    $ErrorActionPreference = 'Continue'
     & $cmd
     if ($LASTEXITCODE -ne 0) { throw "$name failed (exit $LASTEXITCODE)" }
 }

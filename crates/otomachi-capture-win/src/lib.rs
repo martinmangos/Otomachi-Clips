@@ -57,7 +57,7 @@ use windows::{
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
         },
     },
     core::{BOOL, IInspectable, Interface, PWSTR, factory},
@@ -312,7 +312,7 @@ fn find_window(name: &str) -> Result<WindowInfo, OtomachiError> {
 }
 
 /// Executable file name (e.g. `game.exe`) of a process, if it can be queried.
-fn exe_name_of_pid(pid: u32) -> Option<String> {
+pub fn exe_name_of_pid(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed below; the buffer outlives the call and `len`
     // holds its capacity in UTF-16 units.
     unsafe {
@@ -428,6 +428,9 @@ struct Session {
     gpu_slot: Option<GpuSlot>,
     /// Set by `GraphicsCaptureItem.Closed` (the captured window went away).
     closed: Arc<AtomicBool>,
+    /// Captured window, when the source is one: `Closed` does not always fire
+    /// (e.g. killed process), so its existence is polled too.
+    hwnd: Option<isize>,
 }
 
 // SAFETY: the frame pool is free-threaded and the D3D11 device/context are only
@@ -583,7 +586,7 @@ impl WgcCapture {
         GraphicsCaptureSession::IsSupported().unwrap_or(false)
     }
 
-    fn create_item(&self) -> Result<GraphicsCaptureItem, OtomachiError> {
+    fn create_item(&self) -> Result<(GraphicsCaptureItem, Option<isize>), OtomachiError> {
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .map_err(|e| cap_err("capture item factory", e))?;
         match &self.source {
@@ -594,12 +597,14 @@ impl WgcCapture {
                     .ok_or_else(|| OtomachiError::Device(format!("monitor {id} not found")))?;
                 // SAFETY: valid HMONITOR obtained from EnumDisplayMonitors.
                 unsafe { interop.CreateForMonitor::<GraphicsCaptureItem>(HMONITOR(*h as *mut _)) }
+                    .map(|item| (item, None))
                     .map_err(|e| cap_err("CreateForMonitor", e))
             }
             CaptureSource::Window { name } => {
                 let w = find_window(name)?;
                 // SAFETY: HWND comes from EnumWindows; the call validates it.
                 unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(w.hwnd as *mut _)) }
+                    .map(|item| (item, Some(w.hwnd)))
                     .map_err(|e| cap_err("CreateForWindow", e))
             }
             CaptureSource::Application { pid } => {
@@ -608,6 +613,7 @@ impl WgcCapture {
                 // SAFETY: the HWND comes from EnumWindows and was visible/non-minimized
                 // when selected; CreateForWindow validates it again.
                 unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(w.hwnd as *mut _)) }
+                    .map(|item| (item, Some(w.hwnd)))
                     .map_err(|e| cap_err("CreateForWindow (application)", e))
             }
         }
@@ -627,7 +633,7 @@ impl WgcCapture {
             }
         }
 
-        let item = self.create_item()?;
+        let (item, hwnd) = self.create_item()?;
 
         let create = |flags: D3D11_CREATE_DEVICE_FLAG| {
             let mut dev: Option<ID3D11Device> = None;
@@ -731,6 +737,7 @@ impl WgcCapture {
             staging: None,
             gpu_slot: None,
             closed,
+            hwnd,
         })
     }
 
@@ -877,7 +884,11 @@ impl WgcCapture {
         let Some(s) = self.session.as_mut() else {
             return Ok(None);
         };
-        if s.closed.load(Ordering::SeqCst) {
+        // SAFETY: IsWindow accepts any handle value, stale ones included.
+        let gone = s
+            .hwnd
+            .is_some_and(|h| !unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool());
+        if gone || s.closed.load(Ordering::SeqCst) {
             return Err(OtomachiError::Device("capture item closed".into()));
         }
         // An error / null frame simply means no frame is available yet.

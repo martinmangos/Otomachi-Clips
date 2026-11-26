@@ -124,8 +124,9 @@ pub struct EngineConfig {
     /// Performance governor for buffer management. Runtime state: not persisted.
     #[serde(skip, default = "default_performance_governor")]
     pub performance_governor: PerformanceGovernor,
-    /// Capture source (`monitor:N` or `window:HWND`), used at startup when no
-    /// `--source` is given.
+    /// Capture source spec (`monitor:N`, `auto` or `process:<exe>`; older files may
+    /// hold `window:HWND`), used at startup when no `--source` is given. Dynamic
+    /// specs are re-resolved on every (re)start; a pid is never stored.
     pub capture_source_id: String,
     /// System audio (loopback) capture. Old files call it `audio_enabled`.
     #[serde(alias = "audio_enabled")]
@@ -346,6 +347,24 @@ mod tests {
             video_codec: Codec::Hevc,
             output_dir: Some(PathBuf::from(r"D:\Clips")),
             ..EngineConfig::default()
+        }
+    }
+
+    #[test]
+    fn source_spec_roundtrips_as_plain_string() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // New dynamic specs plus the values older versions wrote.
+        for spec in ["auto", "process:My Game.exe", "monitor:1", "window:131350"] {
+            let config = EngineConfig {
+                capture_source_id: spec.to_string(),
+                ..EngineConfig::default()
+            };
+            config.save(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(&format!("capture_source_id = \"{spec}\"")));
+            let (loaded, _) = EngineConfig::load_or_default(&path).unwrap();
+            assert_eq!(loaded.capture_source_id, spec);
         }
     }
 

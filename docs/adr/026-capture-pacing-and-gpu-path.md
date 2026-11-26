@@ -42,6 +42,12 @@ specs de texto que `parse_source` resuelve a `Application { pid }`:
 ventana en primer plano que cubre su monitor). `Capture::next_frame` sigue
 entregando BGRA en CPU para la ruta software; la ruta GPU va en el encoder Windows.
 
+Paso 6 (UI y recuperación): la config y `SetSource` guardan siempre el spec, no
+el pid, y la recuperación (ADR-020) lo resuelve en cada reintento. Con fuente
+dinámica no hay límite de intentos (reintento cada ≤2 s, `recovery_delay`),
+porque un juego cerrado puede tardar en volver; `Recovering` ya cubre la espera.
+`WgcCapture` comprueba además `IsWindow` porque `Closed` no siempre se dispara.
+
 ## Consecuencias
 - El pacing arreglado debería dejar `repeated_fps` ≈ max(0, 60 − captured) y
   `dropped_fps` ≈ max(0, captured − 60). Las copias GPU→CPU bajan de ≤144/s a ≤60/s.
