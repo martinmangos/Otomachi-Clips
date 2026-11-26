@@ -7,6 +7,10 @@
 #![allow(unsafe_code)]
 #![cfg(windows)]
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -16,14 +20,15 @@ use tracing::{debug, info, warn};
 use windows::{
     Graphics::{
         Capture::{
-            Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
-            GraphicsCaptureSession,
+            Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
+            GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
     },
+    Foundation::{TimeSpan, TypedEventHandler},
     Win32::{
-        Foundation::{HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
+        Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
@@ -33,7 +38,14 @@ use windows::{
                 ID3D11Texture2D,
             },
             Dxgi::IDXGIDevice,
-            Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
+            Gdi::{
+                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL,
+                MONITORINFOEXW, MonitorFromWindow,
+            },
+        },
+        System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -41,11 +53,11 @@ use windows::{
             RO_INIT_MULTITHREADED, RoInitialize,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-            IsWindowVisible,
+            EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         },
     },
-    core::{BOOL, Interface, factory},
+    core::{BOOL, IInspectable, Interface, PWSTR, factory},
 };
 
 /// Maximum time `next_frame` waits for a new frame before failing.
@@ -276,6 +288,86 @@ fn find_window(name: &str) -> Result<WindowInfo, ClipCoreError> {
         .ok_or_else(|| ClipCoreError::Device(format!("window not found: {name}")))
 }
 
+/// Executable file name (e.g. `game.exe`) of a process, if it can be queried.
+fn exe_name_of_pid(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed below; the buffer outlives the call and `len`
+    // holds its capacity in UTF-16 units.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let res =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(h);
+        res.ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit(['\\', '/']).next().map(str::to_string)
+    }
+}
+
+/// Whether `exe` (a file name, with or without `.exe`, any case) names `candidate`.
+fn exe_matches(candidate: &str, exe: &str) -> bool {
+    let norm = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+    norm(candidate) == norm(exe)
+}
+
+/// PID of the process named `exe` that owns the largest capturable window.
+///
+/// # Errors
+/// `Device` when no running process with that name has a capturable window.
+pub fn pid_of_exe(exe: &str) -> Result<u32, ClipCoreError> {
+    let windows = enumerate_windows()?;
+    let mut best: Option<(u64, u32)> = None;
+    for w in &windows {
+        if !exe_name_of_pid(w.pid).is_some_and(|n| exe_matches(&n, exe)) {
+            continue;
+        }
+        if let Some(a) = window_area(w.hwnd) {
+            if best.is_none_or(|(b, _)| a >= b) {
+                best = Some((a, w.pid));
+            }
+        }
+    }
+    best.map(|(_, pid)| pid)
+        .ok_or_else(|| ClipCoreError::Device(format!("no visible window for process {exe}")))
+}
+
+/// True when `win` covers the whole of `mon`.
+fn covers(win: RECT, mon: RECT) -> bool {
+    win.left <= mon.left && win.top <= mon.top && win.right >= mon.right && win.bottom >= mon.bottom
+}
+
+/// PID of the foreground window when it covers its whole monitor (a game in
+/// fullscreen or borderless), ignoring the desktop shell. `None` otherwise.
+#[must_use]
+pub fn foreground_fullscreen_pid() -> Option<u32> {
+    // SAFETY: plain Win32 queries; a stale handle only makes them fail.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if monitor.0.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut _).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        if !covers(r, info.monitorInfo.rcMonitor) {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let shell = exe_name_of_pid(pid).is_some_and(|n| exe_matches(&n, "explorer"));
+        (pid != 0 && !shell).then_some(pid)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Capture
 // ---------------------------------------------------------------------------
@@ -295,6 +387,8 @@ struct Session {
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
     staging: Option<Staging>,
+    /// Set by `GraphicsCaptureItem.Closed` (the captured window went away).
+    closed: Arc<AtomicBool>,
 }
 
 // SAFETY: the frame pool is free-threaded and the D3D11 device/context are only
@@ -336,6 +430,8 @@ pub struct WgcCapture {
     /// the next frame so its allocation (and page faults) are not repeated.
     spare: Option<Vec<u8>>,
     copy_stats: CopyStats,
+    /// Minimum spacing between delivered frames (0 = deliver everything).
+    min_interval: Duration,
 }
 
 impl WgcCapture {
@@ -353,7 +449,15 @@ impl WgcCapture {
                 frames: 0,
                 total: Duration::ZERO,
             },
+            min_interval: Duration::ZERO,
         }
+    }
+
+    /// Asks for about `fps` frames per second: frames that arrive sooner than
+    /// half an interval after the previous one are discarded before the
+    /// GPU to CPU copy, and Windows is told not to deliver them where it can.
+    pub fn set_target_fps(&mut self, fps: u32) {
+        self.min_interval = Duration::from_nanos(1_000_000_000 / u64::from(fps.max(1)) / 2);
     }
 
     /// Dimensions (width, height) of the most recently delivered frame.
@@ -473,6 +577,32 @@ impl WgcCapture {
         if let Err(e) = session.SetIsCursorCaptureEnabled(true) {
             warn!("could not enable cursor capture: {e}");
         }
+        // Win11 / 20348+: remove the yellow capture border. Errors on older Windows are ignored.
+        let borderless =
+            GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+                .and_then(|op| op.get())
+                .and_then(|_| session.SetIsBorderRequired(false));
+        if let Err(e) = borderless {
+            debug!("could not disable capture border: {e}");
+        }
+        // Win11 22H2+: let the system skip frames above the target rate. Older
+        // versions lack the API; capture works without it.
+        if !self.min_interval.is_zero() {
+            let ticks = (self.min_interval.as_nanos() / 100) as i64;
+            if let Err(e) = session.SetMinUpdateInterval(TimeSpan { Duration: ticks }) {
+                debug!("could not set the minimum update interval: {e}");
+            }
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        if let Err(e) = item.Closed(&TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(
+            move |_, _| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )) {
+            warn!("could not watch the capture item for closing: {e}");
+        }
         session
             .StartCapture()
             .map_err(|e| cap_err("StartCapture", e))?;
@@ -492,6 +622,7 @@ impl WgcCapture {
             session,
             pool_size,
             staging: None,
+            closed,
         })
     }
 
@@ -584,6 +715,9 @@ impl WgcCapture {
         let Some(s) = self.session.as_mut() else {
             return Ok(None);
         };
+        if s.closed.load(Ordering::SeqCst) {
+            return Err(ClipCoreError::Device("capture item closed".into()));
+        }
         // An error / null frame simply means no frame is available yet.
         let Ok(frame) = s.pool.TryGetNextFrame() else {
             return Ok(None);
@@ -608,6 +742,16 @@ impl WgcCapture {
 
         let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
 
+        // Too soon after the previous delivered frame: drop it before the
+        // expensive GPU to CPU copy.
+        if let (Some(t), Some(last)) = (sys_time, self.last_system_time) {
+            let delta = u64::try_from(t - last).unwrap_or(0) * 100;
+            if Duration::from_nanos(delta) < self.min_interval {
+                let _ = frame.Close();
+                return Ok(None);
+            }
+        }
+
         let copied = Self::copy_frame(s, &frame, self.spare.take());
         // Return the frame to the pool even when the copy failed.
         let _ = frame.Close();
@@ -617,14 +761,22 @@ impl WgcCapture {
 
         let now = Instant::now();
         let first_instant = *self.first_instant.get_or_insert(now);
-        let (pts, duration) = if let Some(t) = sys_time {
+        // The timestamp is the frame's own capture time (SystemRelativeTime),
+        // anchored to the first frame's arrival, not the arrival of this one.
+        let (timestamp, pts, duration) = if let Some(t) = sys_time {
             let first = *self.first_system_time.get_or_insert(t);
+            let since_first = Duration::from_nanos(u64::try_from(t - first).unwrap_or(0) * 100);
             let pts = (t - first).max(0) * 100;
             let dur = self.last_system_time.map_or(0, |l| (t - l).max(0) * 100);
             self.last_system_time = Some(t);
-            (pts, Duration::from_nanos(dur as u64))
+            (
+                first_instant + since_first,
+                pts,
+                Duration::from_nanos(dur as u64),
+            )
         } else {
             (
+                now,
                 i64::try_from(now.duration_since(first_instant).as_nanos()).unwrap_or(i64::MAX),
                 Duration::ZERO,
             )
@@ -632,7 +784,7 @@ impl WgcCapture {
 
         self.frame_size = Some((w, h));
         Ok(Some(CapturedFrame {
-            meta: FrameMeta::new(now, pts, duration, false),
+            meta: FrameMeta::new(timestamp, pts, duration, false),
             data,
         }))
     }
@@ -810,6 +962,27 @@ mod tests {
         // PID 0xFFFF_FFFF is never a live process on Windows.
         let mut cap = WgcCapture::new(CaptureSource::Application { pid: u32::MAX });
         assert!(matches!(cap.start().await, Err(ClipCoreError::Device(_))));
+    }
+
+    #[test]
+    fn exe_matching_ignores_case_and_extension() {
+        assert!(exe_matches("Game.EXE", "game"));
+        assert!(exe_matches("game.exe", " GAME.exe "));
+        assert!(!exe_matches("game2.exe", "game"));
+    }
+
+    #[test]
+    fn covers_requires_the_whole_monitor() {
+        let r = |l, t, rr, b| RECT {
+            left: l,
+            top: t,
+            right: rr,
+            bottom: b,
+        };
+        let mon = r(0, 0, 1920, 1080);
+        assert!(covers(r(0, 0, 1920, 1080), mon));
+        assert!(covers(r(-8, -8, 1928, 1088), mon));
+        assert!(!covers(r(0, 0, 1920, 1040), mon));
     }
 
     #[test]

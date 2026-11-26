@@ -130,6 +130,28 @@ pub fn parse_source(spec: &str) -> Result<CaptureSource, ClipCoreError> {
     }
 }
 
+/// Source specs that need the OS to resolve (`process:<exe>`, `auto`); both end
+/// up as `CaptureSource::Application { pid }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DynamicSource {
+    /// Main window of the running process with this executable name.
+    Process(String),
+    /// Foreground window that covers its whole monitor (the game).
+    Auto,
+}
+
+/// Parses `process:<exe name>` or `auto`; `None` for any other spec.
+#[must_use]
+pub fn parse_dynamic_source(spec: &str) -> Option<DynamicSource> {
+    let spec = spec.trim();
+    if spec.eq_ignore_ascii_case("auto") {
+        return Some(DynamicSource::Auto);
+    }
+    let (kind, rest) = spec.split_once(':')?;
+    let exe = rest.trim();
+    (kind == "process" && !exe.is_empty()).then(|| DynamicSource::Process(exe.to_string()))
+}
+
 /// Crops tightly packed BGRA to even dimensions (H.264/NV12 requirement) by
 /// dropping the last odd column/row. Returns `(data, width, height)`; the data
 /// is returned untouched (no copy) when the size is already even. A result with
@@ -185,6 +207,9 @@ pub fn fit_size(
 pub struct FramePacer {
     interval_ns: i64,
     next_due_ns: Option<i64>,
+    /// The last accepted frame was a repeat: a real frame that shows up a bit
+    /// late is still accepted (without moving the grid) instead of dropped.
+    after_repeat: bool,
 }
 
 impl FramePacer {
@@ -194,7 +219,15 @@ impl FramePacer {
         Self {
             interval_ns: 1_000_000_000 / i64::from(fps.max(1)),
             next_due_ns: None,
+            after_repeat: false,
         }
+    }
+
+    /// Like [`Self::accept`] for a repeat of the last frame (idle source).
+    pub fn accept_repeat(&mut self, pts_ns: i64) -> bool {
+        let ok = self.accept(pts_ns);
+        self.after_repeat = ok;
+        ok
     }
 
     /// Interval between accepted frames in nanoseconds.
@@ -217,8 +250,10 @@ impl FramePacer {
             return true;
         };
         if pts_ns + self.interval_ns / 2 < due {
-            return false;
+            // A real frame right after a repeat is the one the repeat stood in for.
+            return std::mem::take(&mut self.after_repeat);
         }
+        self.after_repeat = false;
         let next = due + self.interval_ns;
         // If we fell more than one interval behind, resync instead of bursting.
         self.next_due_ns = Some(if pts_ns >= next {
@@ -485,8 +520,8 @@ mod win {
 
     use super::{
         CaptureRunner, CfrClock, FramePacer, PipelineConfig, PipelineEvent, PipelineStats,
-        StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size, parse_source,
-        repeat_timeout,
+        DynamicSource, StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size,
+        parse_dynamic_source, parse_source, repeat_timeout,
     };
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `window:HWND`).
@@ -517,6 +552,36 @@ mod win {
             });
         }
         Ok(out)
+    }
+
+    /// Resolves a [`DynamicSource`] to `Application { pid }`. `Auto` without a
+    /// fullscreen foreground window falls back to the primary monitor.
+    ///
+    /// # Errors
+    /// `process:` without a running capturable process, or enumeration failures.
+    pub fn resolve_dynamic(source: &DynamicSource) -> Result<CaptureSource, ClipCoreError> {
+        match source {
+            DynamicSource::Process(exe) => Ok(CaptureSource::Application {
+                pid: clipcore_capture_win::pid_of_exe(exe)?,
+            }),
+            DynamicSource::Auto => {
+                if let Some(pid) = clipcore_capture_win::foreground_fullscreen_pid() {
+                    info!(pid, "auto source: capturing the fullscreen foreground window");
+                    return Ok(CaptureSource::Application { pid });
+                }
+                let monitors = enumerate_monitors()?;
+                let m = monitors
+                    .iter()
+                    .find(|m| m.primary)
+                    .or_else(|| monitors.first())
+                    .ok_or_else(|| ClipCoreError::Device("no monitors".into()))?;
+                info!("auto source: no fullscreen foreground window, using the primary monitor");
+                Ok(CaptureSource::Monitor {
+                    id: m.id,
+                    name: m.name.clone(),
+                })
+            }
+        }
     }
 
     /// Resolves `window:<HWND>` (as listed by `GetSources`) to the window title
@@ -668,7 +733,10 @@ mod win {
     /// Runs before any running pipeline is stopped, so a bad source is reported
     /// without interrupting the current capture.
     fn validate_source(spec: &str) -> Result<CaptureSource, ClipCoreError> {
-        let source = resolve_source(parse_source(spec)?)?;
+        let source = match parse_dynamic_source(spec) {
+            Some(d) => resolve_dynamic(&d)?,
+            None => resolve_source(parse_source(spec)?)?,
+        };
         let found = match &source {
             CaptureSource::Monitor { id, .. } => enumerate_monitors()?.iter().any(|m| m.id == *id),
             CaptureSource::Window { name } => {
@@ -678,11 +746,8 @@ mod win {
                     .iter()
                     .any(|w| w.title == *name || w.title.to_lowercase().contains(&lower))
             }
-            CaptureSource::Application { .. } => {
-                return Err(ClipCoreError::Unsupported(
-                    "application sources are not supported yet".into(),
-                ));
-            }
+            // Resolved from a live window just now; WgcCapture re-checks on start.
+            CaptureSource::Application { .. } => true,
         };
         if !found {
             return Err(ClipCoreError::Capture(format!(
@@ -872,6 +937,7 @@ mod win {
         // 1 ms timer resolution so polling/timeouts can sustain high fps.
         let _timer = HighResTimer::begin();
         let mut capture = WgcCapture::new(config.source.clone());
+        capture.set_target_fps(config.fps);
         rt.block_on(capture.start())?;
         info!(source = ?config.source, fps = config.fps, "pipeline started");
 
@@ -949,7 +1015,10 @@ mod win {
                 // Wait until the next frame is due; if nothing new arrives by
                 // then, the last frame is repeated (idle source).
                 let wait = match (t0, pacer.next_due_ns()) {
-                    (Some(base), Some(due)) => (base + Duration::from_nanos(due.max(0) as u64))
+                    // Half an interval of slack: a real frame arriving a bit
+                    // late still wins over a repeat.
+                    (Some(base), Some(due)) => (base
+                        + Duration::from_nanos((due + interval_ns / 2).max(0) as u64))
                         .saturating_duration_since(Instant::now())
                         .max(Duration::from_millis(1)),
                     _ => initial_wait,
@@ -1012,7 +1081,7 @@ mod win {
                         continue;
                     };
                     let pts = ns_since(base, Instant::now());
-                    if !pacer.accept(pts) {
+                    if !pacer.accept_repeat(pts) {
                         continue;
                     }
                     stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
@@ -1128,6 +1197,77 @@ mod tests {
         assert!(check_encoder_allowed("CPU", false, true).is_ok());
         let msg = check_encoder_allowed("CPU", false, false).unwrap_err();
         assert!(msg.contains("allow_software_encoder"), "{msg}");
+    }
+
+    #[test]
+    fn parse_dynamic_sources() {
+        assert_eq!(parse_dynamic_source("auto"), Some(DynamicSource::Auto));
+        assert_eq!(parse_dynamic_source(" AUTO "), Some(DynamicSource::Auto));
+        assert_eq!(
+            parse_dynamic_source("process:game.exe"),
+            Some(DynamicSource::Process("game.exe".into()))
+        );
+        assert_eq!(
+            parse_dynamic_source("process: My Game.exe "),
+            Some(DynamicSource::Process("My Game.exe".into()))
+        );
+        assert_eq!(parse_dynamic_source("process:"), None);
+        assert_eq!(parse_dynamic_source("monitor:0"), None);
+        assert_eq!(parse_dynamic_source("window:auto"), None);
+    }
+
+    /// Source frames at `k * interval + jitter(k)`; each frame is offered to a
+    /// pacer the way the pipeline does (accepted unless dropped). Returns drops.
+    fn drops_with_jitter(fps: u32, source_div: i64, jitter: impl Fn(i64) -> i64) -> usize {
+        let mut p = FramePacer::new(fps);
+        let step = p.interval_ns() * source_div;
+        (0..200)
+            .filter(|k| !p.accept(1_000_000_000 + k * step + jitter(*k)))
+            .count()
+    }
+
+    #[test]
+    fn pacer_steady_slow_source_never_drops() {
+        // Source at half the target rate.
+        assert_eq!(drops_with_jitter(60, 2, |_| 0), 0);
+    }
+
+    #[test]
+    fn pacer_tolerates_jitter_of_a_third_of_the_interval() {
+        let third = FramePacer::new(60).interval_ns() / 3;
+        // Source at the target rate; alternating early/late frames. The first
+        // frame is on time, which fixes the grid.
+        let jitter = |k: i64| match k % 3 {
+            1 => third,
+            2 => -third,
+            _ => 0,
+        };
+        assert_eq!(drops_with_jitter(60, 1, jitter), 0);
+    }
+
+    #[test]
+    fn pacer_late_frame_after_repeat_is_not_dropped() {
+        let mut p = FramePacer::new(60);
+        let i = p.interval_ns();
+        assert!(p.accept(0));
+        // Nothing arrived by `due + i/2`: repeat at that time.
+        assert!(p.accept_repeat(i + i / 2));
+        let due = p.next_due_ns();
+        // A real frame captured just before the repeat arrives late: accepted
+        // once, grid unchanged.
+        assert!(p.accept(i + i * 2 / 5));
+        assert_eq!(p.next_due_ns(), due);
+        // A second early frame is a normal drop.
+        assert!(!p.accept(i + i * 2 / 5 + 1));
+    }
+
+    #[test]
+    fn pacer_fast_source_still_drops_to_target() {
+        // 3x faster than the target: roughly two of three frames are dropped.
+        let mut p = FramePacer::new(60);
+        let step = p.interval_ns() / 3;
+        let kept = (0..300).filter(|k| p.accept(k * step)).count();
+        assert!((95..=105).contains(&kept), "kept {kept}");
     }
 
     #[test]

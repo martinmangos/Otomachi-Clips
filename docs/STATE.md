@@ -286,6 +286,12 @@ Bugs resueltos:
 - `cargo test --workspace` → **331 tests**, 0 fallos (4 ignorados de hardware); `cargo fmt --all --check` y el clippy de `scripts/check.ps1` limpios.
 - No probado con un volumen realmente lleno (solo con el chequeo forzado en tests).
 
+## Ritmo de captura y fuentes por proceso (ADR-026 pasos 1-4, 2026-11-26)
+- `FramePacer`: espera hasta `due + intervalo/2` antes de repetir, y un frame real tardío tras una repetición se acepta sin mover la rejilla (`accept_repeat`). Tests de pacer (fuente lenta, jitter ±1/3, tardío tras repetición).
+- `WgcCapture`: `FrameMeta.timestamp` sale de `SystemRelativeTime`; frames a menos de medio intervalo del anterior se descartan antes de la copia GPU→CPU; `SetMinUpdateInterval` (errores ignorados); `GraphicsCaptureItem.Closed` hace fallar `next_frame` (recuperación ADR-020).
+- Fuentes `process:<exe>` y `auto` (`parse_dynamic_source`/`resolve_dynamic`) → `Application { pid }`; `auto` sin ventana a pantalla completa usa el monitor principal. UI: "sin encoder hardware" solo con la lista cargada.
+- Pendiente: ruta GPU (paso 5) y medir con un juego real.
+
 ## Bloqueos / deuda conocida
 
 - `EvictionPolicy::Age` deja huecos (`None`) que `get()` no contempla; no la usa el engine.
