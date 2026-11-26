@@ -72,6 +72,7 @@ async fn real_pipeline_saves_playable_mp4() {
                     PipelineEvent::Packet(_) => packets += 1,
                     PipelineEvent::Stream(info) => resolution = Some((info.width, info.height)),
                     PipelineEvent::Fatal(_)
+                    | PipelineEvent::Thumbnail(_)
                     | PipelineEvent::Warning(_)
                     | PipelineEvent::AudioStream(_)
                     | PipelineEvent::Audio(_) => {}
@@ -114,6 +115,8 @@ async fn real_pipeline_saves_playable_mp4() {
     // The returned path is the MP4 export; the `.clip` sits next to it.
     assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
     assert!(saved.path.with_extension("clip").exists());
+    // The pipeline sent a frame copy, so the clip has a thumbnail.
+    assert!(saved.path.with_extension("jpg").exists());
     let mp4 = std::fs::read(&saved.path).unwrap();
     assert_eq!(&mp4[4..8], b"ftyp", "MP4 must start with an ftyp box");
     assert!(has_bytes(&mp4, b"avcC"), "avcC (SPS/PPS) box not found");

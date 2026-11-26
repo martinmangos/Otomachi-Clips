@@ -122,6 +122,8 @@ pub struct EngineService {
     stream_codec: Codec,
     /// Resolution of the current encoded stream (real pipeline only).
     stream_resolution: Option<(u32, u32)>,
+    /// Latest frame copy from the pipeline; becomes the clip's thumbnail.
+    last_thumbnail: Option<crate::thumbnail::Thumbnail>,
     /// AAC track of the current pipeline, once its audio stream started.
     audio_config: Option<AudioTrackConfig>,
     /// Encoder of the current stream: (backend name, is hardware).
@@ -196,6 +198,7 @@ impl EngineService {
             codec_config: None,
             stream_codec: Codec::default(),
             stream_resolution: None,
+            last_thumbnail: None,
             audio_config: None,
             encoder: None,
             last_error: None,
@@ -757,6 +760,7 @@ impl EngineService {
                     warn!("audio replay append failed: {err}");
                 }
             }
+            PipelineEvent::Thumbnail(thumb) => self.last_thumbnail = Some(thumb),
             PipelineEvent::Warning(message) => {
                 warn!(%message, "pipeline warning");
                 self.last_warning = Some(message);
@@ -1087,6 +1091,16 @@ impl EngineService {
             file_path.clone()
         };
 
+        // Best effort: a missing thumbnail never fails the save (the UI shows a glyph).
+        if let Some(thumb) = &self.last_thumbnail
+            && let Err(e) = crate::thumbnail::write_thumbnail(
+                &crate::thumbnail::thumbnail_path(&media_path),
+                thumb,
+            )
+        {
+            warn!("cannot write the clip thumbnail: {e}");
+        }
+
         let resolution = self.stream_resolution.map_or_else(
             || self.config.encoding_resolution.clone(),
             |(w, h)| format!("{w}x{h}"),
@@ -1107,6 +1121,7 @@ impl EngineService {
         if let Err(err) = self.storage.save_clip(metadata.clone()).await {
             remove_quiet(&file_path);
             remove_quiet(&media_path);
+            remove_quiet(&crate::thumbnail::thumbnail_path(&media_path));
             return Err(err);
         }
         info!(
@@ -1864,6 +1879,44 @@ mod tests {
         service.stop_capture().unwrap();
         assert_eq!(service.state(), EngineState::Ready);
         assert!(!service.status().is_recording);
+    }
+
+    fn test_thumb() -> crate::thumbnail::Thumbnail {
+        crate::thumbnail::downscale_bgra(&vec![80u8; 64 * 36 * 4], 64, 36).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn save_writes_a_thumbnail_next_to_the_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(EngineConfig::default(), dir.path()).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+        service.handle_pipeline_event(PipelineEvent::Thumbnail(test_thumb()));
+        let saved = service.save_replay("t", 5).await.unwrap();
+        assert!(crate::thumbnail::thumbnail_path(&saved.path).is_file());
+    }
+
+    #[tokio::test]
+    async fn thumbnail_failure_does_not_fail_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(EngineConfig::default(), dir.path()).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+        // A pixel buffer that does not match the size makes the JPEG encoder fail.
+        let bad = crate::thumbnail::Thumbnail {
+            bgr: Vec::new(),
+            width: 64,
+            height: 36,
+        };
+        service.handle_pipeline_event(PipelineEvent::Thumbnail(bad));
+        let saved = service.save_replay("t", 5).await.unwrap();
+        assert!(saved.path.is_file());
+        assert!(!crate::thumbnail::thumbnail_path(&saved.path).exists());
     }
 
     #[tokio::test]

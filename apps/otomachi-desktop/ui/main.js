@@ -334,6 +334,14 @@ function renderClips() {
   renderClipContainer($("library-list"), state.clips);
 }
 
+// Thumbnail = same path with .jpg. Old clips have none: the img hides itself
+// on error and the play glyph behind it shows.
+function thumbHtml(clip) {
+  if (!convertFileSrc || !/\.(mp4|clip)$/i.test(clip.file_path)) return "";
+  const src = convertFileSrc(clip.file_path.replace(/\.[^.\\/]+$/, ".jpg"));
+  return `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">`;
+}
+
 function renderClipContainer(container, clips) {
   container.innerHTML = "";
   container.classList.toggle("empty", clips.length === 0);
@@ -349,7 +357,7 @@ function renderClipContainer(container, clips) {
     row.dataset.play = clip.id;
     row.title = "Reproducir";
     row.innerHTML = `
-      <div class="clip-thumb">&#xE768;</div>
+      <div class="clip-thumb">&#xE768;${thumbHtml(clip)}</div>
       <div class="clip-main">
         <div class="clip-name">${esc(basename(clip.file_path))}</div>
         <div class="clip-meta">${esc(clip.resolution)} · ${esc(clip.fps)} fps · ${esc(fmtDate(clip.created_at))}</div>

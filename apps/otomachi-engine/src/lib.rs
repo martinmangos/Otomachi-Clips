@@ -12,6 +12,7 @@ pub mod audio;
 pub mod hotkey;
 pub mod pipeline;
 pub mod service;
+pub mod thumbnail;
 
 #[cfg(windows)]
 pub mod server;

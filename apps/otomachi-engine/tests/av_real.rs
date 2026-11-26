@@ -109,6 +109,7 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
                     PipelineEvent::AudioStream(_) => audio_stream = true,
                     PipelineEvent::Audio(_) => audio_packets += 1,
                     PipelineEvent::Stream(_)
+                    | PipelineEvent::Thumbnail(_)
                     | PipelineEvent::Warning(_)
                     | PipelineEvent::Fatal(_) => {}
                 }
@@ -129,7 +130,10 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             PipelineEvent::Packet(_) => video_packets += 1,
             PipelineEvent::AudioStream(_) => audio_stream = true,
             PipelineEvent::Audio(_) => audio_packets += 1,
-            PipelineEvent::Stream(_) | PipelineEvent::Warning(_) | PipelineEvent::Fatal(_) => {}
+            PipelineEvent::Stream(_)
+            | PipelineEvent::Thumbnail(_)
+            | PipelineEvent::Warning(_)
+            | PipelineEvent::Fatal(_) => {}
         }
         service.handle_pipeline_event(event);
     }

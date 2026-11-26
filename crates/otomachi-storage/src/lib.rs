@@ -9,7 +9,7 @@ use tokio::task;
 
 /// Extensions a clip can have on disk. Only files with these extensions are
 /// ever removed by [`StorageManager::delete_clip_and_files`].
-const CLIP_FILE_EXTENSIONS: [&str; 3] = ["mp4", "clip", "h264"];
+const CLIP_FILE_EXTENSIONS: [&str; 4] = ["mp4", "clip", "h264", "jpg"];
 
 /// Schema version written to `PRAGMA user_version` by this build.
 ///
@@ -631,6 +631,22 @@ mod tests {
         assert!(!h264.exists());
         assert!(other.exists(), "files of other clips must stay");
         assert!(manager.list_clips().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_clip_and_files_removes_the_thumbnail() {
+        let dir = tempdir().unwrap();
+        let manager = manager_in(dir.path());
+        let mp4 = dir.path().join("100_a.mp4");
+        let jpg = dir.path().join("100_a.jpg");
+        touch(&mp4);
+        touch(&jpg);
+        manager
+            .save_clip(sample_clip("a", mp4.to_str().unwrap()))
+            .await
+            .unwrap();
+        manager.delete_clip_and_files("a").await.unwrap();
+        assert!(!mp4.exists() && !jpg.exists());
     }
 
     #[tokio::test]

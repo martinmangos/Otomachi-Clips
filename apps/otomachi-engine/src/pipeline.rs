@@ -94,6 +94,9 @@ pub enum PipelineEvent {
     AudioStream(AudioStreamInfo),
     /// One AAC frame. `pts_ns` is on the video timeline (origin = first frame).
     Audio(EncodedAudioPacket),
+    /// A small copy of a recent frame, for the clip's library thumbnail.
+    /// Sent about every 2 s, never per frame.
+    Thumbnail(crate::thumbnail::Thumbnail),
     /// Non-fatal problem (e.g. the microphone could not be opened). The pipeline
     /// keeps running; the service only shows it in the status.
     Warning(String),
@@ -1107,6 +1110,7 @@ mod win {
         let initial_wait = repeat_timeout(config.fps);
         let mut encoder: Option<MfH264Encoder> = None;
         let mut held: Option<Held> = None;
+        let mut last_thumb: Option<Instant> = None;
         let mut t0: Option<Instant> = None;
         let mut clock = CfrClock::new(config.fps);
 
@@ -1334,6 +1338,24 @@ mod win {
                 let Some(enc) = encoder.as_mut() else {
                     continue;
                 };
+
+                // Thumbnail source: one frame every 2 s (a GPU readback on the GPU path).
+                if last_thumb.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_thumb = Some(Instant::now());
+                    let thumb = if capture.gpu_frames() {
+                        capture
+                            .read_gpu_frame()
+                            .ok()
+                            .and_then(|(d, w, h)| crate::thumbnail::downscale_bgra(&d, w, h))
+                    } else {
+                        crate::thumbnail::downscale_bgra(&h.frame.data, h.width, h.height)
+                    };
+                    if let Some(t) = thumb
+                        && !send(tx, PipelineEvent::Thumbnail(t), stop)
+                    {
+                        return Ok(());
+                    }
+                }
 
                 let started = Instant::now();
                 let packets = if capture.gpu_frames() {
