@@ -1,6 +1,6 @@
 //! Voces al guardar (ADR-024): WAV en `sounds/` junto al exe (no van en git),
 //! escalados por `sound_volume` en memoria y reproducidos con `PlaySoundW`.
-//! Si falta la carpeta o un fichero, se cae al sonido del sistema sin avisar.
+//! Si falta la carpeta o un fichero, no suena nada (nunca un sonido de Windows).
 
 #![allow(unsafe_code)]
 
@@ -208,6 +208,11 @@ mod tests {
         assert_eq!(s, [500, -1000, 16384]);
         assert!(scale(&src, 0).unwrap()[44..].iter().all(|b| *b == 0));
         assert!(scale(b"nope", 50).is_none());
+    }
+
+    #[test]
+    fn missing_voice_plays_nothing() {
+        assert!(!play_file("missing.wav", 45));
     }
 
     /// Manual: needs the imported voices and an audio device (`cargo test -- --ignored`).

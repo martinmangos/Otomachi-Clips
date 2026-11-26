@@ -130,9 +130,8 @@ pub fn notify(app: &AppHandle, show: Show) {
     let prefs = prefs::load(&prefs::path_for(&state.config_path));
     if prefs.sound {
         let ok = show.kind == "ok";
-        if !crate::sounds::play_result(ok, &show.detail, prefs.sound_volume) {
-            play_sound(ok);
-        }
+        // Missing voice files mean silence: never a Windows system sound.
+        let _ = crate::sounds::play_result(ok, &show.detail, prefs.sound_volume);
     }
     if prefs.overlay {
         display(app, show);
@@ -177,23 +176,6 @@ fn display(app: &AppHandle, show: Show) {
             let _ = window.hide();
         }
     });
-}
-
-fn play_sound(ok: bool) {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC};
-        use windows::core::w;
-        let alias = if ok {
-            w!("SystemAsterisk")
-        } else {
-            w!("SystemExclamation")
-        };
-        // SAFETY: alias is a static NUL-terminated string; SND_ASYNC returns at once.
-        let _ = unsafe { PlaySoundW(alias, None, SND_ALIAS | SND_ASYNC) };
-    }
-    #[cfg(not(windows))]
-    let _ = ok;
 }
 
 #[cfg(test)]

@@ -168,13 +168,12 @@ mod platform {
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
     use tracing::{debug, info, warn};
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, MB_OK, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
+        GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
     };
     use windows::core::HRESULT;
 
@@ -304,12 +303,6 @@ mod platform {
         }
     }
 
-    /// Plays the default system notification sound. Best effort.
-    fn beep() {
-        // SAFETY: MessageBeep only plays a system sound; no pointers involved.
-        let _ = unsafe { MessageBeep(MB_OK) };
-    }
-
     /// Owns the registration of the save hotkey and the task that turns
     /// presses into replay saves.
     pub struct HotkeyController {
@@ -380,7 +373,6 @@ mod platform {
         match guard.save_quick("hotkey").await {
             Ok(saved) => {
                 info!(clip_id = %saved.id, path = %saved.path.display(), "hotkey: replay saved");
-                beep();
             }
             Err(err) => warn!(%err, "hotkey: replay save failed"),
         }
