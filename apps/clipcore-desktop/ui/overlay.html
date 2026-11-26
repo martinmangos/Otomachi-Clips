@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>ClipCore aviso</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; user-select: none; }
+    .toast { box-sizing: border-box; height: 100%; padding: 10px 16px; display: flex;
+      flex-direction: column; justify-content: center; border-radius: 12px;
+      background: rgba(17, 22, 35, 0.94); border: 1px solid #35d49a; color: #eef2f9; }
+    .toast.error { border-color: #ff5470; }
+    .title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .detail { margin-top: 2px; font-size: 12px; color: #8b97ad; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  </style>
+</head>
+<body>
+  <div class="toast" id="toast"><div class="title" id="title">✓ Clip guardado</div><div class="detail" id="detail"></div></div>
+  <script>
+    window.__TAURI__?.event?.listen("overlay-show", ({ payload }) => {
+      document.getElementById("toast").className = `toast ${payload.kind === "ok" ? "" : "error"}`;
+      document.getElementById("title").textContent = payload.title;
+      document.getElementById("detail").textContent = payload.detail;
+    });
+  </script>
+</body>
+</html>

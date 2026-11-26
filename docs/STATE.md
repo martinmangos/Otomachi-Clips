@@ -265,7 +265,20 @@ Bugs resueltos:
 - IPC aditivo: `UpdateSettings(SettingsPatch)` (todo `Option`, atómico, valida antes y nombra el campo inválido), `GetAudioDevices`/`AudioDevicesResponse`, `SaveReplay.source`, `EngineStatus.{hotkey,hotkey_registered,clips_saved,last_clip,last_save_error}` y campos nuevos en `ipc::EngineConfig`. `Reconfigure` sigue funcionando (mismo código).
 - Config nueva: `replay_enabled`, `system_audio_enabled` (alias de `audio_enabled`), `mic_enabled`, `mic_device_id`, `output_resolution`; `quality_preset` pasa a `rendimiento|equilibrado|alta|personalizado` (las etiquetas antiguas cargan).
 - Hotkey cambiable en caliente (`HotkeyController`, ahora en la lib del engine); si la combinación está ocupada se mantiene la anterior. Instant Replay on/off persistente. La carpeta de clips cambia sin mover `clips.db`; el borrado solo actúa dentro de la carpeta de la BD y las carpetas añadidas con `StorageManager::add_clip_dir`.
-- Pendiente (bloque 2): comportamiento de mic y `output_resolution` (solo se guardan y validan). Pendiente (bloque 3): la UI; el desktop debe añadir `output_path` a su `StorageManager` para borrar clips de la carpeta nueva y enviar `source: "tray"` desde la bandeja.
+- Bloque 2 (mic y `output_resolution`) y bloque 3 (UI, aviso y carpeta) cerrados: ver las dos secciones siguientes.
+
+## Micrófono y escalado (bloque 2, ADR-023, 2026-11-23)
+- Mic: `audio::Mixer` suma loopback y micrófono (cada uno con su `AudioTimeline` QPC) en una sola pista AAC 48 kHz estéreo; cualquiera puede ir solo. Si el mic no abre, el audio del sistema sigue y `PipelineEvent::Warning` llega a `EngineStatus.warning` (sin recuperación).
+- Escalado: `fit_size` + `bgra_scale_to_nv12` (bilinear, una pasada junto a la conversión a NV12); codificador, MP4 y `stream_resolution` usan el tamaño escalado; nunca se amplía.
+- Tiempos del escalador (release, un hilo, ruido sintético): 2560x1440 -> 1080p 14.2 ms/frame; 1920x1080 -> 720p 6.3 ms/frame (conversión sin escalar 1080p: 5.5 ms). A 60 fps con fuente 1440p el escalado consume casi todo el presupuesto de frame.
+- Pruebas reales (`apps/clipcore-engine/tests/mic_scale_real.rs`): mic (HyperX QuadCast S) solo y mezclado con loopback producen ~94 frames AAC en 2 s; monitor 1920x1080 -> 720p da `1280x720` en ffprobe y ffmpeg decodifica sin errores. No verificado: que el mic grabe voz audible (solo se comprueba que hay frames AAC), micrófono desconectado en caliente, dispositivos que no aceptan 48 kHz.
+
+## Aviso de clip y preferencias de escritorio (bloque 3, ADR-024, 2026-11-26)
+- Aviso "Clip guardado": overlay Tauri transparente, sin foco, transparente a los clics y excluido de la captura (`WDA_EXCLUDEFROMCAPTURE`), arriba a la derecha del monitor principal; se oculta a los 3 s. La bandeja sondea cada 500 ms y `overlay::Tracker` distingue un guardado (`clips_saved` sube) de un error nuevo (`last_save_error`), e indica el origen (`hotkey`/`tray`/`ui`). Un contador de generación evita que un temporizador viejo oculte un aviso nuevo.
+- Sonido del sistema al guardar (`PlaySoundW`, asíncrono) y preferencias solo del escritorio en `ui-prefs.txt` (junto a la config del motor), editables en Ajustes → General. No pasan por el motor.
+- Selector nativo de carpeta (`SHBrowseForFolderW`, comando `pick_folder`), Ajustes reorganizados en tarjetas y guardado desde la bandeja con `source: "tray"`; el dashboard lista los avisos no fatales (`EngineStatus.warning`, ADR-023).
+- `cargo test --workspace` → **324 tests**, 0 fallos (4 ignorados de hardware); `cargo fmt --all --check` y el clippy de `scripts/check.ps1` limpios.
+- No verificado a mano: pantalla completa exclusivo (puede tapar el aviso), sonido con auriculares, multi-monitor con DPI distinto y el menú de la bandeja.
 
 ## Bloqueos / deuda conocida
 

@@ -1,23 +1,23 @@
 //! Bandeja del sistema: acceso rápido al motor sin abrir el dashboard.
 //!
 //! Los elementos "Guardar clip" y "Iniciar/Detener replay" hablan con el motor
-//! por el mismo pipe que la UI. Un sondeo cada 2 s mantiene el texto y el
-//! estado habilitado de los elementos; los errores se registran y nunca
+//! por el mismo pipe que la UI. Un sondeo cada 500 ms mantiene el texto y el
+//! estado de los elementos y dispara el aviso de clip guardado; los errores se registran y nunca
 //! provocan un panic.
 
 use std::time::Duration;
 
 use clipcore_ipc::{
-    IpcMessage, MessageType, get_config_request, get_engine_status_request, save_replay_request,
-    shutdown_engine_request, stop_capture_request,
+    IpcMessage, MessageType, get_config_request, get_engine_status_request,
+    save_replay_request_from, shutdown_engine_request, stop_capture_request,
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::{AppState, call, next_sequence};
+use crate::{AppState, call, next_sequence, overlay};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -38,10 +38,11 @@ async fn save_clip(pipe: &str) -> Result<(), String> {
     else {
         return Err("unexpected engine response to GetConfig".to_string());
     };
-    let message = save_replay_request(
+    let message = save_replay_request_from(
         next_sequence(),
         "tray".to_string(),
         config.replay_duration_seconds,
+        "tray",
     );
     call(pipe, message).await.map(|_| ())
 }
@@ -135,9 +136,18 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(POLL_INTERVAL);
+        let mut tracker = overlay::Tracker::default();
         loop {
             interval.tick().await;
             let status = call(&pipe_name(&app), get_engine_status_request(next_sequence())).await;
+            match &status {
+                Ok(MessageType::EngineStatusResponse(status)) => {
+                    if let Some(show) = tracker.observe(status) {
+                        overlay::notify(&app, show);
+                    }
+                }
+                _ => tracker.reset(),
+            }
             refresh(&save, &toggle, &stop, status);
         }
     });

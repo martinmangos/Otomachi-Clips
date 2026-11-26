@@ -7,6 +7,9 @@
 
 mod autostart;
 mod engine_launcher;
+mod overlay;
+mod picker;
+mod prefs;
 mod tray;
 
 use std::path::{Path, PathBuf};
@@ -14,14 +17,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use clipcore_common::ClipMetadata;
 use clipcore_ipc::{
-    CaptureSourceInfo, EncoderEntry, EngineStatus, IpcMessage, MessageType,
-    get_active_source_request, get_config_request, get_encoders_request, get_engine_status_request,
-    get_sources_request, reconfigure_request, save_replay_request, set_source_request,
-    shutdown_engine_request, stop_capture_request,
+    AudioDeviceEntry, CaptureSourceInfo, EncoderEntry, EngineStatus, IpcMessage, MessageType,
+    SettingsPatch, get_active_source_request, get_audio_devices_request, get_config_request,
+    get_encoders_request, get_engine_status_request, get_sources_request, save_replay_request_from,
+    set_source_request, shutdown_engine_request, stop_capture_request, update_settings_request,
 };
 use clipcore_storage::{StorageManager, default_clip_dir, default_config_path, default_db_path};
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -128,7 +131,7 @@ async fn save_replay(
     name: String,
     duration_seconds: u32,
 ) -> Result<SavedClipDto, String> {
-    let message = save_replay_request(next_sequence(), name, duration_seconds);
+    let message = save_replay_request_from(next_sequence(), name, duration_seconds, "ui");
     match call(&state.pipe_name, message).await? {
         MessageType::ReplaySaved { clip_id, path } => Ok(SavedClipDto { clip_id, path }),
         other => Err(format!("unexpected engine response: {other:?}")),
@@ -136,12 +139,67 @@ async fn save_replay(
 }
 
 #[tauri::command]
-async fn get_config(state: State<'_, AppState>) -> Result<clipcore_ipc::EngineConfig, String> {
+async fn get_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<clipcore_ipc::EngineConfig, String> {
     let message = get_config_request(next_sequence());
     match call(&state.pipe_name, message).await? {
-        MessageType::ConfigResponse(config) => Ok(config),
+        MessageType::ConfigResponse(config) => {
+            allow_clip_dir(&app, &config.output_path);
+            Ok(config)
+        }
         other => Err(format!("unexpected engine response: {other:?}")),
     }
+}
+
+/// Lets the asset protocol (player) read clips from the configured folder.
+fn allow_clip_dir(app: &AppHandle, dir: &str) {
+    let dir = Path::new(dir);
+    if dir.is_absolute() {
+        let _ = app.asset_protocol_scope().allow_directory(dir, true);
+    }
+}
+
+/// Applies any subset of settings; the engine validates and answers with its status.
+#[tauri::command]
+async fn update_settings(
+    state: State<'_, AppState>,
+    patch: SettingsPatch,
+) -> Result<EngineStatus, String> {
+    let message = update_settings_request(next_sequence(), patch);
+    expect_status(call(&state.pipe_name, message).await?)
+}
+
+#[tauri::command]
+async fn get_audio_devices(state: State<'_, AppState>) -> Result<Vec<AudioDeviceEntry>, String> {
+    let message = get_audio_devices_request(next_sequence());
+    match call(&state.pipe_name, message).await? {
+        MessageType::AudioDevicesResponse(list) => Ok(list),
+        other => Err(format!("unexpected engine response: {other:?}")),
+    }
+}
+
+/// Native folder picker. `None` when the user cancels.
+#[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let owner = picker::owner_handle(&window);
+    tauri::async_runtime::spawn_blocking(move || picker::pick_folder(owner))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn get_ui_prefs(state: State<'_, AppState>) -> prefs::UiPrefs {
+    prefs::load(&prefs::path_for(&state.config_path))
+}
+
+#[tauri::command]
+fn set_ui_prefs(state: State<'_, AppState>, overlay: bool, sound: bool) -> Result<(), String> {
+    prefs::save(
+        &prefs::path_for(&state.config_path),
+        &prefs::UiPrefs { overlay, sound },
+    )
 }
 
 #[tauri::command]
@@ -160,18 +218,6 @@ async fn get_encoders(state: State<'_, AppState>) -> Result<Vec<EncoderEntry>, S
         MessageType::EncodersResponse(list) => Ok(list),
         other => Err(format!("unexpected engine response: {other:?}")),
     }
-}
-
-/// Applies fps/bitrate and, when given, the video codec (restarts the engine pipeline).
-#[tauri::command]
-async fn reconfigure(
-    state: State<'_, AppState>,
-    fps: u32,
-    bitrate_kbps: u32,
-    codec: Option<String>,
-) -> Result<EngineStatus, String> {
-    let message = reconfigure_request(next_sequence(), fps, bitrate_kbps, codec);
-    expect_status(call(&state.pipe_name, message).await?)
 }
 
 /// Switches the capture source. The engine restarts its pipeline and answers
@@ -225,22 +271,38 @@ fn open_folder(dir: &Path) -> Result<(), String> {
     Err("open_clips_dir is only available on Windows".to_string())
 }
 
-fn open_storage(state: &AppState) -> Result<StorageManager, String> {
+/// Opens the library. When the engine answers, its configured clips folder is
+/// added so clips saved outside the database folder can be played and deleted.
+async fn open_storage(app: &AppHandle, state: &AppState) -> Result<StorageManager, String> {
     let db_path = state.db_path.to_string_lossy().into_owned();
-    StorageManager::new(&db_path).map_err(|err| err.to_string())
+    let mut storage = StorageManager::new(&db_path).map_err(|err| err.to_string())?;
+    if let Ok(MessageType::ConfigResponse(config)) =
+        call(&state.pipe_name, get_config_request(next_sequence())).await
+    {
+        storage.add_clip_dir(Path::new(&config.output_path));
+        allow_clip_dir(app, &config.output_path);
+    }
+    Ok(storage)
 }
 
 #[tauri::command]
-async fn list_clips(state: State<'_, AppState>) -> Result<Vec<ClipMetadata>, String> {
-    let storage = open_storage(&state)?;
+async fn list_clips(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClipMetadata>, String> {
+    let storage = open_storage(&app, &state).await?;
     storage.list_clips().await.map_err(|err| err.to_string())
 }
 
 /// Deletes a clip completely: its metadata row and its `.mp4` / `.clip` /
 /// `.h264` files. Files outside the clip folder are never removed.
 #[tauri::command]
-async fn delete_clip(state: State<'_, AppState>, id: String) -> Result<DeleteClipDto, String> {
-    let storage = open_storage(&state)?;
+async fn delete_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<DeleteClipDto, String> {
+    let storage = open_storage(&app, &state).await?;
     let report = storage
         .delete_clip_and_files(&id)
         .await
@@ -259,8 +321,12 @@ async fn delete_clip(state: State<'_, AppState>, id: String) -> Result<DeleteCli
 
 /// Size on disk of a clip's file. Only files inside the clip folder are read.
 #[tauri::command]
-async fn clip_file_info(state: State<'_, AppState>, id: String) -> Result<ClipFileInfoDto, String> {
-    let storage = open_storage(&state)?;
+async fn clip_file_info(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<ClipFileInfoDto, String> {
+    let storage = open_storage(&app, &state).await?;
     let clip = storage
         .get_clip(&id)
         .await
@@ -387,6 +453,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 engine_launcher::ensure_engine_running(&engine_pipe).await;
             });
+            overlay::create(app.handle())?;
             tray::setup(app.handle())?;
             Ok(())
         })
@@ -406,7 +473,11 @@ fn main() {
             get_config,
             get_sources,
             get_encoders,
-            reconfigure,
+            update_settings,
+            get_audio_devices,
+            pick_folder,
+            get_ui_prefs,
+            set_ui_prefs,
             set_source,
             get_active_source,
             open_clips_dir,

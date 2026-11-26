@@ -6,7 +6,7 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 249 tests unitarios + integración
+cargo test --workspace                  # 324 tests unitarios + integración
 .\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests
 cargo build --release -p clipcore-engine -p clipcore-desktop
 cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
@@ -42,7 +42,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (249 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
+- `cargo test --workspace` pasa (324 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
@@ -60,3 +60,8 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - `docs/research/technology-assessment.md` — evaluación de tecnologías.
 - `docs/adr/` — decisiones con contexto y alternativas.
 - `docs/testing/` — metodología de pruebas.
+
+## Reparto de modelos
+- **Opus 5.5** → Arquitectura, planificación, orquestación y problemas complejos.
+- **Sonnet 5.5** → Implementación, refactorización y pruebas.
+- **Haiku 5.5** → Exploración del repositorio, lectura de archivos y búsqueda de contexto.

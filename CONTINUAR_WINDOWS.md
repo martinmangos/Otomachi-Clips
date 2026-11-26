@@ -4,7 +4,7 @@
 
 **Plataforma objetivo:** Windows 10/11 (x86_64-pc-windows-msvc)
 
-**Estado:** workspace validado, UI Tauri 2 e IPC Named Pipes funcionales; captura y codificación todavía simuladas.
+**Estado:** workspace validado; captura WGC, encoder H.264/HEVC/AV1 por Media Foundation, audio WASAPI (loopback + micrófono), MP4, bandeja y aviso de clip integrados. El detalle actual está en `docs/STATE.md`.
 
 ---
 
@@ -14,13 +14,13 @@
 |------|--------|
 | Workspace / toolchain | ✅ Rust 1.100.0, MSVC, VS Build Tools 2022 |
 | `cargo check --workspace --all-targets` | ✅ Sin errores ni warnings |
-| `cargo test --workspace` | ✅ **73 tests** |
-| UI Tauri 2 | 🟡 Funcional con datos simulados |
+| `cargo test --workspace` | ✅ **324 tests** (4 ignorados de hardware) |
+| UI Tauri 2 | ✅ Dashboard, biblioteca, ajustes, bandeja y aviso de clip |
 | IPC Named Pipes | ✅ Servidor, cliente y tests E2E |
-| Captura WGC | ⬜ M1 pendiente |
-| Encoder Media Foundation | ⬜ M2 pendiente |
-| Audio WASAPI | ⬜ M3 pendiente |
-| Instalador; hotkey global (hecho, ADR-013) | 🟡 M10 parcial |
+| Captura WGC | ✅ M1 (monitor y ventana) |
+| Encoder Media Foundation | ✅ M2 (H.264/HEVC/AV1 por hardware; software solo con permiso) |
+| Audio WASAPI | ✅ M3 (loopback + micrófono mezclados en una pista AAC) |
+| Instalador; hotkey global (hecho, ADR-013) | 🟡 M10 parcial (sin firma ni auto-update) |
 
 El motor arranca, mantiene un buffer circular, atiende peticiones por Named Pipe y guarda clips en disco con metadatos SQLite. La captura real (WGC) y la codificación H.264 (Media Foundation) son los siguientes hitos.
 

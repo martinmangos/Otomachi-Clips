@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ClipCore — Game Replay</title>
+  <title>ClipCore</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -24,193 +24,207 @@
         </div>
         <div class="brand-text">
           <strong>ClipCore</strong>
-          <span>Replay engine</span>
+          <span>Instant Replay</span>
         </div>
       </div>
 
-      <nav class="nav">
+      <nav class="nav" aria-label="Secciones">
         <button class="nav-item active" data-view="dashboard">
-          <span class="nav-icon">◉</span> Dashboard
+          <span class="nav-icon" aria-hidden="true">◉</span> <span>Inicio</span>
         </button>
         <button class="nav-item" data-view="library">
-          <span class="nav-icon">▤</span> Library
+          <span class="nav-icon" aria-hidden="true">▤</span> <span>Clips</span>
           <span class="pill" id="library-count">0</span>
         </button>
         <button class="nav-item" data-view="settings">
-          <span class="nav-icon">⚙</span> Settings
+          <span class="nav-icon" aria-hidden="true">⚙</span> <span>Ajustes</span>
         </button>
       </nav>
 
       <div class="engine-card">
         <div class="status-row">
           <span class="dot offline" id="engine-dot"></span>
-          <span id="engine-label">Engine offline</span>
+          <span id="engine-label">Motor sin conexión</span>
         </div>
-        <p id="engine-hint">Run <code>clipcore-engine</code> to connect over the Named Pipe.</p>
-        <button class="btn ghost small" id="btn-retry">Reconnect</button>
+        <button class="btn ghost small" id="btn-retry">Reconectar</button>
       </div>
-
-      <footer class="sidebar-footer">
-        <span>v0.1.0-alpha</span>
-        <span id="pipe-label">\\.\pipe\clipcore-engine</span>
-      </footer>
     </aside>
 
     <main class="main">
       <header class="topbar">
-        <div>
-          <h1 id="view-title">Dashboard</h1>
-          <p id="view-subtitle">Retroactive capture — save the last minute of gameplay.</p>
-        </div>
-        <div class="top-actions">
-          <div class="connection" id="connection">
-            <span class="dot offline" id="conn-dot"></span>
-            <span id="conn-text">Connecting…</span>
-          </div>
-          <button class="btn primary" id="btn-save" disabled>Save replay</button>
-        </div>
+        <h1 id="view-title">Inicio</h1>
+        <p id="view-subtitle"></p>
       </header>
 
       <section class="view active" id="view-dashboard">
-        <div class="problem" id="engine-problem" role="alert" hidden></div>
-        <div class="stats-grid">
-          <article class="card stat">
-            <span class="stat-label">Engine state</span>
-            <strong id="stat-state">—</strong>
-            <small id="stat-recording">Not connected</small>
-          </article>
-          <article class="card stat">
-            <span class="stat-label">Capture</span>
-            <strong id="stat-fps">—</strong>
-            <small id="stat-bitrate">—</small>
-            <small id="stat-encoder">Encoder: —</small>
-          </article>
-          <article class="card stat">
-            <span class="stat-label">Replay window</span>
-            <strong id="stat-duration">—</strong>
-            <small>retroactive buffer</small>
-          </article>
-          <article class="card stat">
-            <span class="stat-label">Library</span>
-            <strong id="stat-clips">—</strong>
-            <small>saved clips</small>
-          </article>
-        </div>
+        <div id="problems"></div>
 
-        <div class="two-col">
-          <article class="card">
-            <header class="card-header">
-              <h2>Replay buffer</h2>
-              <span class="badge" id="buffer-pct">0%</span>
-            </header>
-            <div class="progress"><div class="progress-fill" id="buffer-bar"></div></div>
-            <p class="muted" id="buffer-caption">Waiting for the engine…</p>
-            <p class="muted" id="active-source">Fuente: —</p>
-            <div class="controls">
-              <button class="btn" id="btn-start" disabled>Start capture</button>
-              <button class="btn" id="btn-stop" disabled>Stop capture</button>
-            </div>
-          </article>
-
-          <article class="card">
-            <header class="card-header">
-              <h2>Quick save</h2>
-            </header>
-            <label class="field">
-              <span>Clip name</span>
-              <input id="clip-name" type="text" maxlength="64" placeholder="ace-clutch" />
-            </label>
-            <label class="field">
-              <span>Last</span>
-              <select id="clip-duration">
-                <option value="15">15 seconds</option>
-                <option value="30">30 seconds</option>
-                <option value="60" selected>60 seconds</option>
-                <option value="120">2 minutes</option>
-                <option value="300">5 minutes</option>
-              </select>
-            </label>
-            <button class="btn primary wide" id="btn-quick-save" disabled>Save replay</button>
-            <p class="muted">Global hotkey: <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F9</kbd> (works while a game has focus)</p>
-          </article>
-        </div>
+        <article class="card hero">
+          <div class="hero-state">
+            <span class="dot offline" id="hero-dot"></span>
+            <h2 id="hero-title">Instant Replay desactivado</h2>
+          </div>
+          <p class="hero-line" id="hero-recording">Motor sin conexión.</p>
+          <p class="hero-line muted" id="hero-hotkey"></p>
+          <button class="btn primary big" id="btn-save" disabled>Guardar clip</button>
+        </article>
 
         <article class="card">
           <header class="card-header">
-            <h2>Recent clips</h2>
-            <button class="btn ghost small" data-view-link="library">View all</button>
+            <h2>Últimos clips</h2>
+            <button class="btn ghost small" data-view-link="library">Ver todos</button>
           </header>
-          <div class="clip-list empty" id="recent-clips">No clips yet.</div>
+          <div class="clip-list empty" id="recent-clips">Aún no hay clips.</div>
         </article>
       </section>
 
       <section class="view" id="view-library">
         <article class="card">
           <header class="card-header">
-            <h2>Clip library</h2>
+            <h2>Tus clips</h2>
             <div class="header-actions">
               <button class="btn ghost small" id="btn-open-folder">Abrir carpeta de clips</button>
-              <button class="btn ghost small" id="btn-refresh-library">Refresh</button>
+              <button class="btn ghost small" id="btn-refresh-library">Actualizar</button>
             </div>
           </header>
-          <div class="clip-list empty" id="library-list">No clips yet.</div>
+          <div class="clip-list empty" id="library-list">Aún no hay clips.</div>
         </article>
       </section>
 
       <section class="view" id="view-settings">
-        <div class="two-col">
-          <article class="card">
-            <header class="card-header">
-              <h2>Capture settings</h2>
-            </header>
-            <form id="settings-form">
-              <label class="field">
-                <span>Target FPS</span>
-                <input id="set-fps" type="number" min="1" max="240" step="1" />
-              </label>
-              <label class="field">
-                <span>Bitrate (kbps)</span>
-                <input id="set-bitrate" type="number" min="1000" max="100000" step="500" />
-              </label>
-              <label class="field">
-                <span>Códec de vídeo</span>
-                <select id="set-codec" disabled></select>
-              </label>
-              <p class="muted">Solo se ofrecen códecs con encoder por hardware en este PC. Cambiar el códec reinicia la captura y vacía el buffer. Los clips HEVC y AV1 necesitan «HEVC Video Extensions» / «AV1 Video Extension» de Microsoft Store para reproducirse en Windows y en el reproductor de la app.</p>
-              <div class="field readonly">
-                <span>Replay duration</span>
-                <strong id="set-duration">—</strong>
-              </div>
-              <div class="field readonly">
-                <span>Capture source</span>
-                <strong id="set-resolution">—</strong>
-              </div>
-              <div class="field readonly">
-                <span>Output folder</span>
-                <strong id="set-output">—</strong>
-              </div>
-              <label class="field checkbox">
-                <input id="set-autostart-win" type="checkbox" />
-                <span>Iniciar con Windows</span>
-              </label>
-              <button class="btn primary" type="submit" id="btn-apply" disabled>Apply changes</button>
-            </form>
-          </article>
+        <article class="card settings">
+          <h2>Instant Replay</h2>
+          <div class="row">
+            <label class="row-label" for="s-replay">Instant Replay<small>Mantiene en memoria los últimos segundos de juego.</small></label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-replay" /><span class="fb" id="fb-replay" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-duration">Duración del replay</label>
+            <div class="row-ctl">
+              <select id="s-duration">
+                <option value="15">15 s</option>
+                <option value="30">30 s</option>
+                <option value="60">1 min</option>
+                <option value="120">2 min</option>
+                <option value="180">3 min</option>
+                <option value="300">5 min</option>
+                <option value="600">10 min</option>
+              </select>
+              <span class="fb" id="fb-duration" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-hotkey">Atajo para guardar<small>Haz clic y pulsa la combinación (con Ctrl, Alt, Mayús o Win). Esc cancela.</small></label>
+            <div class="row-ctl"><button class="btn hotkey" id="s-hotkey" type="button">—</button><span class="fb" id="fb-hotkey" aria-live="polite"></span></div>
+          </div>
+        </article>
 
-          <article class="card">
-            <header class="card-header">
-              <h2>Capture sources</h2>
-            </header>
-            <div id="sources-list" class="source-list empty">Connect the engine to list sources.</div>
-            <header class="card-header spaced">
-              <h2>Connection</h2>
-            </header>
-            <div class="kv"><span>Pipe</span><code id="info-pipe">—</code></div>
-            <div class="kv"><span>Database</span><code id="info-db">—</code></div>
-            <div class="kv"><span>Config</span><code id="info-config">—</code></div>
-            <button class="btn danger small" type="button" id="btn-shutdown" disabled>Detener motor</button>
-          </article>
-        </div>
+        <article class="card settings">
+          <h2>Vídeo</h2>
+          <div class="row">
+            <label class="row-label" for="s-quality">Calidad</label>
+            <div class="row-ctl">
+              <select id="s-quality">
+                <option value="rendimiento">Rendimiento</option>
+                <option value="equilibrado">Equilibrado</option>
+                <option value="alta">Alta</option>
+                <option value="personalizado">Personalizado</option>
+              </select>
+              <span class="fb" id="fb-quality" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="row custom-only">
+            <label class="row-label" for="s-fps">FPS</label>
+            <div class="row-ctl">
+              <select id="s-fps"><option value="30">30</option><option value="60">60</option></select>
+              <span class="fb" id="fb-fps" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="row custom-only">
+            <label class="row-label" for="s-bitrate">Bitrate (Mbps)</label>
+            <div class="row-ctl">
+              <input id="s-bitrate" type="number" min="1" max="100" step="1" />
+              <span class="fb" id="fb-bitrate" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-resolution">Resolución</label>
+            <div class="row-ctl">
+              <select id="s-resolution">
+                <option value="native">Nativa</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+              </select>
+              <span class="fb" id="fb-resolution" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-codec">Códec<small>Solo códecs con encoder por hardware. HEVC y AV1 necesitan la extensión de vídeo de Microsoft Store para reproducirse.</small></label>
+            <div class="row-ctl"><select id="s-codec" disabled></select><span class="fb" id="fb-codec" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-screen">Pantalla</label>
+            <div class="row-ctl"><select id="s-screen" disabled></select><span class="fb" id="fb-screen" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-windows">Avanzado: mostrar ventanas<small>Capturar una sola ventana en vez de la pantalla.</small></label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-windows" /></div>
+          </div>
+        </article>
+
+        <article class="card settings">
+          <h2>Audio</h2>
+          <div class="row">
+            <label class="row-label" for="s-sysaudio">Audio del sistema</label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-sysaudio" /><span class="fb" id="fb-sysaudio" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-mic">Micrófono</label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-mic" /><span class="fb" id="fb-mic" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-micdev">Dispositivo de micrófono</label>
+            <div class="row-ctl"><select id="s-micdev"><option value="">Predeterminado</option></select><span class="fb" id="fb-micdev" aria-live="polite"></span></div>
+          </div>
+        </article>
+
+        <article class="card settings">
+          <h2>Clips</h2>
+          <div class="row">
+            <span class="row-label" id="lbl-folder">Carpeta de clips<small id="s-folder">—</small></span>
+            <div class="row-ctl">
+              <button class="btn small" id="btn-folder" type="button" aria-describedby="lbl-folder">Cambiar…</button>
+              <button class="btn ghost small" id="btn-folder-reset" type="button">Restablecer</button>
+              <button class="btn ghost small" id="btn-folder-open" type="button">Abrir carpeta</button>
+              <span class="fb" id="fb-folder" aria-live="polite"></span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card settings">
+          <h2>General</h2>
+          <div class="row">
+            <label class="row-label" for="s-autostart">Iniciar con Windows</label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-autostart" /><span class="fb" id="fb-autostart" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-overlay">Mostrar aviso al guardar<small>Aparece arriba a la derecha; en juegos a pantalla completa exclusiva puede no verse.</small></label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-overlay" /><span class="fb" id="fb-overlay" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-sound">Sonido al guardar</label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-sound" /><span class="fb" id="fb-sound" aria-live="polite"></span></div>
+          </div>
+        </article>
+
+        <article class="card settings">
+          <h2>Motor</h2>
+          <div class="kv"><span>Estado</span><strong id="info-state">—</strong></div>
+          <div class="kv"><span>Conexión</span><code id="info-pipe">—</code></div>
+          <div class="kv"><span>Biblioteca</span><code id="info-db">—</code></div>
+          <div class="kv"><span>Configuración</span><code id="info-config">—</code></div>
+          <button class="btn danger small" type="button" id="btn-shutdown" disabled>Detener motor</button>
+        </article>
       </section>
     </main>
   </div>
@@ -252,7 +266,7 @@
     </section>
   </div>
 
-  <div class="toast" id="toast" role="status"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="main.js"></script>
 </body>
 </html>

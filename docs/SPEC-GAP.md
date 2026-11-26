@@ -12,6 +12,8 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 | Encoder de hardware efectivo identificado | ✅ | `EngineStatus.encoder`/`encoder_hardware` + dashboard (ADR-017) |
 | Vídeo reproducible | ✅ | ffprobe/ffmpeg en tests reales |
 | Audio del sistema | ✅ | loopback WASAPI + AAC |
+| Micrófono | ✅ | mezclado en la pista AAC (ADR-023) |
+| Resolución de salida | ✅ | nativa/1080p/720p (ADR-023) |
 | Sincronización medida | ✅ | desfase 8–11 ms (STATE.md) |
 | Replay configurable | ✅ | |
 | Hotkey guarda clip | ✅ | ADR-013 (falta validar en pantalla completa exclusiva) |
@@ -50,7 +52,8 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - 🟡 Protección durante el guardado: solo el mutex del servicio.
 
 ### Audio (§11)
-- ❌ Micrófono en el engine (el crate lo soporta; el engine solo abre loopback, `audio.rs:175`).
+- ✅ Micrófono en el engine (ADR-023): una pista AAC mezclada (loopback + mic, clamp), alineada por QPC. 🟡 Sin pistas separadas, sin ganancia/mute, sin compensar latencia del dispositivo.
+- 🟡 Escalado de salida (`output_resolution`, ADR-023): bilinear en la conversión BGRA->NV12 (CPU); sin prefiltro por encima de ~2x.
 - ❌ Audio por proceso, reconexión de dispositivo, ganancia/mute.
 - 🟡 Drift: timeline QPC sin medición ni corrección.
 
@@ -63,9 +66,9 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - 🟡 Dashboard: falta GPU/encoder, estimación de RAM, problemas detectados; hotkey mostrada como texto fijo.
 - 🟡 Biblioteca: sin miniaturas, búsqueda, filtros, orden, renombrar, exportar, acciones por lotes.
 - ❌ Pantalla de grabación (micrófono, audio, encoder, presets) y pantalla de diagnósticos.
-- ❌ Hotkey configurable desde la UI.
+- ✅ Hotkey configurable desde la UI (Ajustes → Instant Replay, captura de combinación; ADR-022).
 - ✅ Bandeja del sistema y parada del engine desde la UI (ADR-019).
-- 🟡 Notificación de clip: solo toast interno.
+- ✅ Notificación de clip: overlay sin foco y excluido de la captura + sonido del sistema (ADR-024).
 - 🟡 Accesibilidad: foco visible solo en inputs; sin `aria-label` en botones de icono.
 
 ## Persistencia (§18)

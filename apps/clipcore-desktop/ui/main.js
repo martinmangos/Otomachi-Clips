@@ -8,31 +8,46 @@ const state = {
   config: null,
   sources: [],
   encoders: [],
+  devices: [],
   activeSource: null,
-  switchingSource: false,
   clips: [],
   player: null,
   view: "dashboard",
   online: false,
   polling: false,
   loadedOnce: false,
+  lastClipsSaved: null,
+  capturingHotkey: false,
 };
 
-/* Codec names: [dashboard, settings select]. */
 const CODEC_LABELS = {
   h264: ["H.264", "H.264"],
   hevc: ["HEVC", "HEVC (H.265)"],
   av1: ["AV1", "AV1"],
 };
 const CODEC_EXTENSIONS = { hevc: "HEVC Video Extensions", av1: "AV1 Video Extension" };
+const STATE_LABELS = {
+  Capturing: "Capturando",
+  Ready: "Listo",
+  Recovering: "Recuperando la captura…",
+  Failed: "Error",
+  Stopped: "Detenido",
+};
+
+/* Settings controls that need the engine (autostart and the two desktop prefs do not). */
+const ENGINE_CONTROLS = [
+  "s-replay", "s-duration", "s-hotkey", "s-quality", "s-fps", "s-bitrate", "s-resolution",
+  "s-codec", "s-screen", "s-windows", "s-sysaudio", "s-mic", "s-micdev",
+  "btn-folder", "btn-folder-reset",
+];
 
 /* Resolves the pending confirmation dialog, if any. */
 let pendingConfirm = null;
 
 const viewCopy = {
-  dashboard: ["Dashboard", "Retroactive capture — save the last minute of gameplay."],
-  library: ["Library", "Every clip saved by the engine, newest first."],
-  settings: ["Settings", "Live capture parameters and source information."],
+  dashboard: ["Inicio", "Guarda los últimos segundos de tu partida con un atajo."],
+  library: ["Clips", "Todos los clips guardados, del más reciente al más antiguo."],
+  settings: ["Ajustes", "Los cambios se aplican al instante."],
 };
 
 function esc(value) {
@@ -45,18 +60,20 @@ function esc(value) {
   })[char]);
 }
 
+/* 30 -> "30 s", 120 -> "2 min", 90 -> "1 min 30 s". */
 function fmtDuration(seconds) {
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+  const total = Math.round(Number(seconds) || 0);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  if (minutes === 0) return `${rest} s`;
+  return rest ? `${minutes} min ${rest} s` : `${minutes} min`;
 }
 
 function fmtDate(nanos) {
-  if (!nanos) return "unknown date";
+  if (!nanos) return "fecha desconocida";
   const date = new Date(Number(nanos) / 1e6);
-  if (Number.isNaN(date.getTime())) return "unknown date";
-  return date.toLocaleString(undefined, {
+  if (Number.isNaN(date.getTime())) return "fecha desconocida";
+  return date.toLocaleString("es", {
     year: "numeric",
     month: "short",
     day: "2-digit",
@@ -80,103 +97,140 @@ function toast(message, kind = "ok") {
   }, 4200);
 }
 
+/* Inline feedback next to a setting (aria-live). */
+function fb(key, message, kind = "") {
+  const node = $(`fb-${key}`);
+  if (!node) return;
+  node.textContent = message;
+  node.className = `fb ${kind}`;
+  clearTimeout(node.timer);
+  if (kind === "ok") {
+    node.timer = setTimeout(() => {
+      node.textContent = "";
+    }, 2500);
+  }
+}
+
 async function api(command, args) {
   if (!invoke) {
-    throw new Error("Tauri API unavailable. Launch the desktop app, not the HTML file.");
+    throw new Error("API de Tauri no disponible. Abre la aplicación de escritorio, no el HTML.");
   }
   return invoke(command, args);
 }
 
 /* ── Connection & status ─────────────────────────────────── */
 
-function setOnline(online, error) {
+function setOnline(online) {
   const wasOnline = state.online;
   state.online = online;
 
   $("engine-dot").className = `dot ${online ? "online" : "offline"}`;
-  $("conn-dot").className = `dot ${online ? "online" : "offline"}`;
-  $("engine-label").textContent = online ? "Engine connected" : "Engine offline";
-  $("conn-text").textContent = online ? "Connected" : "Offline";
-  $("engine-hint").innerHTML = online
-    ? "Named Pipe session active. Replay capture is running."
-    : "Run <code>clipcore-engine</code> to connect over the Named Pipe.";
+  $("engine-label").textContent = online ? "Motor conectado" : "Motor sin conexión";
 
   if (!online) {
     state.loadedOnce = false;
-    $("stat-state").textContent = "Offline";
-    $("stat-recording").textContent = error ? "Connection failed" : "Not connected";
-    $("stat-fps").textContent = "—";
-    $("stat-bitrate").textContent = "—";
-    $("stat-duration").textContent = "—";
-    $("stat-encoder").textContent = "Encoder: —";
-    $("engine-problem").hidden = true;
-    $("buffer-pct").textContent = "0%";
-    $("buffer-bar").style.width = "0%";
-    $("buffer-bar").classList.remove("hot");
-    $("buffer-caption").textContent = "Waiting for the engine…";
+    state.status = null;
+    state.lastClipsSaved = null;
     state.activeSource = null;
-    renderActiveSource();
+    renderDashboard();
   }
 
   if (online && !wasOnline && !state.loadedOnce) {
     state.loadedOnce = true;
-    refreshConfig();
-    refreshSources();
-    refreshEncoders();
-    refreshClips();
-    refreshConnectionInfo();
+    refreshAll();
   }
 
-  updateActionButtons();
+  updateEnabled();
 }
 
-function updateActionButtons() {
-  const status = state.status;
-  const online = state.online && status;
-  const recording = Boolean(status?.is_recording);
-  const hasBuffer = Number(status?.buffer_usage_percent || 0) > 0;
-
-  $("btn-start").disabled = !online || recording;
-  $("btn-stop").disabled = !online || !recording;
-  $("btn-save").disabled = !online || !hasBuffer;
-  $("btn-quick-save").disabled = !online || !hasBuffer;
-  $("btn-apply").disabled = !online;
-  $("btn-shutdown").disabled = !online;
+function updateEnabled() {
+  const recording = Boolean(state.status?.is_recording);
+  $("btn-save").disabled = !state.online || !recording;
+  $("btn-shutdown").disabled = !state.online;
+  for (const id of ENGINE_CONTROLS) {
+    const node = $(id);
+    if (node && id !== "s-codec" && id !== "s-screen") node.disabled = !state.online;
+  }
+  $("s-codec").disabled = !state.online || $("s-codec").options.length === 0;
+  $("s-screen").disabled = !state.online || $("s-screen").options.length === 0;
+  $("s-micdev").disabled = !state.online || !$("s-mic").checked;
 }
 
 function renderStatus(status) {
   state.status = status;
+  renderDashboard();
+  $("info-state").textContent = STATE_LABELS[status.state] || status.state;
+  updateEnabled();
 
-  $("stat-state").textContent = status.state === "Recovering" ? "Recovering capture…" : status.state;
-  $("stat-recording").textContent = status.is_recording ? "Recording into buffer" : "Capture idle";
-  $("stat-fps").textContent = `${status.fps} FPS`;
-  $("stat-bitrate").textContent = `${(status.bitrate_kbps / 1000).toFixed(1)} Mbps`;
-  $("stat-duration").textContent = fmtDuration(status.replay_duration_seconds);
-  $("stat-encoder").textContent = status.encoder
-    ? `Encoder: ${status.codec ? `${(CODEC_LABELS[status.codec] || [status.codec])[0]} · ` : ""}${status.encoder} (${status.encoder_hardware ? "hardware" : "CPU"})`
-    : "Encoder: —";
-  const problem = $("engine-problem");
-  problem.textContent = status.last_error || "";
-  problem.hidden = !status.last_error;
+  // A clip saved by the hotkey or the tray: refresh the lists.
+  const saved = status.clips_saved;
+  if (typeof saved === "number") {
+    if (state.lastClipsSaved !== null && saved > state.lastClipsSaved) refreshClips();
+    state.lastClipsSaved = saved;
+  }
+}
 
-  const usage = Math.max(0, Math.min(100, Number(status.buffer_usage_percent) || 0));
-  $("buffer-pct").textContent = `${usage.toFixed(1)}%`;
-  $("buffer-bar").style.width = `${usage}%`;
-  $("buffer-bar").classList.toggle("hot", usage >= 85);
-  $("buffer-caption").textContent = status.is_recording
-    ? `${fmtDuration(status.replay_duration_seconds)} buffer · ${usage.toFixed(1)}% filled`
-    : "Capture is stopped. Start it to fill the replay buffer.";
+function sourceName(id) {
+  return state.sources.find((item) => item.id === id)?.name || id || "";
+}
 
-  updateActionButtons();
+/* "Pantalla 1, 1920×1080 60 fps, HEVC (NVIDIA HEVC Encoder MFT)". */
+function recordingSummary(status) {
+  const active = state.activeSource;
+  const name = sourceName(active?.source_id || state.config?.capture_source_id);
+  const size = active && active.width > 0 && active.height > 0 ? `${active.width}×${active.height} ` : "";
+  const parts = [name || "pantalla", `${size}${status.fps} fps`];
+  if (status.codec) {
+    const label = (CODEC_LABELS[status.codec] || [status.codec])[0];
+    parts.push(status.encoder ? `${label} (${status.encoder})` : label);
+  }
+  return parts.join(", ");
+}
+
+function problemList(status) {
+  if (!state.online || !status) {
+    return ["No hay conexión con el motor. Pulsa «Reconectar» o vuelve a abrir ClipCore."];
+  }
+  const problems = [];
+  if (status.last_error) problems.push(status.last_error);
+  if (status.last_save_error) problems.push(`No se pudo guardar el último clip: ${status.last_save_error}`);
+  if (status.warning) problems.push(status.warning);
+  if (status.hotkey && status.hotkey_registered === false) {
+    problems.push("El atajo no está activo: elige otro en Ajustes.");
+  }
+  return problems;
+}
+
+function renderDashboard() {
+  const status = state.status;
+  const on = Boolean(status && (status.is_recording || status.state === "Recovering"));
+  const recovering = status?.state === "Recovering";
+
+  $("hero-dot").className = `dot ${on ? (recovering ? "warn" : "online") : "offline"}`;
+  $("hero-title").textContent = on ? "Instant Replay activado" : "Instant Replay desactivado";
+  $("hero-recording").textContent = !status
+    ? "Motor sin conexión."
+    : recovering
+      ? "Recuperando la captura…"
+      : on
+        ? `Grabando: ${recordingSummary(status)}`
+        : "La captura está detenida. Actívala en Ajustes.";
+  $("hero-hotkey").textContent =
+    status && status.hotkey && status.hotkey_registered !== false
+      ? `Pulsa ${status.hotkey} para guardar los últimos ${fmtDuration(status.replay_duration_seconds)}.`
+      : "";
+
+  const problems = problemList(status);
+  const box = $("problems");
+  box.innerHTML = problems.map((text) => `<div class="problem" role="alert">${esc(text)}</div>`).join("");
 }
 
 async function refreshStatus() {
   try {
-    const status = await api("engine_status");
-    renderStatus(status);
+    renderStatus(await api("engine_status"));
     setOnline(true);
-  } catch (error) {
-    setOnline(false, error);
+  } catch {
+    setOnline(false);
     return;
   }
   await refreshActiveSource();
@@ -192,78 +246,53 @@ async function poll() {
   }
 }
 
-/* ── Config, sources, clips ──────────────────────────────── */
+async function refreshAll() {
+  await Promise.all([refreshSources(), refreshEncoders(), refreshDevices()]);
+  await refreshConfig();
+  refreshClips();
+  refreshConnectionInfo();
+}
+
+/* ── Config, sources, devices, clips ─────────────────────── */
 
 async function refreshConfig() {
   try {
-    const config = await api("get_config");
-    state.config = config;
-    $("set-fps").value = config.target_fps;
-    $("set-bitrate").value = config.target_bitrate_kbps;
-    $("set-duration").textContent = fmtDuration(config.replay_duration_seconds);
-    $("set-output").textContent = config.output_path;
-    renderCodecSelect();
+    state.config = await api("get_config");
+    renderSettings();
+    renderDashboard();
   } catch {
     // The engine may be offline; settings stay at their last values.
   }
 }
 
-/* Lists only codecs with a hardware encoder; the configured one is always shown so the select never lies. */
-function renderCodecSelect() {
-  const select = $("set-codec");
-  const current = state.config?.video_codec || "h264";
-  select.innerHTML = "";
-  for (const [codec, [, label]] of Object.entries(CODEC_LABELS)) {
-    const hardware = state.encoders.find((e) => e.codec === codec && e.hardware);
-    if (!hardware && codec !== current) continue;
-    const option = document.createElement("option");
-    option.value = codec;
-    option.textContent = `${label} — ${hardware ? hardware.name : "sin encoder hardware"}`;
-    select.appendChild(option);
-  }
-  select.value = current;
-  select.disabled = !state.online || select.options.length === 0;
-}
-
 async function refreshEncoders() {
   try {
     state.encoders = await api("get_encoders");
-    renderCodecSelect();
   } catch {
     // ignore while offline
   }
 }
 
-async function refreshAutostart() {
+async function refreshDevices() {
   try {
-    const enabled = await api("get_autostart");
-    $("set-autostart-win").checked = Boolean(enabled);
+    state.devices = await api("get_audio_devices");
   } catch {
-    // ignore
-  }
-}
-
-async function toggleAutostart(event) {
-  const checkbox = event.target;
-  const want = checkbox.checked;
-  checkbox.disabled = true;
-  try {
-    const isNow = await api("set_autostart", { enabled: want });
-    checkbox.checked = Boolean(isNow);
-    toast(isNow ? "ClipCore arrancará con Windows" : "Autoarranque desactivado", "ok");
-  } catch (error) {
-    checkbox.checked = !want;
-    toast(`Error al configurar autoarranque: ${error}`, "err");
-  } finally {
-    checkbox.disabled = false;
+    // ignore while offline
   }
 }
 
 async function refreshSources() {
   try {
     state.sources = await api("get_sources");
-    renderSources();
-    renderActiveSource();
+  } catch {
+    // ignore while offline
+  }
+}
+
+async function refreshActiveSource() {
+  try {
+    state.activeSource = await api("get_active_source");
+    renderDashboard();
   } catch {
     // ignore while offline
   }
@@ -272,7 +301,6 @@ async function refreshSources() {
 async function refreshConnectionInfo() {
   try {
     const info = await api("connection_info");
-    $("pipe-label").textContent = info.pipe_name;
     $("info-pipe").textContent = info.pipe_name;
     $("info-db").textContent = info.database;
     $("info-config").textContent = info.config_path;
@@ -288,21 +316,20 @@ async function refreshClips() {
     state.clips = state.clips || [];
   }
   $("library-count").textContent = String(state.clips.length);
-  $("stat-clips").textContent = String(state.clips.length);
   renderClips();
 }
 
 function renderClips() {
-  renderClipContainer($("recent-clips"), state.clips.slice(0, 3), "No clips yet. Save one from the dashboard.");
-  renderClipContainer($("library-list"), state.clips, "No clips yet. Save one from the dashboard.");
+  renderClipContainer($("recent-clips"), state.clips.slice(0, 5));
+  renderClipContainer($("library-list"), state.clips);
 }
 
-function renderClipContainer(container, clips, emptyMessage) {
+function renderClipContainer(container, clips) {
   container.innerHTML = "";
   container.classList.toggle("empty", clips.length === 0);
 
   if (clips.length === 0) {
-    container.textContent = emptyMessage;
+    container.textContent = "Aún no hay clips. Pulsa tu atajo durante una partida.";
     return;
   }
 
@@ -318,7 +345,7 @@ function renderClipContainer(container, clips, emptyMessage) {
         <div class="clip-meta">${esc(clip.resolution)} · ${esc(clip.fps)} fps · ${esc(fmtDate(clip.created_at))}</div>
       </div>
       <div class="clip-actions">
-        <button class="btn ghost small" data-reveal="${esc(clip.file_path)}">Show</button>
+        <button class="btn ghost small" data-reveal="${esc(clip.file_path)}">Mostrar</button>
         <button class="btn ghost small danger" data-delete="${esc(clip.id)}">Borrar</button>
       </div>
     `;
@@ -326,65 +353,268 @@ function renderClipContainer(container, clips, emptyMessage) {
   }
 }
 
-function renderSources() {
-  const container = $("sources-list");
-  container.innerHTML = "";
+/* ── Settings screen ─────────────────────────────────────── */
 
-  if (state.sources.length === 0) {
-    container.classList.add("empty");
-    container.textContent = "Connect the engine to list sources.";
+function fillSelect(select, value, label) {
+  if (![...select.options].some((option) => option.value === value)) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    option.dataset.extra = "1";
+    select.appendChild(option);
+  }
+  select.value = value;
+}
+
+function dropExtras(select) {
+  select.querySelectorAll("option[data-extra]").forEach((option) => option.remove());
+}
+
+/* Draws every control from the engine's config; this is also how a rejected change reverts. */
+function renderSettings() {
+  const config = state.config;
+  if (!config) return;
+
+  $("s-replay").checked = Boolean(config.replay_enabled);
+  dropExtras($("s-duration"));
+  fillSelect($("s-duration"), String(config.replay_duration_seconds), fmtDuration(config.replay_duration_seconds));
+  if (!state.capturingHotkey) $("s-hotkey").textContent = config.hotkey || "Sin atajo";
+
+  $("s-quality").value = config.quality_preset || "equilibrado";
+  $("view-settings").classList.toggle("is-custom", config.quality_preset === "personalizado");
+  dropExtras($("s-fps"));
+  fillSelect($("s-fps"), String(config.target_fps), `${config.target_fps}`);
+  $("s-bitrate").value = Math.round(config.target_bitrate_kbps / 1000);
+  $("s-resolution").value = config.output_resolution || "native";
+  renderCodecSelect();
+  renderScreenSelect();
+
+  $("s-sysaudio").checked = Boolean(config.system_audio_enabled);
+  $("s-mic").checked = Boolean(config.mic_enabled);
+  renderMicSelect();
+  $("s-folder").textContent = config.output_path || "—";
+  updateEnabled();
+}
+
+/* Lists only codecs with a hardware encoder; the configured one is always shown so the select never lies. */
+function renderCodecSelect() {
+  const select = $("s-codec");
+  const current = state.config?.video_codec || "h264";
+  select.innerHTML = "";
+  for (const [codec, [, label]] of Object.entries(CODEC_LABELS)) {
+    const hardware = state.encoders.find((e) => e.codec === codec && e.hardware);
+    if (!hardware && codec !== current) continue;
+    const option = document.createElement("option");
+    option.value = codec;
+    option.textContent = `${label} — ${hardware ? hardware.name : "sin encoder hardware"}`;
+    select.appendChild(option);
+  }
+  select.value = current;
+}
+
+/* Monitors first; windows only on request (or when one is already the source). */
+function renderScreenSelect() {
+  const select = $("s-screen");
+  const current = state.config?.capture_source_id;
+  const isMonitor = (item) => item.kind === "Monitor";
+  const currentIsWindow = state.sources.some((item) => item.id === current && !isMonitor(item));
+  const showWindows = $("s-windows").checked || currentIsWindow;
+  if (currentIsWindow) $("s-windows").checked = true;
+  select.innerHTML = "";
+  const addGroup = (label, items) => {
+    if (items.length === 0) return;
+    const group = document.createElement("optgroup");
+    group.label = label;
+    for (const item of items) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.resolution ? `${item.name} · ${item.resolution[0]}×${item.resolution[1]}` : item.name;
+      group.appendChild(option);
+    }
+    select.appendChild(group);
+  };
+  addGroup("Pantallas", state.sources.filter(isMonitor));
+  if (showWindows) addGroup("Ventanas", state.sources.filter((item) => !isMonitor(item)));
+  if (current && ![...select.options].some((option) => option.value === current)) {
+    fillSelect(select, current, current);
+  } else if (current) {
+    select.value = current;
+  }
+}
+
+function renderMicSelect() {
+  const select = $("s-micdev");
+  const current = state.config?.mic_device_id || "";
+  select.innerHTML = "";
+  const base = document.createElement("option");
+  base.value = "";
+  base.textContent = "Predeterminado";
+  select.appendChild(base);
+  for (const device of state.devices.filter((item) => item.kind === "capture")) {
+    const option = document.createElement("option");
+    option.value = device.id;
+    option.textContent = device.name;
+    select.appendChild(option);
+  }
+  if (![...select.options].some((option) => option.value === current)) {
+    fillSelect(select, current, "Dispositivo no disponible");
+  }
+  select.value = current;
+}
+
+/* Sends one change; on failure shows the engine's message and redraws from the engine's values. */
+async function applyPatch(patch, key) {
+  fb(key, "Guardando…");
+  try {
+    renderStatus(await api("update_settings", { patch }));
+    await refreshConfig();
+    fb(key, "Guardado", "ok");
+    return true;
+  } catch (error) {
+    fb(key, String(error), "err");
+    await refreshConfig();
+    return false;
+  }
+}
+
+async function toggleReplay(event) {
+  const want = event.target.checked;
+  fb("replay", "Guardando…");
+  try {
+    renderStatus(await api(want ? "start_replay" : "stop_capture"));
+    await refreshConfig();
+    fb("replay", "Guardado", "ok");
+  } catch (error) {
+    fb("replay", String(error), "err");
+    await refreshConfig();
+  }
+}
+
+async function changeScreen(event) {
+  const sourceId = event.target.value;
+  fb("screen", "Cambiando pantalla…");
+  try {
+    renderStatus(await api("set_source", { sourceId }));
+    await refreshConfig();
+    await refreshActiveSource();
+    fb("screen", "Guardado", "ok");
+  } catch (error) {
+    fb("screen", String(error), "err");
+    await refreshConfig();
+  }
+}
+
+/* ── Hotkey capture ──────────────────────────────────────── */
+
+/* Pure: modifiers + main key of a keydown. key is null for modifier-only or unsupported keys. */
+function hotkeyParts(event) {
+  const mods = [];
+  if (event.ctrlKey) mods.push("Ctrl");
+  if (event.altKey) mods.push("Alt");
+  if (event.shiftKey) mods.push("Shift");
+  if (event.metaKey) mods.push("Win");
+  const code = event.code || "";
+  let key = null;
+  if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+  else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) key = code;
+  return { mods, key };
+}
+
+function startHotkeyCapture() {
+  state.capturingHotkey = true;
+  $("s-hotkey").textContent = "Pulsa la combinación…";
+  $("s-hotkey").classList.add("capturing");
+  fb("hotkey", "");
+}
+
+function endHotkeyCapture() {
+  state.capturingHotkey = false;
+  $("s-hotkey").classList.remove("capturing");
+  $("s-hotkey").textContent = state.config?.hotkey || "Sin atajo";
+}
+
+async function onHotkeyKey(event) {
+  if (!state.capturingHotkey) return;
+  if (event.key === "Tab") {
+    endHotkeyCapture();
     return;
   }
+  event.preventDefault();
+  if (event.key === "Escape") {
+    endHotkeyCapture();
+    return;
+  }
+  const { mods, key } = hotkeyParts(event);
+  if (!key) {
+    if (!["Control", "Alt", "Shift", "Meta"].includes(event.key)) {
+      fb("hotkey", "Tecla no válida: usa A-Z, 0-9 o F1-F24.", "err");
+    }
+    return;
+  }
+  if (mods.length === 0) {
+    fb("hotkey", "Añade Ctrl, Alt, Mayús o Win.", "err");
+    return;
+  }
+  const combo = [...mods, key].join("+");
+  endHotkeyCapture();
+  $("s-hotkey").textContent = combo;
+  await applyPatch({ hotkey: combo }, "hotkey");
+}
 
-  container.classList.remove("empty");
-  const activeId = state.activeSource?.source_id;
-  for (const source of state.sources) {
-    const row = document.createElement("div");
-    const isActive = source.id === activeId;
-    row.className = isActive ? "source-row active" : "source-row";
-    const resolution = source.resolution
-      ? `${source.resolution[0]}×${source.resolution[1]}`
-      : "auto";
-    const action = isActive
-      ? `<span class="badge live">Activa</span>`
-      : `<button class="btn ghost small" data-use-source="${esc(source.id)}" ${state.switchingSource ? "disabled" : ""}>Usar esta fuente</button>`;
-    row.innerHTML = `
-      <div>
-        <div class="source-name">${esc(source.name)}</div>
-        <div class="source-kind">${esc(source.kind)} · ${esc(resolution)}</div>
-      </div>
-      <div class="source-actions">
-        <span class="badge">${esc(source.id)}</span>
-        ${action}
-      </div>
-    `;
-    container.appendChild(row);
+/* ── Folder, autostart, desktop prefs ────────────────────── */
+
+async function changeFolder() {
+  fb("folder", "");
+  try {
+    const dir = await api("pick_folder");
+    if (dir) await applyPatch({ output_dir: dir }, "folder");
+  } catch (error) {
+    fb("folder", String(error), "err");
   }
 }
 
-/* Dashboard line and settings field for the active source. */
-function renderActiveSource() {
-  const active = state.activeSource;
-  const source = state.sources.find((item) => item.id === active?.source_id);
-  const name = source ? source.name : active?.source_id || "—";
-  const hasFrames = Boolean(active && active.width > 0 && active.height > 0);
-  const resolution = hasFrames ? `${active.width}×${active.height}` : "sin señal";
-
-  $("active-source").textContent = active
-    ? `Fuente: ${name} · ${resolution}`
-    : "Fuente: —";
-  $("set-resolution").textContent = active ? `${name} (${active.source_id})` : "—";
+async function refreshAutostart() {
+  try {
+    $("s-autostart").checked = Boolean(await api("get_autostart"));
+  } catch {
+    // ignore
+  }
 }
 
-async function refreshActiveSource() {
+async function toggleAutostart(event) {
+  const checkbox = event.target;
+  const want = checkbox.checked;
+  checkbox.disabled = true;
   try {
-    const next = await api("get_active_source");
-    const changed = next.source_id !== state.activeSource?.source_id;
-    state.activeSource = next;
-    renderActiveSource();
-    if (changed) renderSources();
+    const isNow = await api("set_autostart", { enabled: want });
+    checkbox.checked = Boolean(isNow);
+    fb("autostart", "Guardado", "ok");
+  } catch (error) {
+    checkbox.checked = !want;
+    fb("autostart", String(error), "err");
+  } finally {
+    checkbox.disabled = false;
+  }
+}
+
+async function refreshUiPrefs() {
+  try {
+    const prefs = await api("get_ui_prefs");
+    $("s-overlay").checked = Boolean(prefs.overlay);
+    $("s-sound").checked = Boolean(prefs.sound);
   } catch {
-    // ignore while offline
+    // ignore
+  }
+}
+
+async function saveUiPrefs(key) {
+  try {
+    await api("set_ui_prefs", { overlay: $("s-overlay").checked, sound: $("s-sound").checked });
+    fb(key, "Guardado", "ok");
+  } catch (error) {
+    fb(key, String(error), "err");
+    await refreshUiPrefs();
   }
 }
 
@@ -398,64 +628,19 @@ function defaultClipName() {
 
 async function saveReplay() {
   if (!state.online) {
-    toast("Engine offline. Start clipcore-engine first.", "err");
+    toast("El motor no está conectado.", "err");
     return;
   }
-
-  const name = $("clip-name").value.trim() || defaultClipName();
-  const duration = Number($("clip-duration").value) || 60;
-
+  const duration = state.status?.replay_duration_seconds || 60;
   $("btn-save").disabled = true;
-  $("btn-quick-save").disabled = true;
-
   try {
-    const saved = await api("save_replay", { name, durationSeconds: duration });
-    toast(`Saved ${basename(saved.path)}`, "ok");
-    $("clip-name").value = "";
+    const saved = await api("save_replay", { name: defaultClipName(), durationSeconds: duration });
+    toast(`Clip guardado: ${basename(saved.path)}`, "ok");
     await refreshClips();
   } catch (error) {
     toast(String(error), "err");
   } finally {
     await refreshStatus();
-  }
-}
-
-async function startReplay() {
-  try {
-    renderStatus(await api("start_replay"));
-    toast("Replay capture started", "ok");
-  } catch (error) {
-    toast(String(error), "err");
-  }
-}
-
-async function stopCapture() {
-  try {
-    renderStatus(await api("stop_capture"));
-    toast("Capture stopped", "ok");
-  } catch (error) {
-    toast(String(error), "err");
-  }
-}
-
-async function applySettings(event) {
-  event.preventDefault();
-  const fps = Number($("set-fps").value);
-  const bitrateKbps = Number($("set-bitrate").value);
-  const codec = $("set-codec").value || null;
-  const codecChanged = codec && codec !== (state.config?.video_codec || "h264");
-
-  try {
-    renderStatus(await api("reconfigure", { fps, bitrateKbps, codec }));
-    toast(
-      codecChanged
-        ? `Códec cambiado a ${CODEC_LABELS[codec][0]}: captura reiniciada y buffer vaciado`
-        : "Settings applied",
-      "ok",
-    );
-    await refreshConfig();
-  } catch (error) {
-    toast(String(error), "err");
   }
 }
 
@@ -627,78 +812,6 @@ async function shutdownEngine() {
   await poll();
 }
 
-function setSourceButtonsDisabled(disabled) {
-  document.querySelectorAll("[data-use-source]").forEach((button) => {
-    button.disabled = disabled;
-  });
-}
-
-/* Switching restarts the engine's pipeline; the engine answers after it has
-   validated the source, so a failed switch keeps the previous one running. */
-async function useSource(sourceId) {
-  if (!state.online) {
-    toast("Engine offline. Start clipcore-engine first.", "err");
-    return;
-  }
-  if (state.switchingSource) return;
-
-  state.switchingSource = true;
-  setSourceButtonsDisabled(true);
-  try {
-    renderStatus(await api("set_source", { sourceId }));
-    toast(`Fuente activa: ${sourceId}`, "ok");
-    await refreshActiveSource();
-    await refreshConfig();
-  } catch (error) {
-    toast(String(error), "err");
-  } finally {
-    state.switchingSource = false;
-    setSourceButtonsDisabled(false);
-  }
-}
-
-/* ── Navigation ──────────────────────────────────────────── */
-
-function switchView(view) {
-  state.view = view;
-
-  document.querySelectorAll(".nav-item").forEach((item) => {
-    item.classList.toggle("active", item.dataset.view === view);
-  });
-  document.querySelectorAll(".view").forEach((section) => {
-    section.classList.toggle("active", section.id === `view-${view}`);
-  });
-
-  const [title, subtitle] = viewCopy[view] || viewCopy.dashboard;
-  $("view-title").textContent = title;
-  $("view-subtitle").textContent = subtitle;
-
-  if (view === "library") refreshClips();
-  if (view === "settings") {
-    refreshConfig();
-    refreshAutostart();
-  }
-}
-
-/* ── Wiring ──────────────────────────────────────────────── */
-
-document.querySelectorAll(".nav-item").forEach((item) => {
-  item.addEventListener("click", () => switchView(item.dataset.view));
-});
-
-document.querySelectorAll("[data-view-link]").forEach((item) => {
-  item.addEventListener("click", () => switchView(item.dataset.viewLink));
-});
-
-$("btn-start").addEventListener("click", startReplay);
-$("btn-stop").addEventListener("click", stopCapture);
-$("btn-save").addEventListener("click", saveReplay);
-$("btn-quick-save").addEventListener("click", saveReplay);
-$("btn-retry").addEventListener("click", poll);
-$("btn-refresh-library").addEventListener("click", refreshClips);
-$("btn-open-folder").addEventListener("click", openClipsDir);
-$("settings-form").addEventListener("submit", applySettings);
-$("set-autostart-win").addEventListener("change", toggleAutostart);
 
 $("player-reveal").addEventListener("click", () => {
   if (state.player) revealClip(state.player.file_path);
@@ -742,6 +855,81 @@ document.querySelectorAll("[data-confirm-cancel]").forEach((node) => {
   node.addEventListener("click", () => settleConfirm(false));
 });
 
+/* ── Navigation ──────────────────────────────────────────── */
+
+function switchView(view) {
+  state.view = view;
+
+  document.querySelectorAll(".nav-item").forEach((item) => {
+    item.classList.toggle("active", item.dataset.view === view);
+  });
+  document.querySelectorAll(".view").forEach((section) => {
+    section.classList.toggle("active", section.id === `view-${view}`);
+  });
+
+  const [title, subtitle] = viewCopy[view] || viewCopy.dashboard;
+  $("view-title").textContent = title;
+  $("view-subtitle").textContent = subtitle;
+
+  if (view === "library") refreshClips();
+  if (view === "settings") {
+    refreshDevices().then(refreshConfig);
+    refreshAutostart();
+    refreshUiPrefs();
+  }
+}
+
+/* ── Wiring ──────────────────────────────────────────────── */
+
+document.querySelectorAll(".nav-item").forEach((item) => {
+  item.addEventListener("click", () => switchView(item.dataset.view));
+});
+
+document.querySelectorAll("[data-view-link]").forEach((item) => {
+  item.addEventListener("click", () => switchView(item.dataset.viewLink));
+});
+
+$("btn-save").addEventListener("click", saveReplay);
+$("btn-retry").addEventListener("click", poll);
+$("btn-refresh-library").addEventListener("click", refreshClips);
+$("btn-open-folder").addEventListener("click", openClipsDir);
+$("btn-folder-open").addEventListener("click", openClipsDir);
+$("btn-folder").addEventListener("click", changeFolder);
+$("btn-folder-reset").addEventListener("click", () => applyPatch({ output_dir: "" }, "folder"));
+
+$("s-replay").addEventListener("change", toggleReplay);
+$("s-duration").addEventListener("change", (e) => applyPatch({ replay_duration_seconds: Number(e.target.value) }, "duration"));
+$("s-hotkey").addEventListener("click", startHotkeyCapture);
+$("s-hotkey").addEventListener("keydown", onHotkeyKey);
+$("s-hotkey").addEventListener("blur", () => {
+  if (state.capturingHotkey) endHotkeyCapture();
+});
+$("s-quality").addEventListener("change", (e) => applyPatch({ quality_preset: e.target.value }, "quality"));
+$("s-fps").addEventListener("change", (e) => applyPatch({ fps: Number(e.target.value) }, "fps"));
+$("s-bitrate").addEventListener("change", (e) => {
+  const mbps = Number(e.target.value);
+  if (!Number.isFinite(mbps) || mbps < 1) {
+    fb("bitrate", "Mínimo 1 Mbps.", "err");
+    renderSettings();
+    return;
+  }
+  applyPatch({ bitrate_kbps: Math.round(mbps * 1000) }, "bitrate");
+});
+$("s-resolution").addEventListener("change", (e) => applyPatch({ output_resolution: e.target.value }, "resolution"));
+$("s-codec").addEventListener("change", (e) => applyPatch({ codec: e.target.value }, "codec"));
+$("s-screen").addEventListener("change", changeScreen);
+$("s-windows").addEventListener("change", renderScreenSelect);
+$("s-sysaudio").addEventListener("change", (e) => applyPatch({ system_audio_enabled: e.target.checked }, "sysaudio"));
+$("s-mic").addEventListener("change", (e) => applyPatch({ mic_enabled: e.target.checked }, "mic"));
+$("s-micdev").addEventListener("change", (e) => applyPatch({ mic_device_id: e.target.value }, "micdev"));
+$("s-autostart").addEventListener("change", toggleAutostart);
+$("s-overlay").addEventListener("change", () => saveUiPrefs("overlay"));
+$("s-sound").addEventListener("change", () => saveUiPrefs("sound"));
+
+$("btn-shutdown").addEventListener("click", shutdownEngine);
+$("confirm-ok").addEventListener("click", () => settleConfirm(true));
+$("confirm-cancel").addEventListener("click", () => settleConfirm(false));
+
 document.addEventListener("click", (event) => {
   const reveal = event.target.closest("[data-reveal]");
   if (reveal) {
@@ -755,27 +943,20 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  const use = event.target.closest("[data-use-source]");
-  if (use) {
-    useSource(use.dataset.useSource);
-    return;
-  }
-
   const play = event.target.closest("[data-play]");
   if (play) openPlayer(play.dataset.play);
 });
 
-// Ctrl+Shift+F9 is a global hotkey handled by the engine (ADR-013); only
-// Escape is handled here, to close the confirm dialog or the player.
+// The save hotkey is global and handled by the engine; only Escape is handled here.
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !state.capturingHotkey) {
     if (pendingConfirm) settleConfirm(false);
     else if (state.player) closePlayer();
   }
 });
 
+switchView("dashboard");
 refreshConnectionInfo();
-refreshAutostart();
 refreshClips();
 poll();
 setInterval(poll, 1500);
