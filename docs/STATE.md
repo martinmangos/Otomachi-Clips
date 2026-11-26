@@ -215,7 +215,7 @@ Bugs resueltos:
 - `tauri.conf.json`: `bundle.targets = ["nsis"]`, `publisher = "OtomachiClips"`, `installMode = currentUser`, WebView2 `downloadBootstrapper` silencioso.
 - `tauri.installer.conf.json` (overlay): `externalBin = ["binaries/otomachi-engine"]`. Va en overlay para que `cargo check`/`cargo test` no exijan el sidecar en clones limpios (ADR-015).
 - `scripts/build-installer.ps1`: compila el engine en release, copia el sidecar a `apps/otomachi-desktop/binaries/otomachi-engine-x86_64-pc-windows-msvc.exe`, instala `tauri-cli ^2` si falta, ejecuta `cargo tauri build --bundles nsis` y copia el resultado a `dist/`.
-- Instalador generado: `dist/OtomachiClips_0.1.0_x64-setup.exe` (3.08 MB). No instalado en el sistema.
+- Instalador generado: `dist/OtomachiClips_0.1.0_x64-setup.exe` (3.62 MB).
 - Dashboard: `engine_launcher.rs` sondea el pipe (750 ms); si no responde, lanza `otomachi-engine.exe` hermano del exe con `--pipe`, `CREATE_NO_WINDOW`, sin matarlo al cerrar. Tests de resolución de ruta (+5).
 - `.gitignore`: sidecar `binaries/*.exe`, `dist/`, `*-setup.exe`, `*.msi`.
 - Pendiente: autoarranque con Windows, firma de código, bandeja/control del motor.
@@ -334,3 +334,9 @@ Bugs resueltos:
 - `.github/workflows/ci.yml` (`windows-latest`, push y PR a `main`): checkout, Rust estable con rustfmt+clippy, `Swatinem/rust-cache` y `./scripts/check.ps1` (fmt, clippy con sus flags, tests).
 - Tests de hardware que se saltan solos (`SKIP`/`skipped` por stderr): sin monitor, sin endpoint WASAPI de render/captura, sin encoder HEVC por hardware, sin ffprobe/ffmpeg, WGC no soportado o sin ventana, y fallo fatal del pipeline sin paquetes. Si hay `CI` y el pipeline no produce ningún frame, el test se salta (sesión sin escritorio). Con hardware presente las aserciones no cambian.
 - No verificable aquí: la ejecución real en GitHub Actions.
+
+## Instalador y portable verificados (2026-11-26)
+- `build-installer.ps1` y `build-portable.ps1` generan OtomachiClips sin cambios de código: `dist/OtomachiClips_0.1.0_x64-setup.exe` (3.79 MB) y `dist/OtomachiClips-portable.zip` (6.19 MB). Restos `ClipCore-*` de `dist/` borrados.
+- Instalación silenciosa (`/S`, currentUser): `%LOCALAPPDATA%\OtomachiClips\{otomachi-desktop,otomachi-engine,uninstall}.exe` + acceso directo `OtomachiClips.lnk` en el menú Inicio; el icono extraído del exe instalado es el nuevo. El escritorio instalado encuentra el motor hermano y ambos procesos corren desde la carpeta de instalación.
+- Desinstalación silenciosa: borra ficheros y acceso directo; conserva `%APPDATA%\OtomachiClips` y `Videos\OtomachiClips`. No añade valor de autoarranque.
+- Portable: el `.bat` arranca ambos procesos desde la carpeta descomprimida.
