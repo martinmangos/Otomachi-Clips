@@ -1,4 +1,4 @@
-# ClipCore — Brechas frente a la especificación maestra
+# OtomachiClips — Brechas frente a la especificación maestra
 
 **Fecha:** 2026-11-23. Auditoría de solo lectura del código (no de la documentación). Las referencias de línea son de esa fecha.
 Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
@@ -7,8 +7,8 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 
 | Criterio | Estado | Evidencia / nota |
 |---|---|---|
-| Engine arranca sin UI | ✅ | `apps/clipcore-engine` |
-| Captura real (WGC) | ✅ | `crates/clipcore-capture-win` |
+| Engine arranca sin UI | ✅ | `apps/otomachi-engine` |
+| Captura real (WGC) | ✅ | `crates/otomachi-capture-win` |
 | Encoder de hardware efectivo identificado | ✅ | `EngineStatus.encoder`/`encoder_hardware` + dashboard (ADR-017) |
 | Vídeo reproducible | ✅ | ffprobe/ffmpeg en tests reales |
 | Audio del sistema | ✅ | loopback WASAPI + AAC |
@@ -29,7 +29,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 ## Motor
 
 ### IPC (§5, §19)
-- ❌ Versión de protocolo: solo en un comentario (`clipcore-ipc/src/lib.rs:8`); `IpcMessage` sin campo de versión.
+- ❌ Versión de protocolo: solo en un comentario (`otomachi-ipc/src/lib.rs:8`); `IpcMessage` sin campo de versión.
 - 🟡 Timeouts: solo la sonda de 750 ms (`engine_launcher.rs:20`); `one_shot` y `call()` sin timeout; `IpcError::Timeout` nunca se construye.
 - ❌ Cancelación.
 - 🟡 Seguridad del pipe: `first_pipe_instance` sí; sin DACL propia (depende del DACL por defecto de Windows y de `reject_remote_clients` por defecto de tokio; sin verificar).
@@ -37,8 +37,8 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - ❌ Comandos: `ListEncoders`, `GetCapabilities`, `GetPerformanceSnapshot`, `GetRecentClips` (el desktop lee SQLite directo), `ShutdownEngine`.
 
 ### Codificación y captura (§7, §8, §9)
-- ❌ Zero-copy: copia GPU→CPU (`clipcore-capture-win/src/lib.rs:500`) + `bgra_to_nv12` en CPU (`clipcore-encoder-win/src/lib.rs:228`). Cuello de botella probable (~10–20 fps reales a 1080p en tests).
-- 🟡 `EncoderCapabilities` existe (`clipcore-common/src/encoder.rs:55`) pero solo se usa en tests.
+- ❌ Zero-copy: copia GPU→CPU (`otomachi-capture-win/src/lib.rs:500`) + `bgra_to_nv12` en CPU (`otomachi-encoder-win/src/lib.rs:228`). Cuello de botella probable (~10–20 fps reales a 1080p en tests).
+- 🟡 `EncoderCapabilities` existe (`otomachi-common/src/encoder.rs:55`) pero solo se usa en tests.
 - 🟡 Presets de calidad: `QualityPreset` sin efecto en el encoder.
 - 🟡 Códecs (§7): HEVC y AV1 por Media Foundation + MP4 (`hvc1`/`av01`, ADR-021). Seleccionable por config (`video_codec`), IPC (`Reconfigure.codec`, `GetEncoders`) y UI (Settings lista solo códecs con encoder hardware, §8/§9); cambiar de códec reinicia el pipeline. HEVC verificado de extremo a extremo con NVIDIA (RTX 3060); AV1, AMD e Intel sin verificar; UI sin probar con clics.
 - 🟡 GOP fijo a 1 s, no configurable.

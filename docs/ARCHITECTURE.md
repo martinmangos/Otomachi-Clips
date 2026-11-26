@@ -1,4 +1,4 @@
-# Architecture — ClipCore
+# Architecture — OtomachiClips
 
 **Fecha:** 2026-11-23
 
@@ -8,7 +8,7 @@
 
 ```
 ┌──────────────────────────┐        Named Pipes (IPC)        ┌──────────────────────────┐
-│  clipcore-desktop        │ ◄─────────────────────────────► │  clipcore-engine         │
+│  otomachi-desktop        │ ◄─────────────────────────────► │  otomachi-engine         │
 │  Tauri 2 + WebView2      │                                 │  EngineService           │
 │  Dashboard, Library,     │                                 │  Capture → Encode →      │
 │  Settings                │                                 │  ReplayBuffer → Storage  │
@@ -17,39 +17,39 @@
 
 Dos procesos independientes:
 
-- **`clipcore-engine`** — dueño de la captura, el buffer y la persistencia. Sobrevive al cierre de la UI.
-- **`clipcore-desktop`** — dashboard Tauri 2. No captura ni escribe clips; solo habla con el motor por IPC y lee metadatos de SQLite.
+- **`otomachi-engine`** — dueño de la captura, el buffer y la persistencia. Sobrevive al cierre de la UI.
+- **`otomachi-desktop`** — dashboard Tauri 2. No captura ni escribe clips; solo habla con el motor por IPC y lee metadatos de SQLite.
 
 ## Carga de crates
 
 ```
-clipcore-common        ← tipos base, estado, errores, configuración, performance
-clipcore-ipc           ← protocolo Serde + transporte Named Pipe (Windows)
-clipcore-capture       ← trait Capture + implementación mock
-clipcore-capture-win   ← WGC / DXGI (stub, M1)
-clipcore-encoder       ← trait Encoder + implementación mock
-clipcore-encoder-win   ← Media Foundation / NVENC / AMF (stub, M2)
-clipcore-audio         ← WASAPI loopback y microfono (M3)
-clipcore-replay        ← buffer circular + snapshots
-clipcore-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
-clipcore-storage       ← SQLite + rutas por defecto
-clipcore-performance   ← governor (re-export de common)
-clipcore-ui-components ← temas y colores compartidos
-clipcore-test-support  ← mocks y fixtures
+otomachi-common        ← tipos base, estado, errores, configuración, performance
+otomachi-ipc           ← protocolo Serde + transporte Named Pipe (Windows)
+otomachi-capture       ← trait Capture + implementación mock
+otomachi-capture-win   ← WGC / DXGI (stub, M1)
+otomachi-encoder       ← trait Encoder + implementación mock
+otomachi-encoder-win   ← Media Foundation / NVENC / AMF (stub, M2)
+otomachi-audio         ← WASAPI loopback y microfono (M3)
+otomachi-replay        ← buffer circular + snapshots
+otomachi-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
+otomachi-storage       ← SQLite + rutas por defecto
+otomachi-performance   ← governor (re-export de common)
+otomachi-ui-components ← temas y colores compartidos
+otomachi-test-support  ← mocks y fixtures
 ```
 
 Aplicaciones:
 
-- `clipcore-engine` — binario + librería (`service`, `server`).
-- `clipcore-desktop` — binario Tauri 2 + UI estática.
+- `otomachi-engine` — binario + librería (`service`, `server`).
+- `otomachi-desktop` — binario Tauri 2 + UI estática.
 
 ## Reglas de dependencia
 
-- `clipcore-common` → **no depende** de ningún otro crate.
-- `clipcore-capture` → no depende de `clipcore-storage`.
-- `clipcore-encoder` → no depende de `clipcore-ui-components`.
-- `clipcore-replay` → no depende de implementaciones concretas de encoder.
-- `clipcore-ipc` → depende de `clipcore-common`; el módulo `transport` es Windows-only.
+- `otomachi-common` → **no depende** de ningún otro crate.
+- `otomachi-capture` → no depende de `otomachi-storage`.
+- `otomachi-encoder` → no depende de `otomachi-ui-components`.
+- `otomachi-replay` → no depende de implementaciones concretas de encoder.
+- `otomachi-ipc` → depende de `otomachi-common`; el módulo `transport` es Windows-only.
 - La UI consume contratos IPC y metadatos, no detalles de Direct3D.
 - Evitar ciclos entre crates.
 
@@ -74,7 +74,7 @@ Con M1/M2 integrados (modo por defecto) el origen de los paquetes es `Capture �
 
 ## Máquina de estados
 
-`EngineState` (`clipcore-common/src/state.rs`) define transiciones válidas:
+`EngineState` (`otomachi-common/src/state.rs`) define transiciones válidas:
 
 | Desde | Hacia |
 |-------|-------|
@@ -142,16 +142,16 @@ Variantes añadidas al final de `MessageType` en M6 (`SetSource`, `GetActiveSour
 
 ### Transporte
 
-`clipcore-ipc::transport` (Windows-only, Tokio):
+`otomachi-ipc::transport` (Windows-only, Tokio):
 
-- Pipe por defecto: `\\.\pipe\clipcore-engine`.
+- Pipe por defecto: `\\.\pipe\otomachi-engine`.
 - `PipeServer::accept()` crea una instancia nueva y espera conexión; la primera instancia es exclusiva (`first_pipe_instance`), evitando dos motores en el mismo nombre.
 - Cada conexión se atiende en su propia tarea y puede intercambiar múltiples peticiones (conexión persistente).
 - `PipeClient` permite enviar/recibir o `request()`; `one_shot()` conectar, pedir, leer y cerrar.
 - `TransportError::is_disconnect()` distingue cierres normales de errores reales.
 - En plataformas no Windows el dashboard compila, pero devuelve error al intentar usar el pipe.
 
-## Motor (`clipcore-engine`)
+## Motor (`otomachi-engine`)
 
 `EngineService` concentra el estado y la lógica:
 
@@ -166,14 +166,14 @@ Variantes añadidas al final de `MessageType` en M6 (`SetSource`, `GetActiveSour
 CLI:
 
 ```text
---pipe <NAME>         default \\.\pipe\clipcore-engine
---output-dir <PATH>   default %USERPROFILE%\Videos\ClipCore
+--pipe <NAME>         default \\.\pipe\otomachi-engine
+--output-dir <PATH>   default %USERPROFILE%\Videos\OtomachiClips
 --no-autostart        no iniciar captura al arrancar
 --source <SRC>        monitor:N | window:TITULO (default monitor:0)
 --simulated           ticker simulado (sin captura/codificacion reales)
 --hotkey <COMBO>      hotkey global de guardado (default: Ctrl+Shift+F9, EngineConfig::hotkey_save)
 --no-hotkey           desactiva el hotkey global de guardado
---config <PATH>       config.toml (default %APPDATA%\ClipCore\config.toml)
+--config <PATH>       config.toml (default %APPDATA%\OtomachiClips\config.toml)
 --no-audio            no captura audio del sistema (clips solo video)
 ```
 
@@ -181,10 +181,10 @@ CLI:
 
 ```text
 WgcCapture -> recorte a pares -> MfH264Encoder -> canal (mpsc 512) -> EngineService -> ReplayBuffer
-  (hilo dedicado `clipcore-pipeline`, runtime tokio current_thread propio)
+  (hilo dedicado `otomachi-pipeline`, runtime tokio current_thread propio)
 
 WASAPI loopback -> AudioTimeline -> AacEncoder -> mismo canal (generacion del pipeline) -> EngineService -> ReplayBuffer de audio
-  (hilo `clipcore-audio-enc`, dentro de la generacion; el silencio rellena los huecos; ADR-012)
+  (hilo `otomachi-audio-enc`, dentro de la generacion; el silencio rellena los huecos; ADR-012)
 ```
 
 - El hilo arranca con el proceso y se coordina con el estado del servicio: en `Ready` (o al arrancar con `--no-autostart`), `CaptureRunner::pause()` suspende la captura WGC, la copia D3D11 y la codificación H.264/AAC (0% CPU/GPU en reposo), conservando el buffer acumulado para guardar clips. Al reanudar (`StartReplay`), `CaptureRunner::resume()` reajusta el reloj CFR (`pts = 0`), fuerza un keyframe IDR inmediato en el encoder MFT (`request_keyframe`) y sincroniza el audio WASAPI con el nuevo origen. Se detiene y une en el shutdown (`PipelineHandle::stop`).
@@ -209,7 +209,7 @@ En modo real (WGC + Media Foundation) cada guardado escribe dos ficheros con la 
 
 En `--simulated` solo se escribe `.clip`: los paquetes simulados no son H.264 decodificable.
 
-### MP4 (`clipcore-media::mp4::Mp4Writer`)
+### MP4 (`otomachi-media::mp4::Mp4Writer`)
 
 Muxer en Rust puro, sin Media Foundation, escrito en una sola pasada (ADR-010):
 
@@ -235,7 +235,7 @@ Contenedor binario propio, Little Endian:
 
 | Campo | Tipo | Descripcion |
 |-------|------|-------------|
-| Magic | 8 bytes | `CLIPCORE` |
+| Magic | 8 bytes | `CLIPCORE` (legacy name kept on purpose) |
 | Version | `u32` | `2` |
 | `packet_count` | `u32` | numero de paquetes |
 | `codec_config_len` | `u32` | bytes de configuracion del codec (0 si no hay) |
@@ -253,7 +253,7 @@ Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha re
 
 ## Borrado de clips
 
-`StorageManager::delete_clip_and_files(id)` (`clipcore-storage`) borra el clip completo:
+`StorageManager::delete_clip_and_files(id)` (`otomachi-storage`) borra el clip completo:
 
 - Ficheros: el `file_path` del clip y sus hermanos con el mismo nombre base y extensión `.mp4`, `.clip` o `.h264`. Los que no existen no son error.
 - Fila: se borra `clips` al final; si un fichero existe pero no se puede borrar (p. ej. abierto), se devuelve error y la fila se conserva para reintentar.
@@ -273,7 +273,7 @@ Después: `avg_frame_rate=60/1`, `r_frame_rate=60/1`, 280 frames en 4.667 s, 0 a
 El audio tiene **su propio reloj de captura** (QPC) y se lleva al **mismo origen** que el vídeo, de modo que las dos pistas comparten un único eje en nanosegundos:
 
 - **Origen del vídeo:** el `Instant` de WGC del primer frame aceptado (`t0`). El vídeo se mide como `pts = slot · 1e9 / fps` desde ese origen (CFR, arriba).
-- **Origen en QPC:** en ese mismo instante se calcula `origen_qpc = QPC_ahora − (Instant::now() − t0)`, con `clipcore_audio::qpc_now_ns()`. Es el reloj de `AudioChunk::pts_ns` (WASAPI da la posición QPC en unidades de 100 ns, que se pasan a ns).
+- **Origen en QPC:** en ese mismo instante se calcula `origen_qpc = QPC_ahora − (Instant::now() − t0)`, con `otomachi_audio::qpc_now_ns()`. Es el reloj de `AudioChunk::pts_ns` (WASAPI da la posición QPC en unidades de 100 ns, que se pasan a ns).
 - **Conversión:** cada chunk se traduce a `pts_video = pts_qpc − origen_qpc`. El hilo de audio no empieza hasta que el origen existe, así que nada se captura antes del origen. Los chunks anteriores se recortan (solapamiento).
 - **Codificación:** el encoder AAC no usa los timestamps del MFT. Cuenta muestras: la trama `k` empieza en `base + k·1024` muestras (`base` = inicio del timeline, 0). Para ello el timeline (`AudioTimeline`) entrega entrada contigua.
 - **Huecos y silencio:** un bloque que llega más de 1024 muestras (~21 ms) después de la posición recibe silencio por la diferencia. Un retraso menor se tolera y se corrige cuando supera ese umbral, así el desfase está acotado. Mientras el loopback no entrega nada (timeout de 50 ms), el timeline se rellena con silencio hasta `ahora − 50 ms`. Así la pista sigue al vídeo también con el sistema en silencio.
@@ -284,7 +284,7 @@ Medido con los tests reales: `h264 + aac` en un MP4 de 3 s, desfase A/V de 8 ms 
 
 ## Almacenamiento
 
-- Directorio por defecto: `%USERPROFILE%\Videos\ClipCore` (`$HOME/Videos/ClipCore` fuera de Windows).
+- Directorio por defecto: `%USERPROFILE%\Videos\OtomachiClips` (`$HOME/Videos/OtomachiClips` fuera de Windows).
 - Base de datos: `clips.db`.
 - Tabla `clips`:
 
@@ -302,7 +302,7 @@ created_at INTEGER
 
 `StorageManager` abre una conexión por operación dentro de `spawn_blocking`, así que es seguro usarlo desde el motor y desde la UI. `list_clips()` ordena por `created_at DESC`.
 
-## UI (`clipcore-desktop`)
+## UI (`otomachi-desktop`)
 
 - **Tauri 2** con HTML/CSS/JS estático (`ui/`), sin Node ni bundler.
 - Comandos expuestos al WebView:
@@ -314,16 +314,16 @@ created_at INTEGER
   - `clip_file_info { id }` → `{ size_bytes }`. Solo lee ficheros dentro de la carpeta de clips.
 - Biblioteca: clic en un clip abre el reproductor (modal). Un `<video controls>` reproduce el `.mp4` por el protocolo de assets de Tauri (`convertFileSrc`). Muestra duración (del vídeo), resolución (del vídeo), FPS (valor configurado, no medido), tamaño y fecha. Los clips `.clip` antiguos muestran "formato antiguo, no reproducible". Desde el modal se puede mostrar en carpeta o borrar.
 - Borrado con confirmación propia en HTML (no `confirm()`). Antes de borrar se libera el `<video>` para soltar el fichero, que Windows bloquea mientras está abierto.
-- Asset protocol (`tauri.conf.json` → `app.security.assetProtocol`): habilitado, con scope estático `$VIDEO/ClipCore/**`. Además, `setup` concede acceso recursivo al directorio que contiene la BD (`CLIPCORE_DB` o el `--output-dir` del motor), así que funciona con carpetas no por defecto. Requiere la feature `protocol-asset` de `tauri`. El protocolo sirve peticiones `Range`, necesarias para hacer seek.
+- Asset protocol (`tauri.conf.json` → `app.security.assetProtocol`): habilitado, con scope estático `$VIDEO/OtomachiClips/**`. Además, `setup` concede acceso recursivo al directorio que contiene la BD (`OTOMACHI_DB` o el `--output-dir` del motor), así que funciona con carpetas no por defecto. Requiere la feature `protocol-asset` de `tauri`. El protocolo sirve peticiones `Range`, necesarias para hacer seek.
 - Settings: la lista de fuentes es seleccionable ("Usar esta fuente"); la activa aparece marcada y el dashboard muestra su resolución.
 - Cada comando IPC usa `one_shot` con un `sequence_id` atómico.
 - Polling de estado cada 1.5 s; biblioteca bajo demanda.
 - Hotkey global `Ctrl+Shift+F9` en el engine (`RegisterHotKey`, ADR-013): guarda un clip sin dashboard y con el juego enfocado. El dashboard no tiene atajo propio.
-- Variables de entorno: `CLIPCORE_PIPE`, `CLIPCORE_DB`.
+- Variables de entorno: `OTOMACHI_PIPE`, `OTOMACHI_DB`.
 
 ## Configuración persistente
 
-Archivo: `%APPDATA%\ClipCore\config.toml` (`--config <PATH>` lo sustituye). Prioridad: CLI > archivo > valores por defecto. Detalle en ADR-014.
+Archivo: `%APPDATA%\OtomachiClips\config.toml` (`--config <PATH>` lo sustituye). Prioridad: CLI > archivo > valores por defecto. Detalle en ADR-014.
 
 - Sin archivo: valores por defecto y nada se escribe; el archivo aparece en el primer cambio por IPC (`Reconfigure`, `SetSource`).
 - Guardado: tras una respuesta OK, con escritura atómica (`config.toml.tmp` + rename). Un fallo al guardar registra un WARN y no afecta a la petición.
@@ -334,8 +334,8 @@ Archivo: `%APPDATA%\ClipCore\config.toml` (`--config <PATH>` lo sustituye). Prio
 Ejemplo real tras `Reconfigure` 30/9000 y `SetSource window:desktop`:
 
 ```toml
-# ClipCore engine configuration.
-# Written by clipcore-engine when settings change over IPC; comments are not kept.
+# OtomachiClips engine configuration.
+# Written by otomachi-engine when settings change over IPC; comments are not kept.
 
 replay_duration_seconds = 60
 replay_mode = "Auto"

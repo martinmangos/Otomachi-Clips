@@ -8,7 +8,7 @@ first version; separate tracks come later.
 ## Decision
 - **Sources.** The audio worker opens system loopback (`system_audio_enabled`)
   and/or the microphone (`AudioSource::Microphone`, or `Device(id)` when
-  `mic_device_id` is set). Either may be on alone. `clipcore-audio` already asks
+  `mic_device_id` is set). Either may be on alone. `otomachi-audio` already asks
   WASAPI for 48 kHz stereo f32 (`AUTOCONVERTPCM`); `audio::to_stereo_48k` covers
   devices that fall back to their mix format (mono is duplicated, extra channels
   dropped, linear resampling per block).
@@ -25,7 +25,7 @@ first version; separate tracks come later.
   warning for the mic); if all sources end, the track ends and video continues.
 - **Scaling.** `output_resolution` `1080p`/`720p` fits the captured frame inside
   1920x1080 / 1280x720 keeping aspect ratio, even sizes, never upscaling
-  (`pipeline::fit_size`). `clipcore_encoder_win::bgra_scale_to_nv12` does bilinear
+  (`pipeline::fit_size`). `otomachi_encoder_win::bgra_scale_to_nv12` does bilinear
   scaling and the BGRA->NV12 conversion in one pass over the output (no extra
   full-frame buffer); `MfH264Encoder::encode_scaled_sync` calls it. The encoder,
   `StreamInfo`, MP4 and `stream_resolution` use the scaled size. `native` keeps

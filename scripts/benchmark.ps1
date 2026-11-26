@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Benchmark inicial de ClipCore (spec §14). Mide el coste del motor por fases:
-    A  sin ClipCore
+  Benchmark inicial de OtomachiClips (spec §14). Mide el coste del motor por fases:
+    A  sin OtomachiClips
     B  motor arrancado, replay parado (Ready, captura en pausa)
     C  replay activo (Capturing)
     D  replay activo + SaveReplay cada 10 s
@@ -20,7 +20,7 @@
 #>
 param(
     [int]$Seconds = 60,
-    [string]$Engine = "$PSScriptRoot\..\target\release\clipcore-engine.exe",
+    [string]$Engine = "$PSScriptRoot\..\target\release\otomachi-engine.exe",
     [string]$Source = "monitor:0",
     [string]$GameProcess = "",
     [string]$PresentMon = "",
@@ -39,11 +39,11 @@ if ($PresentMon) {
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $run = Join-Path $OutDir $stamp
 New-Item -ItemType Directory -Force $run | Out-Null
-$pipe = "\\.\pipe\clipcore-bench-$PID"
+$pipe = "\\.\pipe\otomachi-bench-$PID"
 $cores = [Environment]::ProcessorCount
 
 function Send-Ipc([string]$type, $body = $null) {
-    # Framing: u32 big-endian length + JSON (crates/clipcore-ipc).
+    # Framing: u32 big-endian length + JSON (crates/otomachi-ipc).
     $msgType = if ($null -eq $body) { $type } else { @{ $type = $body } }
     $json = @{ sequence_id = 1; message_type = $msgType } | ConvertTo-Json -Compress -Depth 5
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
@@ -152,7 +152,7 @@ try {
 
 $gpu = (Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) ($($_.DriverVersion))" }) -join '; '
 $report = @"
-# Benchmark ClipCore $stamp
+# Benchmark OtomachiClips $stamp
 
 - CPU: $((Get-CimInstance Win32_Processor).Name) ($cores hilos logicos)
 - GPU: $gpu

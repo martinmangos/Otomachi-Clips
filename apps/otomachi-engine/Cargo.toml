@@ -1,0 +1,42 @@
+[package]
+name = "otomachi-engine"
+description = "Capture engine process: video capture, encoding, audio, replay buffer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+otomachi-common = { path = "../../crates/otomachi-common" }
+otomachi-capture = { path = "../../crates/otomachi-capture" }
+otomachi-encoder = { path = "../../crates/otomachi-encoder" }
+otomachi-media = { path = "../../crates/otomachi-media" }
+otomachi-ipc = { path = "../../crates/otomachi-ipc" }
+otomachi-replay = { path = "../../crates/otomachi-replay" }
+otomachi-storage = { path = "../../crates/otomachi-storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+
+[target.'cfg(windows)'.dependencies]
+otomachi-audio = { path = "../../crates/otomachi-audio" }
+otomachi-capture-win = { path = "../../crates/otomachi-capture-win" }
+otomachi-encoder-win = { path = "../../crates/otomachi-encoder-win" }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

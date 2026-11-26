@@ -1,4 +1,4 @@
-# ClipCore — Rendimiento
+# OtomachiClips — Rendimiento
 
 ## Metodología (spec §14)
 
@@ -6,7 +6,7 @@ Script: `scripts/benchmark.ps1` (motor en release, con configuración, pipe y ca
 
 | Fase | Qué mide |
 |---|---|
-| A | Sistema sin ClipCore |
+| A | Sistema sin OtomachiClips |
 | B | Motor arrancado, replay parado (`Ready`, captura en pausa) |
 | C | Replay activo (`Capturing`) |
 | D | Replay activo + `SaveReplay` de 10 s cada 10 s |
@@ -15,7 +15,7 @@ Por fase: CPU del motor (% de la máquina completa, desde `TotalProcessorTime`),
 Con `-GameProcess <exe> -PresentMon <ruta>` también graba los frametimes del juego en cada fase (CSV de PresentMon).
 
 ```powershell
-cargo build --release -p clipcore-engine
+cargo build --release -p otomachi-engine
 .\scripts\benchmark.ps1 -Seconds 60
 # Como administrador (PresentMon lo exige, o pertenecer a "Performance Log Users"), con el juego abierto:
 .\scripts\benchmark.ps1 -Seconds 120 -GameProcess "juego.exe" -PresentMon ".\target\tools\PresentMon-2.6.0-x64.exe"
@@ -56,7 +56,7 @@ Válido:
 
 No válido (no comparar FPS entre fases):
 - En A y B el juego estuvo limitado a ~30 fps buena parte del tiempo (en A, del segundo 70 al 120 el 100 % de los frames tarda > 25 ms; 23–24 % en A/B frente a 4 % en C/D). Causa más probable: el juego sin foco o en menú. Por eso C sale "más rápido" que A.
-- En A, sin ClipCore, el motor Video Encode de la GPU ya estaba al 11.3 %: otro grabador (p. ej. NVIDIA Instant Replay o grabación en segundo plano de Xbox Game Bar) estaba activo y contamina la medida.
+- En A, sin OtomachiClips, el motor Video Encode de la GPU ya estaba al 11.3 %: otro grabador (p. ej. NVIDIA Instant Replay o grabación en segundo plano de Xbox Game Bar) estaba activo y contamina la medida.
 
 Para repetir: desactivar otros grabadores, misma escena estática (p. ej. modo Creativo quieto), `-StartDelay 15` y volver al juego antes de que empiece la fase A.
 

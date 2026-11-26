@@ -5,7 +5,7 @@
 
 ## Contexto
 
-ClipCore necesita un dashboard de escritorio para estado del motor, biblioteca de clips, ajustes y selección de fuentes. El motor ya es un proceso Rust independiente que se comunica por Named Pipes. La hipótesis inicial del proyecto mencionaba GPUI, pero no había una decisión cerrada ni una UI implementada.
+OtomachiClips necesita un dashboard de escritorio para estado del motor, biblioteca de clips, ajustes y selección de fuentes. El motor ya es un proceso Rust independiente que se comunica por Named Pipes. La hipótesis inicial del proyecto mencionaba GPUI, pero no había una decisión cerrada ni una UI implementada.
 
 ## Opciones consideradas
 
@@ -18,7 +18,7 @@ ClipCore necesita un dashboard de escritorio para estado del motor, biblioteca d
 
 ## Decisión
 
-Usar **Tauri 2** con una UI vanilla en HTML/CSS/JS servida desde `apps/clipcore-desktop/ui/`, sin Node ni bundler. Los comandos Tauri (`engine_status`, `save_replay`, etc.) actúan como adaptadores finos sobre el cliente IPC.
+Usar **Tauri 2** con una UI vanilla en HTML/CSS/JS servida desde `apps/otomachi-desktop/ui/`, sin Node ni bundler. Los comandos Tauri (`engine_status`, `save_replay`, etc.) actúan como adaptadores finos sobre el cliente IPC.
 
 ## Consecuencias
 

@@ -12,13 +12,13 @@ después de haber dejado el `.clip` a medias.
 - **Versión de esquema.** `PRAGMA user_version` guarda `SCHEMA_VERSION` (1).
   `migrate()` corre en una transacción: con `user_version = 0` crea la tabla y
   el índice `clips_created_at`; si la versión es mayor que la soportada,
-  `StorageManager::new` falla con un mensaje que pide actualizar ClipCore. Una
+  `StorageManager::new` falla con un mensaje que pide actualizar OtomachiClips. Una
   base anterior (v0 con la tabla) migra sin perder filas.
 - **Una sola forma de abrir.** Todas las consultas pasan por `open_db()`, que
   añade `busy_timeout` de 5 s: el motor y el dashboard usan conexiones
   separadas sobre el mismo fichero y un guardado puede coincidir con un
   refresco de la biblioteca.
-- **Espacio libre.** `clipcore_storage::free_space_bytes(dir)` usa
+- **Espacio libre.** `otomachi_storage::free_space_bytes(dir)` usa
   `GetDiskFreeSpaceExW` (bytes disponibles para el usuario) y devuelve `None`
   cuando no se puede saber. Antes de escribir, `ensure_clip_space()` compara el
   espacio con `required_clip_bytes()`: datos de los paquetes × copias

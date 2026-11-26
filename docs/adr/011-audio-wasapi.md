@@ -5,14 +5,14 @@
 
 ## Contexto
 
-M3 necesita audio del sistema (loopback) y del micrófono para acompañar al vídeo en los clips. `clipcore-audio` era un stub. Hay que fijar el modo de captura, el formato de muestra, el origen del reloj y el tratamiento del silencio antes de integrar nada en el engine.
+M3 necesita audio del sistema (loopback) y del micrófono para acompañar al vídeo en los clips. `otomachi-audio` era un stub. Hay que fijar el modo de captura, el formato de muestra, el origen del reloj y el tratamiento del silencio antes de integrar nada en el engine.
 
 ## Decisión
 
 1. **Modo compartido** (`AUDCLNT_SHAREMODE_SHARED`). El modo exclusivo bloquea el audio del usuario y exige formatos que el hardware acepte; no se usa.
 2. **Formato de salida siempre `f32` intercalado.**
    - Primero se pide `f32` estéreo 48 kHz con `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`.
-   - Si el dispositivo lo rechaza, se usa el formato del mix (`GetMixFormat`) y se convierte en CPU. Soportado: float 32, PCM 16 y PCM 32 (incluye 24 bits válidos en contenedor de 32). Otros formatos devuelven `ClipCoreError::Unsupported`.
+   - Si el dispositivo lo rechaza, se usa el formato del mix (`GetMixFormat`) y se convierte en CPU. Soportado: float 32, PCM 16 y PCM 32 (incluye 24 bits válidos en contenedor de 32). Otros formatos devuelven `OtomachiError::Unsupported`.
    - El formato real se expone en `AudioCapture::format()`.
 3. **Loopback.** `SystemLoopback` abre el endpoint de render por defecto con `AUDCLNT_STREAMFLAGS_LOOPBACK`. `Device(id)` decide el loopback por el flujo de datos del endpoint: render → loopback, capture → captura directa.
 4. **Hilo propio con modo evento** (`AUDCLNT_STREAMFLAGS_EVENTCALLBACK`). El hilo espera el evento con timeout de 100 ms para atender `stop()`. Todo el COM se crea y se usa en ese hilo. Los chunks viajan por un canal acotado (512); si el consumidor va lento, se descartan y se registra el número de descartes.

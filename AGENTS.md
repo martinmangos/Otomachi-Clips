@@ -1,4 +1,4 @@
-# ClipCore — Agent Quick Reference
+# OtomachiClips — Agent Quick Reference
 
 ## Objetivo central
 Aplicación nativa de escritorio (Windows) para captura de videojuegos con replay retroactivo, escrita en Rust.
@@ -8,10 +8,10 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
 cargo test --workspace                  # 331 tests unitarios + integración
 .\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests
-cargo build --release -p clipcore-engine -p clipcore-desktop
-cargo run -p clipcore-engine            # Motor + servidor IPC (autostart)
-cargo run -p clipcore-desktop           # Dashboard Tauri 2
-cd crates/clipcore-common && cargo test # Test por crate
+cargo build --release -p otomachi-engine -p otomachi-desktop
+cargo run -p otomachi-engine            # Motor + servidor IPC (autostart)
+cargo run -p otomachi-desktop           # Dashboard Tauri 2
+cd crates/otomachi-common && cargo test # Test por crate
 ```
 
 En esta máquina Rust no está en PATH por defecto:
@@ -22,9 +22,9 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
-- `apps/clipcore-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker).
-- `apps/clipcore-desktop/` — Dashboard Tauri 2: `src/main.rs` (comandos), `ui/` (HTML/CSS/JS).
-- `crates/clipcore-ipc/src/transport.rs` — Named Pipes async (Windows-only).
+- `apps/otomachi-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker).
+- `apps/otomachi-desktop/` — Dashboard Tauri 2: `src/main.rs` (comandos), `ui/` (HTML/CSS/JS).
+- `crates/otomachi-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.
 - `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
 
@@ -34,7 +34,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - **Pendiente:** firma de código, zero-copy GPU (`IMFDXGIDeviceManager`), verificar AMD/Intel/AV1, miniaturas y pantalla de diagnósticos.
 
 ## Contratos que no deben romperse sin versionar
-- Serialización Serde de mensajes IPC (`clipcore-ipc`) y framing `[u32 BE][JSON]`.
+- Serialización Serde de mensajes IPC (`otomachi-ipc`) y framing `[u32 BE][JSON]`.
 - Nombres y transiciones de `EngineState` (`as_str()` es parte de la UI).
 - Contrato de `ReplayBuffer::append()` y `snapshot()`.
 - `Capture` / `Encoder` / `Muxer` traits.
@@ -49,7 +49,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Limitaciones conocidas
 - Pipeline real por defecto (WGC + H.264 por MFT con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
-- `clipcore-audio` captura WASAPI loopback y muxea a AAC en MP4; pendiente audio por proceso y reconexión de endpoint al desenchufar.
+- `otomachi-audio` captura WASAPI loopback y muxea a AAC en MP4; pendiente audio por proceso y reconexión de endpoint al desenchufar.
 - Sin fallback DXGI Desktop Duplication.
 
 ## Documentos detallados

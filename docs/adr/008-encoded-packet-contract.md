@@ -8,8 +8,8 @@
 Para M2 (H.264 con Media Foundation) el encoder tiene que producir paquetes que el `ReplayBuffer` y el muxer MP4 puedan usar. El trait actual tiene esta forma:
 
 ```rust
-async fn encode_frame(&mut self, frame: CapturedFrame) -> Result<Vec<u8>, ClipCoreError>;
-async fn flush(&mut self) -> Result<Vec<Vec<u8>>, ClipCoreError>;
+async fn encode_frame(&mut self, frame: CapturedFrame) -> Result<Vec<u8>, OtomachiError>;
+async fn flush(&mut self) -> Result<Vec<Vec<u8>>, OtomachiError>;
 ```
 
 Tiene tres carencias:
@@ -23,7 +23,7 @@ Además, la base de tiempo de `CompressedPacket::pts` es ambigua: el doc dice "e
 ## Decisión
 
 1. **No se modifica el trait `Encoder` existente.** Es un contrato estable según `AGENTS.md`.
-2. Se añade en `clipcore-encoder`, como API aditiva:
+2. Se añade en `otomachi-encoder`, como API aditiva:
 
    ```rust
    pub struct EncodedPacket {
@@ -35,13 +35,13 @@ Además, la base de tiempo de `CompressedPacket::pts` es ambigua: el doc dice "e
 
    #[async_trait]
    pub trait VideoEncoder: Send {
-       async fn encode(&mut self, frame: CapturedFrame) -> Result<Vec<EncodedPacket>, ClipCoreError>;
-       async fn drain(&mut self) -> Result<Vec<EncodedPacket>, ClipCoreError>;
+       async fn encode(&mut self, frame: CapturedFrame) -> Result<Vec<EncodedPacket>, OtomachiError>;
+       async fn drain(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError>;
        fn codec_config(&self) -> Option<&[u8]>; // SPS/PPS, si está disponible
    }
    ```
 
-3. **Base de tiempo única: nanosegundos** en todo el pipeline (`FrameMeta::pts`, `EncodedPacket::pts_ns`, `CompressedPacket::pts`). La conversión a las unidades de 100 ns de Media Foundation (`hnsSampleTime`) se hace solo dentro de `clipcore-encoder-win` y del muxer.
+3. **Base de tiempo única: nanosegundos** en todo el pipeline (`FrameMeta::pts`, `EncodedPacket::pts_ns`, `CompressedPacket::pts`). La conversión a las unidades de 100 ns de Media Foundation (`hnsSampleTime`) se hace solo dentro de `otomachi-encoder-win` y del muxer.
    **Nota (2026-11-23, fix CFR):** la unidad (ns) no cambia, pero la semántica del PTS del pipeline real sí se precisa: es **CFR**, es decir `pts_ns = slot * 1e9 / fps` con `slot` entero estrictamente creciente (no el instante real de captura). El jitter de WGC ya no llega al encoder ni al `stts`. Ver "Timestamps" en `docs/ARCHITECTURE.md`.
 4. El clip exportado debe empezar en keyframe. El guardado recorta el snapshot hasta el primer keyframe; el encoder fuerza un IDR cada `target_fps` frames (GOP de 1 s).
 

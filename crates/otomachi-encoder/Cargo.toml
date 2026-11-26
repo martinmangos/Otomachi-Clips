@@ -1,0 +1,20 @@
+[package]
+name = "otomachi-encoder"
+description = "Abstract encoder trait and encoding pipeline."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+otomachi-common = { path = "../otomachi-common" }
+otomachi-capture = { path = "../otomachi-capture" }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

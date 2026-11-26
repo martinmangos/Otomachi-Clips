@@ -6,7 +6,7 @@ and (RTX 40+, RX 7000+, Arc) AV1, which give smaller clips at equal quality.
 
 ## Decision
 - One Media Foundation backend for all vendors: `MfVideoEncoder` (alias
-  `MfH264Encoder`) takes `EncoderSettings.codec: clipcore_common::Codec`
+  `MfH264Encoder`) takes `EncoderSettings.codec: otomachi_common::Codec`
   (`h264` default, `hevc`, `av1`; serde lowercase). The same enumeration,
   async-unlock and event-driven code path serves every vendor MFT
   (`list_video_encoders(codec)`). Input stays NV12 from the CPU conversion.
@@ -14,7 +14,7 @@ and (RTX 40+, RX 7000+, Arc) AV1, which give smaller clips at equal quality.
   for the same result; MF already reaches all three vendors' hardware. Revisit
   only if MF limits (rate-control control, latency, zero-copy D3D input) bite.
 - Only H.264 has a software fallback (Microsoft MFT). HEVC/AV1 without a
-  hardware MFT fail with `ClipCoreError::Unsupported`. Note: this PC also lists
+  hardware MFT fail with `OtomachiError::Unsupported`. Note: this PC also lists
   `HEVCVideoExtensionEncoder` (software, from the HEVC Video Extensions); it is
   deliberately not used.
 - Profiles: H.264 Main, HEVC Main (8-bit 4:2:0), AV1 Main (8-bit 4:2:0),
@@ -25,7 +25,7 @@ and (RTX 40+, RX 7000+, Arc) AV1, which give smaller clips at equal quality.
 - Codec config: `MF_MT_MPEG_SEQUENCE_HEADER` of the output type; fallback the
   in-band parameter sets / sequence header of the first keyframe. HEVC =
   VPS+SPS+PPS Annex-B; AV1 = sequence header OBU.
-- MP4 (`clipcore-media`): `Mp4Writer::new_with_codec(codec)`; `new` stays
+- MP4 (`otomachi-media`): `Mp4Writer::new_with_codec(codec)`; `new` stays
   H.264. HEVC: `hvc1` + `hvcC` (profile/tier/level/compat/constraint flags,
   chroma format and bit depth parsed from the SPS; VPS/SPS/PPS arrays complete;
   4-byte lengths; VPS/SPS/PPS/AUD removed from samples). AV1: `av01` + `av1C`

@@ -1,4 +1,4 @@
-# Technology Assessment — ClipCore (M0)
+# Technology Assessment — OtomachiClips (M0)
 
 **Fecha:** 2026-11-22  
 **Estado:** Provisional, requiere validación en Windows real.

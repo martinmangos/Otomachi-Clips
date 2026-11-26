@@ -21,7 +21,7 @@ Banco de pruebas temporal: `WgcCapture` con ruta GPU, `next_frame` en bucle dura
 - Si no se fija `MinUpdateInterval`, WGC se limita a ~60 fps en esta versión de Windows. Para pasar de 60 hace falta la API.
 - Con un intervalo mínimo de medio frame, WGC entrega cada vblank que cumple el mínimo: a 60 da 72 (una de cada dos a 143 Hz) y a 120 da el refresco completo.
 - Chrome no es una fuente fiable: con una página `requestAnimationFrame` su contador marcó 91,7 fps y después dejó de registrar. La ventana no tenía el foco, así que probablemente Chrome la consideró ocluida y la limitó. Durante esa prueba WGC dio 43 fps con huecos de hasta 532 ms.
-- Engine real (`clipcore-engine.exe` con config temporal, la misma fuente, 1-2 líneas de stats de 60 s):
+- Engine real (`otomachi-engine.exe` con config temporal, la misma fuente, 1-2 líneas de stats de 60 s):
   - 60 fps, 16 Mbps: `captured 71.2, encoded 59.9, repeated 0.2, dropped 11.6, slow 0`. Correcto.
   - 120 fps, 32 Mbps, pool de 2: `captured 132.1/128.8, encoded 117.0/116.2, repeated 0.5/0.6, dropped 15.6/13.2, slow 0`. CPU del engine: 14,8 s en 132 s (~11 % de un núcleo).
   - 120 fps, pool de 4 (cambio temporal, revertido): `captured 132.7/129.4, encoded 120.8/120.9, repeated 6.6/8.0, dropped 18.5/16.5, slow 0`.
@@ -34,15 +34,15 @@ Banco de pruebas temporal: `WgcCapture` con ruta GPU, `next_frame` en bucle dura
 4. WGC entrega ~130 de 144 posibles con la GPU al 100 %, incluso sin el engine (banco: 130,3). Es pérdida de vblanks en DWM y el pipeline debe tolerarla con repeticiones exactas.
 
 ## Decisión (plan por orden)
-1. **Pacer robusto a 120** (`apps/clipcore-engine/src/pipeline.rs`: `FramePacer`, el bucle de `run`, `repeat_timeout`):
+1. **Pacer robusto a 120** (`apps/otomachi-engine/src/pipeline.rs`: `FramePacer`, el bucle de `run`, `repeat_timeout`):
    - La repetición usa el pts del hueco (`due`), no el reloj, para que nunca mueva la rejilla.
    - El margen de repetición pasa a `max(interval/2, 1,5 × periodo de refresco)`, unos 10 ms a 143 Hz.
    - Contador nuevo `skipped_slots` en `PipelineStats` y en la línea de stats.
    - Test: fuente a 143,9 Hz con un 10 % de vblanks perdidos y de 0 a 7 ms de jitter de entrega debe dar entre 119,5 y 120,5 frames/s, con repeticiones solo en los huecos reales.
-2. **Pool de WGC de 2 a 4** (`crates/clipcore-capture-win/src/lib.rs`: `CreateFreeThreaded` y `Recreate`). Medido: elimina los huecos perdidos. Cuesta 2 texturas BGRA más (16 MB de VRAM).
+2. **Pool de WGC de 2 a 4** (`crates/otomachi-capture-win/src/lib.rs`: `CreateFreeThreaded` y `Recreate`). Medido: elimina los huecos perdidos. Cuesta 2 texturas BGRA más (16 MB de VRAM).
 3. **Valor 120 permitido**:
    - `strict_fps` en `service.rs` pasa a aceptar 30, 60 o 120, y el texto del error cambia con él.
-   - Se añade `<option value="120">` en `apps/clipcore-desktop/ui/index.html`.
+   - Se añade `<option value="120">` en `apps/otomachi-desktop/ui/index.html`.
    - `EngineConfig::validate` ya admite 1-240. `SettingsPatch.fps` y `Reconfigure.fps` son `u32`: **no cambia el esquema serde ni hace falta versionar**. Solo amplía los valores aceptados. Un desktop nuevo con un engine viejo recibe un error de validación claro, y se distribuyen juntos.
    - Sin preset nuevo: 120 es "personalizado". Si se quiere, puede añadirse "alta" a (120, 40 000) más adelante.
 4. **Encoder**:
@@ -77,7 +77,7 @@ A 60 fps no debe haber regresión: `encoded 59,9-60,1` y `repeated ≤ 1`.
 ## Implementación y medición (2026-11-26)
 - Pacer: la repetición usa el pts del hueco (`due`); margen `max(interval/2, 1,5 × periodo de refresco)` (`repeat_slack_ns`, refresco de `display_refresh_hz()` con 60 Hz por defecto); la rejilla tolera un frame hasta medio intervalo pasado `next` sin saltar un hueco (se estampa con `due`); un frame real que llega tarde tras una repetición se descarta en vez de codificarse (el vídeo nunca adelanta al tiempo real). Contador `skipped_slots` en la línea de stats. Test: fuente 143,9 Hz, 10 % de vblanks perdidos, 0-7 ms de jitter da 119,5-120,5 fps y 0 huecos saltados.
 - Pool de WGC 2 a 4; `strict_fps` acepta 30/60/120; opción 120 en la UI. Sin cambios serde/IPC.
-- Fuente de pruebas: `crates/clipcore-capture-win/examples/flip_source.rs` (ver `tests/performance/README.md`). Debe llevar carga de GPU (por defecto 100 clears a pantalla completa por frame): con la GPU casi ociosa los relojes bajan, el encode se alarga y WGC entrega solo ~108 fps incluso con el pacer antiguo.
+- Fuente de pruebas: `crates/otomachi-capture-win/examples/flip_source.rs` (ver `tests/performance/README.md`). Debe llevar carga de GPU (por defecto 100 clears a pantalla completa por frame): con la GPU casi ociosa los relojes bajan, el encode se alarga y WGC entrega solo ~108 fps incluso con el pacer antiguo.
 - 120 fps, 32 Mbps, GPU path, fuente a 143 Hz, 5 líneas de 60 s: captured 143,5-143,9, encoded 119,8-120,0, repeated 0,0, slow 0, skipped_slots 0,23 en la primera línea (arranque: creación del encoder) y 0,00 en las demás. Pacer antiguo en la misma fuente: encoded 119,8 y repeated 0,0 (el cambio al pacer nuevo no empeora; protege los casos con vblanks perdidos).
 - 60 fps, 16 Mbps: captured 65,0-65,2, encoded 59,9-60,0, repeated 0,6-0,7, slow 0, skipped 0 tras el arranque.
 - Clip de 60 s a 120 fps (ffprobe): `r_frame_rate=120/1`, 7126 frames en 59,383 s (= 120,0 fps exactos), audio AAC 59,347 s (diferencia 36 ms). A 60 fps: 3554 frames en 59,233 s, audio 59,177 s (56 ms). La diferencia no crece con el fps ni indica deriva (0,06 %); es la cola del audio al guardar (el último chunk WASAPI llega después del último frame). Sin la deriva de 0,4 s supuesta.

@@ -5,7 +5,7 @@
 
 ## Contexto
 
-El motor (`clipcore-engine`) y el dashboard (`clipcore-desktop`) son procesos separados. El motor debe seguir capturando aunque la UI se cierre, y la UI necesita consultar estado y enviar comandos con baja latencia. El protocolo ya estaba definido como mensajes Serde, pero faltaba elegir el transporte.
+El motor (`otomachi-engine`) y el dashboard (`otomachi-desktop`) son procesos separados. El motor debe seguir capturando aunque la UI se cierre, y la UI necesita consultar estado y enviar comandos con baja latencia. El protocolo ya estaba definido como mensajes Serde, pero faltaba elegir el transporte.
 
 ## Opciones consideradas
 
@@ -24,7 +24,7 @@ Usar **Named Pipes de Windows** mediante `tokio::net::windows::named_pipe`, con 
 [4 bytes big-endian: longitud][JSON UTF-8]
 ```
 
-- Pipe por defecto: `\\.\pipe\clipcore-engine`.
+- Pipe por defecto: `\\.\pipe\otomachi-engine`.
 - Límite de frame: 16 MiB (`MAX_FRAME_LEN`).
 - Servidor con instancias exclusivas (`first_pipe_instance`) y una tarea por conexión.
 - Conexiones persistentes en el servidor; el cliente usa `one_shot()` para peticiones puntuales.
@@ -33,7 +33,7 @@ Usar **Named Pipes de Windows** mediante `tokio::net::windows::named_pipe`, con 
 ## Consecuencias
 
 - No hay puertos ni configuración de firewall.
-- El transporte queda aislado en `clipcore-ipc::transport` y es Windows-only; el resto del workspace sigue compilando en otras plataformas.
+- El transporte queda aislado en `otomachi-ipc::transport` y es Windows-only; el resto del workspace sigue compilando en otras plataformas.
 - JSON es suficiente para mensajes de control (estado, configuración, guardar clip); los frames de video nunca cruzan el pipe.
 - El framing y el límite de tamaño evitan lecturas ilimitadas ante headers corruptos.
 - Si en el futuro se necesita streaming de video entre procesos, se evaluará memoria compartida o un pipe dedicado, no este canal de control.

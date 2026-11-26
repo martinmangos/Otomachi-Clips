@@ -1,4 +1,4 @@
-# ClipCore
+# OtomachiClips
 
 Aplicación nativa de escritorio para Windows que captura gameplay de forma continua y guarda los últimos N segundos con un solo atajo (replay retroactivo).
 
@@ -30,16 +30,16 @@ cargo check --workspace
 # Tests (incluye Named Pipes reales y flujo engine → guardar clip)
 cargo test --workspace
 
-# Terminal 1: motor de captura (escucha en \\.\pipe\clipcore-engine)
-cargo run -p clipcore-engine
+# Terminal 1: motor de captura (escucha en \\.\pipe\otomachi-engine)
+cargo run -p otomachi-engine
 
 # Terminal 2: dashboard
-cargo run -p clipcore-desktop
+cargo run -p otomachi-desktop
 ```
 
 El motor arranca la captura automáticamente. El dashboard se conecta por el pipe, muestra el estado del buffer y permite guardar clips.
 
-Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `clipcore-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa **Detener motor** en Ajustes o **Detener motor y salir** en el icono de la bandeja del sistema. Cerrar la ventana (X) la oculta en la bandeja; para salir usa el menú de la bandeja.
+Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `otomachi-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa **Detener motor** en Ajustes o **Detener motor y salir** en el icono de la bandeja del sistema. Cerrar la ventana (X) la oculta en la bandeja; para salir usa el menú de la bandeja.
 
 ## Instalador
 
@@ -49,15 +49,15 @@ Genera un instalador NSIS para Windows con el dashboard y el motor (sidecar):
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
-El script compila el motor en release, lo copia a `apps/clipcore-desktop/binaries/` con el nombre que exige Tauri, instala `tauri-cli ^2` si falta (tarda varios minutos la primera vez) y ejecuta `cargo tauri build --bundles nsis` con `apps/clipcore-desktop/tauri.installer.conf.json`. El resultado se copia a `dist/ClipCore_<versión>_x64-setup.exe`.
+El script compila el motor en release, lo copia a `apps/otomachi-desktop/binaries/` con el nombre que exige Tauri, instala `tauri-cli ^2` si falta (tarda varios minutos la primera vez) y ejecuta `cargo tauri build --bundles nsis` con `apps/otomachi-desktop/tauri.installer.conf.json`. El resultado se copia a `dist/OtomachiClips_<versión>_x64-setup.exe`.
 
 Detalles:
 
-- **Instalación por usuario:** no pide administrador; se instala en `%LOCALAPPDATA%\ClipCore`.
+- **Instalación por usuario:** no pide administrador; se instala en `%LOCALAPPDATA%\OtomachiClips`.
 - **WebView2:** si falta el runtime, el instalador lo descarga (modo `downloadBootstrapper`).
 - **Primera build:** Tauri descarga NSIS automáticamente; requiere conexión.
 - **Sin firma de código:** Windows SmartScreen puede avisar al ejecutar el instalador.
-- **Motor:** el instalador deja `clipcore-engine.exe` junto a `ClipCore.exe`. Una build de `cargo tauri build` sin el overlay `tauri.installer.conf.json` genera un instalador **sin motor**; usa siempre el script.
+- **Motor:** el instalador deja `otomachi-engine.exe` junto a `OtomachiClips.exe`. Una build de `cargo tauri build` sin el overlay `tauri.installer.conf.json` genera un instalador **sin motor**; usa siempre el script.
 - **Autoarranque con Windows:** configurable con un toggle en los Ajustes del dashboard (escribe en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 - **Pendiente:** firma de código.
 - El hotkey global ya no forma parte de M10 (ver AGENTS.md).
@@ -65,31 +65,31 @@ Detalles:
 ### Opciones del motor
 
 ```text
---pipe <NAME>         Named Pipe name (default: \\.\pipe\clipcore-engine)
---output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\ClipCore)
+--pipe <NAME>         Named Pipe name (default: \\.\pipe\otomachi-engine)
+--output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\OtomachiClips)
 --no-autostart        Do not start replay capture on launch
 --source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)
 --simulated           Use the simulated packet ticker (no real capture/encode)
---config <PATH>       Engine config file (default: %APPDATA%\ClipCore\config.toml)
+--config <PATH>       Engine config file (default: %APPDATA%\OtomachiClips\config.toml)
 ```
 
 Variables de entorno del dashboard:
 
-- `CLIPCORE_PIPE` — pipe alternativo.
-- `CLIPCORE_DB` — ruta alternativa a `clips.db`.
-- `CLIPCORE_CONFIG` — ruta del `config.toml` que se muestra en Ajustes (si el motor usa `--config`).
+- `OTOMACHI_PIPE` — pipe alternativo.
+- `OTOMACHI_DB` — ruta alternativa a `clips.db`.
+- `OTOMACHI_CONFIG` — ruta del `config.toml` que se muestra en Ajustes (si el motor usa `--config`).
 
 ### Configuración persistente
 
 El motor lee `config.toml` al arrancar. Prioridad: CLI > archivo > valores por defecto. Los cambios de fps, bitrate y fuente hechos desde el dashboard se guardan en ese archivo, así que sobreviven a un reinicio. Si el archivo no es válido, se renombra a `config.toml.bak` y el motor arranca con los valores por defecto. Detalle en `docs/adr/014-persistent-config.md`.
 
-El motor escribe su log en `logs\engine.log` junto al `config.toml` (por defecto `%APPDATA%\ClipCore\logs\engine.log`); el log de la ejecución anterior queda como `engine.log.1`.
+El motor escribe su log en `logs\engine.log` junto al `config.toml` (por defecto `%APPDATA%\OtomachiClips\logs\engine.log`); el log de la ejecución anterior queda como `engine.log.1`.
 
 Ejemplo real (salida del motor tras `Reconfigure` 30/9000 y `SetSource window:desktop`):
 
 ```toml
-# ClipCore engine configuration.
-# Written by clipcore-engine when settings change over IPC; comments are not kept.
+# OtomachiClips engine configuration.
+# Written by otomachi-engine when settings change over IPC; comments are not kept.
 
 replay_duration_seconds = 60
 replay_mode = "Auto"
@@ -111,11 +111,11 @@ El códec de vídeo (`video_codec = "h264" | "hevc" | "av1"`, por defecto `h264`
 
 ## Qué funciona hoy
 
-- Buffer circular con índice temporal, evicción FIFO/edad y snapshots (`clipcore-replay`).
-- Protocolo IPC tipado con framing y errores (`clipcore-ipc`).
-- Transporte real sobre Named Pipes de Windows con servidor y cliente async (`clipcore-ipc::transport`).
-- Motor con máquina de estados, pipeline real WGC + H.264 (o ticker simulado con `--simulated`), guardado de clips y SQLite (`clipcore-engine`).
-- Dashboard Tauri 2 con estado en vivo, buffer, guardado, biblioteca, ajustes y fuentes (`clipcore-desktop`).
+- Buffer circular con índice temporal, evicción FIFO/edad y snapshots (`otomachi-replay`).
+- Protocolo IPC tipado con framing y errores (`otomachi-ipc`).
+- Transporte real sobre Named Pipes de Windows con servidor y cliente async (`otomachi-ipc::transport`).
+- Motor con máquina de estados, pipeline real WGC + H.264 (o ticker simulado con `--simulated`), guardado de clips y SQLite (`otomachi-engine`).
+- Dashboard Tauri 2 con estado en vivo, buffer, guardado, biblioteca, ajustes y fuentes (`otomachi-desktop`).
 - 181 tests pasando en Windows (`cargo test --workspace`).
 
 ## Limitaciones actuales
@@ -131,21 +131,21 @@ El códec de vídeo (`video_codec = "h264" | "hevc" | "av1"`, por defecto `h264`
 
 ```
 apps/
-  clipcore-engine/     Motor + servidor IPC (binario)
-  clipcore-desktop/    Dashboard Tauri 2 (binario)
+  otomachi-engine/     Motor + servidor IPC (binario)
+  otomachi-desktop/    Dashboard Tauri 2 (binario)
 crates/
-  clipcore-common/     Tipos, estado, config, errores
-  clipcore-replay/     Buffer circular + snapshots
-  clipcore-ipc/        Protocolo + transporte Named Pipe
-  clipcore-capture/    Trait Capture + Mock
-  clipcore-encoder/    Trait Encoder + Mock
-  clipcore-media/      Trait Muxer + Mock
-  clipcore-storage/    SQLite + rutas por defecto
-  clipcore-performance/Governor (re-export)
-  clipcore-ui-components/Temas y colores
-  clipcore-capture-win/ Windows Graphics Capture (M1)
-  clipcore-encoder-win/ Media Foundation H.264 (M2)
-  clipcore-audio/      WASAPI (stub, M3)
+  otomachi-common/     Tipos, estado, config, errores
+  otomachi-replay/     Buffer circular + snapshots
+  otomachi-ipc/        Protocolo + transporte Named Pipe
+  otomachi-capture/    Trait Capture + Mock
+  otomachi-encoder/    Trait Encoder + Mock
+  otomachi-media/      Trait Muxer + Mock
+  otomachi-storage/    SQLite + rutas por defecto
+  otomachi-performance/Governor (re-export)
+  otomachi-ui-components/Temas y colores
+  otomachi-capture-win/ Windows Graphics Capture (M1)
+  otomachi-encoder-win/ Media Foundation H.264 (M2)
+  otomachi-audio/      WASAPI (stub, M3)
 docs/                  Arquitectura, ADRs, estado
 ```
 

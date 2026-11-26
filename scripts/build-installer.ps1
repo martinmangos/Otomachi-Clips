@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Genera el instalador NSIS de ClipCore (dashboard + motor como sidecar).
+    Genera el instalador NSIS de OtomachiClips (dashboard + motor como sidecar).
 
 .DESCRIPTION
-    1. Compila clipcore-engine en release.
-    2. Copia el binario a apps/clipcore-desktop/binaries/clipcore-engine-x86_64-pc-windows-msvc.exe
+    1. Compila otomachi-engine en release.
+    2. Copia el binario a apps/otomachi-desktop/binaries/otomachi-engine-x86_64-pc-windows-msvc.exe
        (nombre exigido por Tauri para `externalBin`).
     3. Comprueba `cargo tauri`; si no existe, lo instala con `cargo install tauri-cli --version "^2" --locked`.
     4. Ejecuta `cargo tauri build --bundles nsis` con el overlay tauri.installer.conf.json.
@@ -23,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 
 $Root        = Split-Path -Parent $PSScriptRoot
 $Triple      = 'x86_64-pc-windows-msvc'
-$DesktopDir  = Join-Path $Root 'apps\clipcore-desktop'
+$DesktopDir  = Join-Path $Root 'apps\otomachi-desktop'
 $BinariesDir = Join-Path $DesktopDir 'binaries'
 $Overlay     = Join-Path $DesktopDir 'tauri.installer.conf.json'
 $NsisDir     = Join-Path $Root 'target\release\bundle\nsis'
@@ -40,15 +40,15 @@ function Assert-Exit([string]$Step) {
 
 Push-Location $Root
 try {
-    Write-Host '==> [1/5] Compilando clipcore-engine (release)'
-    cargo build --release -p clipcore-engine
-    Assert-Exit 'cargo build --release -p clipcore-engine'
+    Write-Host '==> [1/5] Compilando otomachi-engine (release)'
+    cargo build --release -p otomachi-engine
+    Assert-Exit 'cargo build --release -p otomachi-engine'
 
-    Write-Host '==> [2/5] Copiando sidecar a apps\clipcore-desktop\binaries'
-    $EngineExe = Join-Path $Root 'target\release\clipcore-engine.exe'
+    Write-Host '==> [2/5] Copiando sidecar a apps\otomachi-desktop\binaries'
+    $EngineExe = Join-Path $Root 'target\release\otomachi-engine.exe'
     if (-not (Test-Path $EngineExe)) { throw "No existe $EngineExe tras la compilación" }
     New-Item -ItemType Directory -Force -Path $BinariesDir | Out-Null
-    $Sidecar = Join-Path $BinariesDir "clipcore-engine-$Triple.exe"
+    $Sidecar = Join-Path $BinariesDir "otomachi-engine-$Triple.exe"
     Copy-Item -Force -Path $EngineExe -Destination $Sidecar
     Write-Host "    $Sidecar ($([math]::Round((Get-Item $Sidecar).Length / 1MB, 2)) MB)"
 

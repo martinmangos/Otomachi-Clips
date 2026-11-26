@@ -19,12 +19,12 @@ Restricciones que vienen de decisiones previas:
 
 ## Decisión
 
-1. **Encoder AAC en Media Foundation** (`clipcore-encoder-win::AacEncoder`, módulo `aac.rs`). Usa el MFT "AAC Encoder" (MFT síncrono, `MFTEnumEx` con `MFT_CATEGORY_AUDIO_ENCODER`).
+1. **Encoder AAC en Media Foundation** (`otomachi-encoder-win::AacEncoder`, módulo `aac.rs`). Usa el MFT "AAC Encoder" (MFT síncrono, `MFTEnumEx` con `MFT_CATEGORY_AUDIO_ENCODER`).
    - Entrada: PCM f32 si el MFT lo acepta; si no, PCM i16 (conversión con clamp). Se prueba float primero.
    - Salida: AAC-LC crudo (sin ADTS, `MF_MT_AAC_PAYLOAD_TYPE = 0`), 160 kbit/s, una trama por 1024 muestras.
    - El MFT no se usa para los timestamps: la trama `k` empieza en `base + k·1024` muestras, donde `base` es el `pts_ns` de la primera llamada. El llamante debe entregar entrada contigua.
    - AudioSpecificConfig: `MF_MT_USER_DATA` del tipo de salida negociado, sin el prefijo fijo de 12 bytes de HEAACWAVEINFO. Si el blob no existe, se construye el ASC de AAC-LC (`aac_lc_asc`). Para 48 kHz estéreo es `0x11 0x90`.
-2. **Tipo compartido** `EncodedAudioPacket { pts_ns, duration, data }` en `clipcore-encoder` (crate de contratos, igual que `EncodedPacket`, ADR-008).
+2. **Tipo compartido** `EncodedAudioPacket { pts_ns, duration, data }` en `otomachi-encoder` (crate de contratos, igual que `EncodedPacket`, ADR-008).
 3. **Pista de audio en `Mp4Writer`** (aditiva):
    - `add_audio_track(AudioTrackConfig)` antes de la primera muestra de vídeo; `write_audio_sample(data, pts_ns, duration)`.
    - Pista `soun` con `smhd`, `mp4a` + `esds` (ASC), `mdhd` con timescale = sample rate, sin `stss` (todas las tramas AAC son sync). `mvhd.next_track_ID = 3`.
@@ -32,9 +32,9 @@ Restricciones que vienen de decisiones previas:
    - **Origen común:** el timeline del MP4 empieza en la primera muestra de vídeo. El audio debe tener `pts >= origen` y se escribe después de la primera muestra de vídeo.
    - Sin audio, el MP4 es byte a byte igual al de antes (los tests de `mp4.rs` siguen pasando sin cambios).
 4. **Origen común en el engine** (ver `ARCHITECTURE.md`, "Timestamps"):
-   - El instante del primer frame de vídeo (`Instant` de WGC) se convierte al reloj QPC de los chunks de audio: `qpc_now − edad_del_frame`. El dominio de QPC lo expone `clipcore_audio::qpc_now_ns()`.
+   - El instante del primer frame de vídeo (`Instant` de WGC) se convierte al reloj QPC de los chunks de audio: `qpc_now − edad_del_frame`. El dominio de QPC lo expone `otomachi_audio::qpc_now_ns()`.
    - El hilo de audio espera a que el origen exista, así no pierde chunks anteriores (quedan en el canal) y se recortan los que son anteriores al origen.
-5. **Silencio y huecos** (`apps/clipcore-engine/src/audio.rs::AudioTimeline`, puro y testeado):
+5. **Silencio y huecos** (`apps/otomachi-engine/src/audio.rs::AudioTimeline`, puro y testeado):
    - Un bloque que llega más de **un frame AAC (1024 muestras, ~21 ms)** después de la posición del timeline recibe silencio por la diferencia.
    - Un bloque que llega como mucho un frame tarde se acepta; el retraso acumulado se corrige con silencio cuando supera un frame, así que el desfase queda acotado.
    - Un bloque que empieza antes de la posición se recorta por el solapamiento (el audio nunca se adelanta al vídeo).

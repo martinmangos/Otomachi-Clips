@@ -26,7 +26,7 @@ de dónde venía el clip.
 - **Sonido.** `PlaySoundW` con `SystemAsterisk` (ok) o `SystemExclamation`
   (error), `SND_ASYNC`, para no bloquear el sondeo.
 - **Preferencias.** `ui-prefs.txt` junto a la configuración del motor
-  (`CLIPCORE_CONFIG` o la ruta por defecto) con `overlay=` y `sound=`, ambos
+  (`OTOMACHI_CONFIG` o la ruta por defecto) con `overlay=` y `sound=`, ambos
   `true` por defecto. Las edita Ajustes → General; las lee la bandeja en Rust.
   No pasan por el motor: comandos `get_ui_prefs` / `set_ui_prefs`.
 - **Selector de carpeta.** `SHBrowseForFolderW` (apartamento COM, ventana

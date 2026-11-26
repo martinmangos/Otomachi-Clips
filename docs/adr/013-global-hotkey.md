@@ -9,7 +9,7 @@
 
 ## Decisión
 
-1. **El hotkey vive en `clipcore-engine`** (`src/hotkey.rs`, Windows). Usa `RegisterHotKey` con ventana NULL en un hilo dedicado: el sistema entrega `WM_HOTKEY` a la cola de mensajes de ese hilo y `GetMessageW` lo bombea. No hace falta ventana oculta.
+1. **El hotkey vive en `otomachi-engine`** (`src/hotkey.rs`, Windows). Usa `RegisterHotKey` con ventana NULL en un hilo dedicado: el sistema entrega `WM_HOTKEY` a la cola de mensajes de ese hilo y `GetMessageW` lo bombea. No hace falta ventana oculta.
 2. **Combinación:** `EngineConfig::hotkey_save` (por defecto `Ctrl+Shift+F9`), sobrescribible con `--hotkey <COMBO>`; `--no-hotkey` lo desactiva. Formato: modificadores `Ctrl`/`Shift`/`Alt`/`Win` sin repetir, más exactamente una tecla `A`-`Z`, `0`-`9` o `F1`-`F24`. Se exige al menos un modificador para no secuestrar una tecla suelta. Siempre se añade `MOD_NOREPEAT`.
 3. **Acción:** cada pulsación llama a `save_replay("hotkey", replay_duration_seconds)` del mismo `EngineService` que usa IPC. Debounce de 1 s y sonido `MB_OK` tras guardar con éxito.
 4. **Fallo no fatal:** si la combinación es inválida o ya está registrada (por otra aplicación o por otro registro), se emite `warn!` con el motivo y el motor sigue sin hotkey.

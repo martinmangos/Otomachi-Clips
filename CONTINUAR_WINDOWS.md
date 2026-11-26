@@ -1,4 +1,4 @@
-# 🪟 ClipCore — Continuar en Windows
+# 🪟 OtomachiClips — Continuar en Windows
 
 **Fecha de documentación:** 2026-11-23
 
@@ -43,37 +43,37 @@ cargo check --workspace --all-targets
 cargo test --workspace
 
 # Terminal 1: motor de captura
-cargo run -p clipcore-engine
+cargo run -p otomachi-engine
 
 # Terminal 2: dashboard
-cargo run -p clipcore-desktop
+cargo run -p otomachi-desktop
 ```
 
-El motor escucha en `\\.\pipe\clipcore-engine` y arranca la captura simulada automáticamente. El dashboard se conecta al pipe, consulta el estado cada 1.5 s y permite guardar clips.
+El motor escucha en `\\.\pipe\otomachi-engine` y arranca la captura simulada automáticamente. El dashboard se conecta al pipe, consulta el estado cada 1.5 s y permite guardar clips.
 
 ### Opciones del motor
 
 ```text
---pipe <NAME>         Named Pipe name (default: \\.\pipe\clipcore-engine)
---output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\ClipCore)
+--pipe <NAME>         Named Pipe name (default: \\.\pipe\otomachi-engine)
+--output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\OtomachiClips)
 --no-autostart        Do not start replay capture on launch
 ```
 
 ### Variables de entorno del dashboard
 
-- `CLIPCORE_PIPE` — pipe alternativo.
-- `CLIPCORE_DB` — ruta alternativa a `clips.db`.
+- `OTOMACHI_PIPE` — pipe alternativo.
+- `OTOMACHI_DB` — ruta alternativa a `clips.db`.
 
 ### Build de release
 
 ```powershell
-cargo build --release -p clipcore-engine -p clipcore-desktop
+cargo build --release -p otomachi-engine -p otomachi-desktop
 ```
 
 Artefactos:
 
-- `target/release/clipcore-engine.exe`
-- `target/release/clipcore-desktop.exe`
+- `target/release/otomachi-engine.exe`
+- `target/release/otomachi-desktop.exe`
 
 ---
 
@@ -82,29 +82,29 @@ Artefactos:
 ```
 otoclips/
 ├── apps/
-│   ├── clipcore-engine/        # Motor + servidor IPC (binario) ✅
+│   ├── otomachi-engine/        # Motor + servidor IPC (binario) ✅
 │   │   ├── src/main.rs         # CLI, ticker, Ctrl+C
 │   │   ├── src/service.rs      # Estado, buffer, guardado, SQLite
 │   │   ├── src/server.rs       # Dispatch IPC
 │   │   └── tests/ipc_server.rs # E2E engine + pipe + archivo
-│   └── clipcore-desktop/       # Dashboard Tauri 2 (binario) ✅
+│   └── otomachi-desktop/       # Dashboard Tauri 2 (binario) ✅
 │       ├── src/main.rs         # Comandos Tauri
 │       ├── ui/                 # HTML/CSS/JS sin bundler
 │       └── tauri.conf.json
 ├── crates/
-│   ├── clipcore-common/        # Tipos, estado, config, errores
-│   ├── clipcore-replay/        # Buffer circular + snapshots
-│   ├── clipcore-ipc/           # Protocolo + transporte Named Pipe
-│   ├── clipcore-capture/       # Trait Capture + Mock
-│   ├── clipcore-encoder/       # Trait Encoder + Mock
-│   ├── clipcore-media/         # Trait Muxer + Mock
-│   ├── clipcore-storage/       # SQLite + rutas por defecto
-│   ├── clipcore-performance/   # Governor (re-export)
-│   ├── clipcore-ui-components/ # Temas y colores
-│   ├── clipcore-capture-win/   # WGC (stub, M1)
-│   ├── clipcore-encoder-win/   # Media Foundation (stub, M2)
-│   ├── clipcore-audio/         # WASAPI (stub, M3)
-│   └── clipcore-test-support/  # Fixtures
+│   ├── otomachi-common/        # Tipos, estado, config, errores
+│   ├── otomachi-replay/        # Buffer circular + snapshots
+│   ├── otomachi-ipc/           # Protocolo + transporte Named Pipe
+│   ├── otomachi-capture/       # Trait Capture + Mock
+│   ├── otomachi-encoder/       # Trait Encoder + Mock
+│   ├── otomachi-media/         # Trait Muxer + Mock
+│   ├── otomachi-storage/       # SQLite + rutas por defecto
+│   ├── otomachi-performance/   # Governor (re-export)
+│   ├── otomachi-ui-components/ # Temas y colores
+│   ├── otomachi-capture-win/   # WGC (stub, M1)
+│   ├── otomachi-encoder-win/   # Media Foundation (stub, M2)
+│   ├── otomachi-audio/         # WASAPI (stub, M3)
+│   └── otomachi-test-support/  # Fixtures
 └── docs/
     ├── ARCHITECTURE.md
     ├── STATE.md
@@ -117,7 +117,7 @@ otoclips/
 
 ```
 ┌─────────────────────┐   Named Pipes (JSON, length-prefixed)   ┌──────────────────────┐
-│  clipcore-desktop   │ ◄─────────────────────────────────────► │  clipcore-engine     │
+│  otomachi-desktop   │ ◄─────────────────────────────────────► │  otomachi-engine     │
 │  Tauri 2 + WebView  │                                         │  EngineService       │
 │  Dashboard/Library  │                                         │  ReplayBuffer        │
 └─────────────────────┘                                         │  Storage (SQLite)    │
@@ -160,7 +160,7 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 
 ### M1 — Captura real (Windows Graphics Capture)
 
-1. Implementar `clipcore-capture-win`:
+1. Implementar `otomachi-capture-win`:
    - Crear dispositivo D3D11 y `Direct3D11CaptureFramePool`.
    - Soportar monitor y ventana (`GraphicsCaptureItem`).
    - Copiar texturas a un staging texture legible por CPU o compartirlas con el encoder.
@@ -170,7 +170,7 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 
 ### M2 — Codificación H.264
 
-1. Implementar `clipcore-encoder-win` con Media Foundation MFT (hardware, fallback software).
+1. Implementar `otomachi-encoder-win` con Media Foundation MFT (hardware, fallback software).
 2. Convertir frames a NV12 y emitir `CompressedPacket` con PTS, duración y keyframes.
 3. Validar que el MFT seleccionado usa hardware.
 4. Reemplazar los paquetes simulados de 2 KiB por bitstream H.264 real.
@@ -192,26 +192,26 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 ## 🧪 Tests
 
 ```text
-clipcore-common            38
-clipcore-replay            11
-clipcore-ipc (unit)        10
-clipcore-ipc (pipe)         1
-clipcore-engine (unit)      5
-clipcore-engine (E2E)       1
-clipcore-storage            1
-clipcore-capture            1
-clipcore-encoder            1
-clipcore-media              1
-clipcore-ui-components      2
-clipcore-test-support       1
+otomachi-common            38
+otomachi-replay            11
+otomachi-ipc (unit)        10
+otomachi-ipc (pipe)         1
+otomachi-engine (unit)      5
+otomachi-engine (E2E)       1
+otomachi-storage            1
+otomachi-capture            1
+otomachi-encoder            1
+otomachi-media              1
+otomachi-ui-components      2
+otomachi-test-support       1
 --------------------------------
 Total                      73
 ```
 
 Los tests de integración relevantes:
 
-- `crates/clipcore-ipc/tests/pipe_roundtrip.rs` — Named Pipe real, petición/respuesta.
-- `apps/clipcore-engine/tests/ipc_server.rs` — servidor + servicio + guardado de archivo y metadatos.
+- `crates/otomachi-ipc/tests/pipe_roundtrip.rs` — Named Pipe real, petición/respuesta.
+- `apps/otomachi-engine/tests/ipc_server.rs` — servidor + servicio + guardado de archivo y metadatos.
 
 ---
 
@@ -230,9 +230,9 @@ Los tests de integración relevantes:
   ```
 
 - **El pipe es exclusivo.** `PipeServer` usa `first_pipe_instance`, así que un segundo motor falla al escuchar en el mismo nombre. Usar `--pipe` para ejecutar dos instancias.
-- **Clips:** `%USERPROFILE%\Videos\ClipCore` (configurable con `--output-dir`).
+- **Clips:** `%USERPROFILE%\Videos\OtomachiClips` (configurable con `--output-dir`).
 - **Base de datos:** `clips.db` dentro del directorio de clips.
-- **Formato de clip:** `.clip` es un contenedor binario temporal (`CLIPCORE` magic + packets), no MP4.
+- **Formato de clip:** `.clip` es un contenedor binario temporal (`CLIPCORE` magic, legacy name kept on purpose, + packets), no MP4.
 - **Hotkey:** `Ctrl+Shift+F9` es global y lo gestiona el engine (`RegisterHotKey`). `--hotkey <COMBO>` cambia la combinación y `--no-hotkey` la desactiva.
 - **`windows-future`:** el workaround `patch-windows-future-0.2.1` se eliminó; la versión 0.2.1 de crates.io compila correctamente en Windows.
 

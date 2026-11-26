@@ -4,7 +4,7 @@
 - **Estado:** Propuesto
 
 ## Contexto
-ClipCore necesita codificar video comprimido en hardware. Las opciones principales son NVENC SDK, AMF, Intel VPL y Media Foundation (MFT).
+OtomachiClips necesita codificar video comprimido en hardware. Las opciones principales son NVENC SDK, AMF, Intel VPL y Media Foundation (MFT).
 
 ## Decisiones consideradas
 | Opción | Pros | Contras |

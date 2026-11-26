@@ -1,4 +1,4 @@
-# ClipCore — Project State
+# OtomachiClips — Project State
 
 **Última actualización:** 2026-11-26
 
@@ -7,9 +7,9 @@
 | Hito | Estado | Notas |
 |------|--------|-------|
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
-| M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, captura por aplicación. |
-| M2 — Codificación H.264 | ✅ Integrado + MP4 | `MfVideoEncoder` (Media Foundation): MFT hardware **asíncrono** (NVENC/AMF/QuickSync; `MF_TRANSFORM_ASYNC_UNLOCK` + `IMFMediaEventGenerator`, plazo de 5 s) con enumeración por fabricante (`VEN_10DE`/`1002`/`8086`) y vuelta al MFT software si el hardware falla; contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-010). Ruta GPU (ADR-026 paso 5): con MFT hardware, BGRA a NV12 y escalado en `ID3D11VideoProcessor` y entrega por `IMFDXGIDeviceManager` + `MFCreateDXGISurfaceBuffer` (CPU del engine de ~40 % a ~5 % de un núcleo en 1080p60); MFT software y fallos usan la ruta CPU (NV12 en memoria del sistema). Pendiente: verificar AMD/Intel (ruta GPU solo probada en NVIDIA) y el camino AV1. ADR-017: el encoder activo (nombre + hardware/CPU) se expone en `EngineStatus` y el engine falla en vez de caer en software salvo `allow_software_encoder` / `--allow-software-encoder`. |
-| M3 — Audio WASAPI | ✅ Completo | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). AAC-LC en `AacEncoder` (MF), pista `soun` en el MP4 e integración en el engine con silencio de huecos y `--no-audio` (ADR-012). Pendiente: audio por proceso y reconexión de dispositivo. |
+| M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `otomachi-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, captura por aplicación. |
+| M2 — Codificación H.264 | ✅ Integrado + MP4 | `MfVideoEncoder` (Media Foundation): MFT hardware **asíncrono** (NVENC/AMF/QuickSync; `MF_TRANSFORM_ASYNC_UNLOCK` + `IMFMediaEventGenerator`, plazo de 5 s) con enumeración por fabricante (`VEN_10DE`/`1002`/`8086`) y vuelta al MFT software si el hardware falla; contrato ADR-008 y muxer MP4 propio (`otomachi-media`, ADR-010). Ruta GPU (ADR-026 paso 5): con MFT hardware, BGRA a NV12 y escalado en `ID3D11VideoProcessor` y entrega por `IMFDXGIDeviceManager` + `MFCreateDXGISurfaceBuffer` (CPU del engine de ~40 % a ~5 % de un núcleo en 1080p60); MFT software y fallos usan la ruta CPU (NV12 en memoria del sistema). Pendiente: verificar AMD/Intel (ruta GPU solo probada en NVIDIA) y el camino AV1. ADR-017: el encoder activo (nombre + hardware/CPU) se expone en `EngineStatus` y el engine falla en vez de caer en software salvo `allow_software_encoder` / `--allow-software-encoder`. |
+| M3 — Audio WASAPI | ✅ Completo | `otomachi-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). AAC-LC en `AacEncoder` (MF), pista `soun` en el MP4 e integración en el engine con silencio de huecos y `--no-audio` (ADR-012). Pendiente: audio por proceso y reconexión de dispositivo. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
 | M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Reproductor de clips en la biblioteca. Pendiente: miniaturas. |
@@ -22,10 +22,10 @@
 
 - Rust 1.100.0 instalado y validado en Windows (`x86_64-pc-windows-msvc`).
 - `cargo check --workspace` y `cargo test --workspace` sin errores ni warnings.
-- **73 tests pasan** (antes solo 32: `clipcore-common/src/tests.rs` no estaba enlazado).
+- **73 tests pasan** (antes solo 32: `otomachi-common/src/tests.rs` no estaba enlazado).
 - Workspace normalizado: todos los crates heredan `version/edition/rust-version/license/authors`; ya no hay crates en `0.0.0`.
 - Eliminado el workaround `patch-windows-future-0.2.1`: `windows-future 0.2.1` de crates.io compila correctamente en Windows.
-- Implementado `clipcore-ipc::transport`:
+- Implementado `otomachi-ipc::transport`:
   - `PipeServer` / `PipeClient` async sobre `tokio::net::windows::named_pipe`.
   - Framing length-prefixed con límite de 16 MiB.
   - Conexiones persistentes, detección de desconexión y reconexión por petición (`one_shot`).
@@ -36,14 +36,14 @@
   - Ticker simulado a 30 Hz, snapshots de los últimos N segundos.
   - Guardado `.clip` + metadatos en SQLite.
   - `GetEngineStatus`, `StartReplay`, `StopCapture`, `SaveReplay`, `GetSources`, `GetConfig`, `Reconfigure`.
-- Añadido binario `clipcore-engine` con servidor IPC, ticker, logging y cierre con Ctrl+C.
-- Sustituido el stub de `clipcore-desktop` por una app **Tauri 2** real:
+- Añadido binario `otomachi-engine` con servidor IPC, ticker, logging y cierre con Ctrl+C.
+- Sustituido el stub de `otomachi-desktop` por una app **Tauri 2** real:
   - Dashboard, biblioteca, ajustes y fuentes.
   - Polling de estado cada 1.5 s, barra de buffer, guardado rápido y atajo interno `Ctrl+Shift+F9`.
   - Icono propio, `tauri.conf.json`, capabilities y UI vanilla (sin Node).
 - Tests de integración nuevos:
-  - `clipcore-ipc/tests/pipe_roundtrip.rs` — Named Pipe real.
-  - `clipcore-engine/tests/ipc_server.rs` — engine + pipe + guardado de archivo.
+  - `otomachi-ipc/tests/pipe_roundtrip.rs` — Named Pipe real.
+  - `otomachi-engine/tests/ipc_server.rs` — engine + pipe + guardado de archivo.
 - Repositorio limpio: `target/` deja de estar trackeado; `Cargo.lock` se mantiene versionado.
 
 ## M6 — Selector de fuente y reinicio del pipeline (2026-11-23)
@@ -57,8 +57,8 @@
   - Apagado ordenado: `shutdown_capture()` para y une el hilo.
 - Desktop: comandos `set_source`, `get_active_source`, `open_clips_dir`; lista de fuentes seleccionable ("Usar esta fuente") con la activa marcada; resolución activa en el dashboard; botón "Abrir carpeta de clips" en la biblioteca.
 - Tests nuevos:
-  - `clipcore-ipc`: roundtrip de `SetSource`, `GetActiveSource`, `ActiveSourceResponse` a través del framing; compatibilidad del JSON previo; rechazo de tipos desconocidos (+5).
-  - `clipcore-engine` unitarios: cambio de fuente en simulado, reinicio real con rechazo que conserva la fuente anterior, `Reconfigure` que reinicia y conserva el estado si falla, rechazo tras `Failed`, resolución activa y vaciado, descarte de eventos de generaciones anteriores (+6).
+  - `otomachi-ipc`: roundtrip de `SetSource`, `GetActiveSource`, `ActiveSourceResponse` a través del framing; compatibilidad del JSON previo; rechazo de tipos desconocidos (+5).
+  - `otomachi-engine` unitarios: cambio de fuente en simulado, reinicio real con rechazo que conserva la fuente anterior, `Reconfigure` que reinicia y conserva el estado si falla, rechazo tras `Failed`, resolución activa y vaciado, descarte de eventos de generaciones anteriores (+6).
   - `tests/ipc_source.rs`: E2E simulado por Named Pipe (`SetSource`, `GetConfig`, `GetActiveSource`, error por id desconocido).
   - `tests/source_switch_real.rs`: captura real `monitor:0` → ventana de `GetSources` → clip guardado (skip con motivo si no hay WGC, ventana o frames).
 - `cargo test --workspace`: **106 tests pasan, 0 fallos** (incluye Named Pipe y WGC/MF reales).
@@ -71,44 +71,44 @@ cargo test --workspace
 
 | Crate / target | Tests |
 |----------------|-------|
-| clipcore-common | 38 |
-| clipcore-replay | 11 |
-| clipcore-ipc (unit) | 10 |
-| clipcore-ipc (pipe_roundtrip) | 1 |
-| clipcore-engine (unit + service + pipeline) | 15 |
-| clipcore-engine (ipc_server E2E) | 1 |
-| clipcore-engine (pipeline_real, captura real) | 1 |
-| clipcore-storage | 10 |
-| clipcore-capture | 1 |
-| clipcore-encoder | 2 |
-| clipcore-encoder-win | 5 |
-| clipcore-media (unit) | 22 |
-| clipcore-media (mp4_real_h264, ffprobe) | 1 |
-| clipcore-audio (unit + wasapi) | 14 |
-| clipcore-performance | 0 (re-export; 4 tests viven en common) |
-| clipcore-ui-components | 2 |
-| clipcore-test-support | 1 |
+| otomachi-common | 38 |
+| otomachi-replay | 11 |
+| otomachi-ipc (unit) | 10 |
+| otomachi-ipc (pipe_roundtrip) | 1 |
+| otomachi-engine (unit + service + pipeline) | 15 |
+| otomachi-engine (ipc_server E2E) | 1 |
+| otomachi-engine (pipeline_real, captura real) | 1 |
+| otomachi-storage | 10 |
+| otomachi-capture | 1 |
+| otomachi-encoder | 2 |
+| otomachi-encoder-win | 5 |
+| otomachi-media (unit) | 22 |
+| otomachi-media (mp4_real_h264, ffprobe) | 1 |
+| otomachi-audio (unit + wasapi) | 14 |
+| otomachi-performance | 0 (re-export; 4 tests viven en common) |
+| otomachi-ui-components | 2 |
+| otomachi-test-support | 1 |
 
 Tabla parcial; el total actual tras fusionar M1, M2-MP4, M3 y M6 se indica en "Pruebas ejecutadas (tras la integración)".
 
 También validado:
 
 - `cargo check --workspace --all-targets` → sin warnings.
-- `cargo build --release -p clipcore-engine -p clipcore-desktop` → `Finished release profile in 2m 02s`.
-  - `target/release/clipcore-engine.exe` (3.8 MB)
-  - `target/release/clipcore-desktop.exe` (10.9 MB)
+- `cargo build --release -p otomachi-engine -p otomachi-desktop` → `Finished release profile in 2m 02s`.
+  - `target/release/otomachi-engine.exe` (3.8 MB)
+  - `target/release/otomachi-desktop.exe` (10.9 MB)
 
 ## Integración M1 + M2 en el engine (2026-11-23)
 
-- `apps/clipcore-engine/src/pipeline.rs`: `WgcCapture` → recorte a pares → `MfH264Encoder` → canal → `EngineService`, en un hilo dedicado. CLI nuevo: `--source <monitor:N|window:TITULO>` y `--simulated`.
+- `apps/otomachi-engine/src/pipeline.rs`: `WgcCapture` → recorte a pares → `MfH264Encoder` → canal → `EngineService`, en un hilo dedicado. CLI nuevo: `--source <monitor:N|window:TITULO>` y `--simulated`.
 - `EngineService::handle_pipeline_event` (paquetes solo si `is_recording()`), `fail()` → `Failed`, `GetSources` real, resolución real en `ClipMetadata`.
 - Guardado: snapshot recortado al primer keyframe (ADR-008), `.clip` **v2** (bloque `codec_config`) y `.h264` Annex-B reproducible (ver `docs/ARCHITECTURE.md`).
-- `clipcore-capture-win::HighResTimer` (`timeBeginPeriod(1)`) para sostener 60 fps con polling.
+- `otomachi-capture-win::HighResTimer` (`timeBeginPeriod(1)`) para sostener 60 fps con polling.
 - Medición (release, 1920x1080, RTX 3060 / pantalla 143 Hz, escritorio mayormente estático, objetivo 60 fps / 16 Mbps): ~57 frames/s codificados (CFR, repitiendo el último frame con fuente inactiva), ~20 frames reales/s entregados por WGC, 0 encodes lentos; bitrate real ~1.9 Mbps por el contenido casi estático.
 
 ## Audio WASAPI, parte 1 (2026-11-23)
 
-- `clipcore-audio` (Windows-only, ADR-011):
+- `otomachi-audio` (Windows-only, ADR-011):
   - `list_devices(DeviceKind::{Render, Capture})`: id, nombre amigable y marca de predeterminado.
   - `AudioCapture::start(AudioSource::{SystemLoopback, Microphone, Device(id)})` → `(captura, Receiver<AudioChunk>)`.
   - Modo compartido, pedido f32 48 kHz estéreo con conversión automática; si el dispositivo lo rechaza, formato del mix convertido a f32 en CPU.
@@ -119,14 +119,14 @@ También validado:
 
 ## Pruebas ejecutadas (tras la integración)
 
-`cargo test --workspace` → **107 tests**, 0 fallos (incluye `clipcore-audio` 14, `clipcore-encoder-win` 5, `clipcore-engine` 14 unit + `ipc_server` + `pipeline_real` con captura real).
+`cargo test --workspace` → **107 tests**, 0 fallos (incluye `otomachi-audio` 14, `otomachi-encoder-win` 5, `otomachi-engine` 14 unit + `ipc_server` + `pipeline_real` con captura real).
 
 ## Audio AAC y pista en el MP4 (M3, 2026-11-23)
 
-- `clipcore-encoder-win::AacEncoder` (`aac.rs`, ADR-012): MFT "AAC Encoder" síncrono, entrada f32 (o i16 si el MFT no la acepta), salida AAC-LC crudo a 160 kbit/s. Timestamps por conteo de muestras. ASC desde `MF_MT_USER_DATA` (tras el prefijo de 12 bytes); `0x11 0x90` en 48 kHz estéreo.
-- `clipcore-encoder::EncodedAudioPacket` (contrato compartido).
-- `clipcore-media::Mp4Writer`: `add_audio_track` / `write_audio_sample`. Pista `soun` (`smhd`, `mp4a` + `esds`, timescale = sample rate, sin `stss`). Chunks de audio intercalados por GOP. Sin pista, el MP4 es el mismo de antes.
-- Engine: `clipcore-audio::qpc_now_ns()` y origen común (primer frame de vídeo en QPC). `apps/clipcore-engine/src/audio.rs`: `AudioTimeline` (silencio para huecos > 1 frame AAC, recorte de solapamiento, relleno con silencio mientras el loopback está inactivo) y worker del hilo de audio. Eventos `PipelineEvent::AudioStream` / `Audio` con la generación del pipeline. Recorte del audio del clip por pts. `--no-audio` desactiva la captura.
+- `otomachi-encoder-win::AacEncoder` (`aac.rs`, ADR-012): MFT "AAC Encoder" síncrono, entrada f32 (o i16 si el MFT no la acepta), salida AAC-LC crudo a 160 kbit/s. Timestamps por conteo de muestras. ASC desde `MF_MT_USER_DATA` (tras el prefijo de 12 bytes); `0x11 0x90` en 48 kHz estéreo.
+- `otomachi-encoder::EncodedAudioPacket` (contrato compartido).
+- `otomachi-media::Mp4Writer`: `add_audio_track` / `write_audio_sample`. Pista `soun` (`smhd`, `mp4a` + `esds`, timescale = sample rate, sin `stss`). Chunks de audio intercalados por GOP. Sin pista, el MP4 es el mismo de antes.
+- Engine: `otomachi-audio::qpc_now_ns()` y origen común (primer frame de vídeo en QPC). `apps/otomachi-engine/src/audio.rs`: `AudioTimeline` (silencio para huecos > 1 frame AAC, recorte de solapamiento, relleno con silencio mientras el loopback está inactivo) y worker del hilo de audio. Eventos `PipelineEvent::AudioStream` / `Audio` con la generación del pipeline. Recorte del audio del clip por pts. `--no-audio` desactiva la captura.
 - Fallos de audio no fatales: `warn` y clips solo vídeo.
 
 Verificación:
@@ -150,14 +150,14 @@ Limitaciones de esta verificación:
 
 - `EngineState`: se añadió la transición **`Capturing → Ready`** (stop replay), ya documentada en `ARCHITECTURE.md`. Es una extensión compatible: no elimina transiciones existentes.
 - `EngineState::as_str()`: nombre estable para IPC/UI.
-- `clipcore-ipc::MessageType::ErrorResponse { message }`: variante aditiva para reportar errores.
-- `clipcore-ipc::transport`: API nueva (Windows-only).
+- `otomachi-ipc::MessageType::ErrorResponse { message }`: variante aditiva para reportar errores.
+- `otomachi-ipc::transport`: API nueva (Windows-only).
 - `ReplayBuffer`: `Timestamp::from_nanos()` y `saturating_sub()` (aditivo).
 
 ## Muxer MP4 (M2, 2026-11-23)
 
-- `clipcore-media::mp4::Mp4Writer`: MP4 H.264 en Rust puro, escritura en una pasada (`ftyp`, `mdat` largesize, `moov` con `mvhd/tkhd/mdhd(90 kHz)/hdlr/vmhd/dinf/stbl`; `stsd(avc1+avcC)`, `stts`, `stss`, `stsc`, `stsz`, `stco`/`co64`).
-- `clipcore-media::annexb`: split Annex-B, conversión a AVCC (quita SPS/PPS/AUD), `avcC` desde el SPS (profile/compat/level + extensión High).
+- `otomachi-media::mp4::Mp4Writer`: MP4 H.264 en Rust puro, escritura en una pasada (`ftyp`, `mdat` largesize, `moov` con `mvhd/tkhd/mdhd(90 kHz)/hdlr/vmhd/dinf/stbl`; `stsd(avc1+avcC)`, `stts`, `stss`, `stsc`, `stsz`, `stco`/`co64`).
+- `otomachi-media::annexb`: split Annex-B, conversión a AVCC (quita SPS/PPS/AUD), `avcC` desde el SPS (profile/compat/level + extensión High).
 - Engine (modo real): `<base>.clip` **y** `<base>.mp4`; `file_path` y `ReplaySaved.path` apuntan al `.mp4`. Se retira el `.h264`. Modo `--simulated` sin cambios (solo `.clip`). ADR-010.
 - Validación real: `mp4_real_h264` (encoder MF, 640x360, 60 frames) → `ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -of compact` = `stream|codec_name=h264|width=640|height=360|nb_frames=60`; `ffmpeg -v error -i x.mp4 -f null -` sin errores.
 - Captura real WGC 1920x1080 → `.mp4` del engine: `ffprobe` = h264, Main, 1920x1080; `ffmpeg` sin errores.
@@ -178,26 +178,26 @@ Bugs resueltos:
 
 ## M10 — Hotkey global de guardado (2026-11-23)
 
-- `apps/clipcore-engine/src/hotkey.rs` (Windows): `RegisterHotKey` en un hilo dedicado con su propia cola de mensajes. El motor guarda el replay sin dashboard y con el juego enfocado (ADR-013).
+- `apps/otomachi-engine/src/hotkey.rs` (Windows): `RegisterHotKey` en un hilo dedicado con su propia cola de mensajes. El motor guarda el replay sin dashboard y con el juego enfocado (ADR-013).
 - Combinación: `EngineConfig::hotkey_save` (por defecto `Ctrl+Shift+F9`); CLI `--hotkey <COMBO>` y `--no-hotkey`.
 - Parser puro `parse_combo` (modificadores sin repetir, al menos uno, una tecla `A`-`Z` / `0`-`9` / `F1`-`F24`) y `Debouncer` de 1 s.
 - Registro fallido (combinación ocupada o sintaxis inválida): `warn!` con el motivo; el motor sigue sin hotkey.
 - Eliminado el atajo interno del dashboard para que una pulsación no guarde dos veces. Sin cambios de protocolo IPC.
-- Tests nuevos (+10 en `clipcore-engine`): parser (válidos, mayúsculas y espacios, inválidos), debounce, registro real de `Ctrl+Alt+Shift+F24` con `WM_HOTKEY` simulado por `PostThreadMessageW`, y registro duplicado con error controlado.
+- Tests nuevos (+10 en `otomachi-engine`): parser (válidos, mayúsculas y espacios, inválidos), debounce, registro real de `Ctrl+Alt+Shift+F24` con `WM_HOTKEY` simulado por `PostThreadMessageW`, y registro duplicado con error controlado.
 - Pendiente: validar a mano con un juego en pantalla completa exclusiva.
 ## M10 — Configuración persistente (2026-11-23)
 
-- `clipcore-common::config`: `EngineConfig` se guarda y carga como TOML (`load_or_default`, `save`, `LoadOutcome`). `performance_governor` no se persiste. Campos aditivos: `capture_source_id`, `audio_enabled`, `output_dir`. La validación exige una fuente no vacía.
+- `otomachi-common::config`: `EngineConfig` se guarda y carga como TOML (`load_or_default`, `save`, `LoadOutcome`). `performance_governor` no se persiste. Campos aditivos: `capture_source_id`, `audio_enabled`, `output_dir`. La validación exige una fuente no vacía.
 - Carga: archivo ausente → valores por defecto (no se crea nada). Archivo inválido → se renombra a `config.toml.bak`, WARN y valores por defecto.
 - Guardado: tras `Reconfigure` o `SetSource` con respuesta OK (`EngineService::persist_config`). Escritura atómica (`.tmp` + rename). Un fallo registra WARN y no afecta a la petición.
-- Ruta: `%APPDATA%\ClipCore\config.toml` (`clipcore_storage::default_config_path`), CLI `--config`. Prioridad: CLI > archivo > valores por defecto. El dashboard muestra la ruta en Ajustes (`connection_info`; `CLIPCORE_CONFIG` si el motor usa `--config`).
+- Ruta: `%APPDATA%\OtomachiClips\config.toml` (`otomachi_storage::default_config_path`), CLI `--config`. Prioridad: CLI > archivo > valores por defecto. El dashboard muestra la ruta en Ajustes (`connection_info`; `OTOMACHI_CONFIG` si el motor usa `--config`).
 - Contrato IPC sin cambios (ADR-014).
 - Verificado con el binario real por Named Pipe: `Reconfigure` 30/9000 y `SetSource window:desktop` se persisten; `fps=0` se rechaza sin tocar el archivo; un TOML corrupto pasa a `.bak` y el motor arranca; tras reiniciar arranca con los valores guardados.
-- Tests nuevos (18): `clipcore-common` 13 (roundtrip, campos omitidos, corrupto → `.bak`, validación, guardado atómico, fallo al guardar que conserva el archivo), `clipcore-storage` 1, `clipcore-engine` 3 unitarios y `tests/config_persist.rs` 1 (E2E por Named Pipe: cambios → archivo → segundo arranque).
+- Tests nuevos (18): `otomachi-common` 13 (roundtrip, campos omitidos, corrupto → `.bak`, validación, guardado atómico, fallo al guardar que conserva el archivo), `otomachi-storage` 1, `otomachi-engine` 3 unitarios y `tests/config_persist.rs` 1 (E2E por Named Pipe: cambios → archivo → segundo arranque).
 - `cargo test --workspace`: **181 tests**, 0 fallos (3 ignorados ya existentes).
 ## M6/M9 — Reproductor y borrado completo (2026-11-23)
 
-- **Storage** (`clipcore-storage`):
+- **Storage** (`otomachi-storage`):
   - `StorageManager::delete_clip_and_files(id)` → `RemovedClipFiles { removed, skipped_outside }`. Borra la fila y los ficheros `file_path` + hermanos `.mp4` / `.clip` / `.h264` con el mismo nombre base. Ficheros inexistentes no son error. Solo toca ficheros que resuelven dentro de la carpeta de clips (el directorio de `clips.db`); lo que sale de ahí se respeta y se reporta. Si un fichero no se puede borrar, devuelve error y conserva la fila.
   - `get_clip(id)`, `resolve_clip_file(path)` y `clip_dir()`.
   - `delete_clip(id)` se mantiene como borrado de fila (bajo nivel).
@@ -205,18 +205,18 @@ Bugs resueltos:
   - Comandos `delete_clip { id }` y `clip_file_info { id }`.
   - Reproductor modal con `<video controls>` por el asset protocol (`convertFileSrc`). Muestra duración, resolución, FPS (configurado), tamaño y fecha. Los `.clip` antiguos muestran "formato antiguo, no reproducible".
   - Borrado con diálogo de confirmación propio en HTML. Desde el reproductor se libera el `<video>` antes de borrar.
-  - `tauri.conf.json`: `app.security.assetProtocol` habilitado con scope `$VIDEO/ClipCore/**`; `setup` añade el directorio de la BD. Feature `protocol-asset` en `tauri`.
+  - `tauri.conf.json`: `app.security.assetProtocol` habilitado con scope `$VIDEO/OtomachiClips/**`; `setup` añade el directorio de la BD. Feature `protocol-asset` en `tauri`.
   - Miniaturas: no implementadas (opcional; evitado para no abrir un decodificador por clip).
-- **Tests:** `clipcore-storage` 1 → 10 (+9: borrado completo, `.clip` suelto, ficheros ausentes, rutas fuera de la carpeta incluida la relativa `..`, la BD y extensiones ajenas nunca se tocan, id desconocido, `get_clip`, `resolve_clip_file`, `clip_dir`).
+- **Tests:** `otomachi-storage` 1 → 10 (+9: borrado completo, `.clip` suelto, ficheros ausentes, rutas fuera de la carpeta incluida la relativa `..`, la BD y extensiones ajenas nunca se tocan, id desconocido, `get_clip`, `resolve_clip_file`, `clip_dir`).
 - **Verificado en la app real** (build debug, BD y carpeta temporales, WebView2 con depuración remota): el clip MP4 carga con `readyState` 4, duración 4.6 s, 1920×1080, sin error; seek a 1.5 s funciona (rangos HTTP del protocolo); borrar desde el reproductor elimina el `.mp4` y su `.clip` hermano y deja intactos los demás ficheros; el `.clip` antiguo muestra el mensaje sin vídeo; Escape cierra; cancelar no borra; sin excepciones JS.
 - `cargo test --workspace`: **172 tests**, 0 fallos (163 previos + 9).
 ## Instalador NSIS y arranque del motor (M10, 2026-11-23)
 
-- `tauri.conf.json`: `bundle.targets = ["nsis"]`, `publisher = "ClipCore"`, `installMode = currentUser`, WebView2 `downloadBootstrapper` silencioso.
-- `tauri.installer.conf.json` (overlay): `externalBin = ["binaries/clipcore-engine"]`. Va en overlay para que `cargo check`/`cargo test` no exijan el sidecar en clones limpios (ADR-015).
-- `scripts/build-installer.ps1`: compila el engine en release, copia el sidecar a `apps/clipcore-desktop/binaries/clipcore-engine-x86_64-pc-windows-msvc.exe`, instala `tauri-cli ^2` si falta, ejecuta `cargo tauri build --bundles nsis` y copia el resultado a `dist/`.
-- Instalador generado: `dist/ClipCore_0.1.0_x64-setup.exe` (3.08 MB). No instalado en el sistema.
-- Dashboard: `engine_launcher.rs` sondea el pipe (750 ms); si no responde, lanza `clipcore-engine.exe` hermano del exe con `--pipe`, `CREATE_NO_WINDOW`, sin matarlo al cerrar. Tests de resolución de ruta (+5).
+- `tauri.conf.json`: `bundle.targets = ["nsis"]`, `publisher = "OtomachiClips"`, `installMode = currentUser`, WebView2 `downloadBootstrapper` silencioso.
+- `tauri.installer.conf.json` (overlay): `externalBin = ["binaries/otomachi-engine"]`. Va en overlay para que `cargo check`/`cargo test` no exijan el sidecar en clones limpios (ADR-015).
+- `scripts/build-installer.ps1`: compila el engine en release, copia el sidecar a `apps/otomachi-desktop/binaries/otomachi-engine-x86_64-pc-windows-msvc.exe`, instala `tauri-cli ^2` si falta, ejecuta `cargo tauri build --bundles nsis` y copia el resultado a `dist/`.
+- Instalador generado: `dist/OtomachiClips_0.1.0_x64-setup.exe` (3.08 MB). No instalado en el sistema.
+- Dashboard: `engine_launcher.rs` sondea el pipe (750 ms); si no responde, lanza `otomachi-engine.exe` hermano del exe con `--pipe`, `CREATE_NO_WINDOW`, sin matarlo al cerrar. Tests de resolución de ruta (+5).
 - `.gitignore`: sidecar `binaries/*.exe`, `dist/`, `*-setup.exe`, `*.msi`.
 - Pendiente: autoarranque con Windows, firma de código, bandeja/control del motor.
 
@@ -227,13 +227,13 @@ Bugs resueltos:
 - **Fix `EnumWindows`:** Win32 requiere `SetLastError(0)` antes de invocar `EnumWindows`; se añadió manejo de `0x00000000` (completado con éxito) y reintentos para errores transitorios de semáforo (`0x800700BB`), estabilizando las ejecuciones paralelas de tests multihilo.
 - **Pausa de captura/codificación en `Ready`:**
   - `CaptureRunner` ampliado con `pause(&mut self)`, `resume(&mut self)` y `is_paused(&self) -> bool`.
-  - El hilo de pipeline (`clipcore-engine::pipeline`) se duerme en intervalos de 50 ms mientras está en pausa; no realiza polling de WGC, copias de texturas D3D11 a CPU, conversión de color NV12 ni codificación H.264.
-  - El hilo de audio (`clipcore-engine::audio`) igualmente purga buffers y se duerme sin generar silencio ni procesar AAC mientras está en pausa.
+  - El hilo de pipeline (`otomachi-engine::pipeline`) se duerme en intervalos de 50 ms mientras está en pausa; no realiza polling de WGC, copias de texturas D3D11 a CPU, conversión de color NV12 ni codificación H.264.
+  - El hilo de audio (`otomachi-engine::audio`) igualmente purga buffers y se duerme sin generar silencio ni procesar AAC mientras está en pausa.
   - Al reanudar (`start_replay`): el reloj CFR y el pacer de video se reinicializan para arrancar en `pts = 0`, el encoder MFT fuerza un keyframe IDR (`request_keyframe`), y el hilo de audio readquiere el nuevo origen de tiempo sincronizado con el primer frame de video reanudado.
   - El buffer de replay existente en `Ready` se preserva para permitir guardar clips tras detener la grabación.
   - Al reanudar, `start_replay` vacía los buffers de video y audio (con runner real): los pts se reinician en 0 y mezclarlos con paquetes previos a la pausa rompería la línea temporal del MP4.
 - **Autoarranque con Windows (M10):**
-  - Módulo `autostart.rs` en `clipcore-desktop` gestionando la clave de registro `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con el valor `"ClipCore"`.
+  - Módulo `autostart.rs` en `otomachi-desktop` gestionando la clave de registro `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con el valor `"OtomachiClips"`.
   - Comandos Tauri `get_autostart` y `set_autostart`.
   - Toggle en la vista de Ajustes ("Iniciar con Windows") conectado con feedback visual e inicialización al cargar.
   - Tests unitarios de roundtrip del registro en Windows (`autostart_toggle_roundtrip`) y tests de pausa/reanudación en `EngineService`.
@@ -252,14 +252,14 @@ Bugs resueltos:
 - No verificado: device lost real (no se puede provocar sin hardware); solo tests con `FakeRunner`.
 
 ## Códecs HEVC y AV1 (fase A, 2026-11-23)
-- **ADR-021:** `MfVideoEncoder` (alias `MfH264Encoder`) con `EncoderSettings.codec` (`Codec::{H264,Hevc,Av1}` en `clipcore-common`, serde en minúsculas); `list_video_encoders(codec)`. HEVC/AV1 solo con MFT hardware (sin software: `Unsupported`). `Mp4Writer::new_with_codec` escribe `hvc1+hvcC` y `av01+av1C`; `StreamInfo.codec` llega hasta el muxer. El pipeline sigue fijo en H.264 (selección por config/IPC/UI = fase B).
+- **ADR-021:** `MfVideoEncoder` (alias `MfH264Encoder`) con `EncoderSettings.codec` (`Codec::{H264,Hevc,Av1}` en `otomachi-common`, serde en minúsculas); `list_video_encoders(codec)`. HEVC/AV1 solo con MFT hardware (sin software: `Unsupported`). `Mp4Writer::new_with_codec` escribe `hvc1+hvcC` y `av01+av1C`; `StreamInfo.codec` llega hasta el muxer. El pipeline sigue fijo en H.264 (selección por config/IPC/UI = fase B).
 - Verificado en esta PC (RTX 3060): NVIDIA HEVC hardware → MP4 → `ffprobe` `codec_name=hevc`, 640x360, 60 frames; `ffmpeg` sin errores. Sin encoder AV1 (Ampere): tests omitidos con motivo.
 - No verificado: AV1 de extremo a extremo, AMD e Intel (HEVC/AV1). Reproducir HEVC en Windows requiere "HEVC Video Extensions".
 
 ## Selección de códec (fase B, 2026-11-23)
 - `EngineConfig.video_codec` (TOML, `h264` por defecto; ficheros antiguos cargan igual) -> `PipelineConfig.codec` -> `CaptureRunner::restart(.., codec)`. IPC: `Reconfigure { fps, bitrate_kbps, codec: Option<String> }` (el JSON antiguo sin `codec` sigue válido), `GetEncoders`/`EncodersResponse(Vec<EncoderEntry>)`, `EngineStatus.codec` y `ipc::EngineConfig.video_codec`. Códec desconocido o sin encoder hardware => `ErrorResponse`. Cambiar el códec reinicia el pipeline, vacía buffers y se guarda.
 - UI: Settings tiene un `<select>` solo con códecs con encoder hardware (más el configurado); el dashboard muestra `HEVC · <MFT> (hardware)`; el reproductor explica que HEVC/AV1 necesitan la extensión de Microsoft Store (el códec del clip se lee del `hvcC`/`av1C` del MP4 solo cuando falla la reproducción).
-- Verificado: `apps/clipcore-engine/tests/hevc_real.rs` (WGC -> NVIDIA HEVC -> MP4 -> `ffprobe` `codec_name=hevc` + `ffmpeg` sin errores). No verificado: UI con clics, AMD/Intel, AV1.
+- Verificado: `apps/otomachi-engine/tests/hevc_real.rs` (WGC -> NVIDIA HEVC -> MP4 -> `ffprobe` `codec_name=hevc` + `ffmpeg` sin errores). No verificado: UI con clics, AMD/Intel, AV1.
 
 ## Superficie de ajustes (bloque 1, ADR-022, 2026-11-23)
 - IPC aditivo: `UpdateSettings(SettingsPatch)` (todo `Option`, atómico, valida antes y nombra el campo inválido), `GetAudioDevices`/`AudioDevicesResponse`, `SaveReplay.source`, `EngineStatus.{hotkey,hotkey_registered,clips_saved,last_clip,last_save_error}` y campos nuevos en `ipc::EngineConfig`. `Reconfigure` sigue funcionando (mismo código).
@@ -271,7 +271,7 @@ Bugs resueltos:
 - Mic: `audio::Mixer` suma loopback y micrófono (cada uno con su `AudioTimeline` QPC) en una sola pista AAC 48 kHz estéreo; cualquiera puede ir solo. Si el mic no abre, el audio del sistema sigue y `PipelineEvent::Warning` llega a `EngineStatus.warning` (sin recuperación).
 - Escalado: `fit_size` + `bgra_scale_to_nv12` (bilinear, una pasada junto a la conversión a NV12); codificador, MP4 y `stream_resolution` usan el tamaño escalado; nunca se amplía.
 - Tiempos del escalador (release, un hilo, ruido sintético): 2560x1440 -> 1080p 14.2 ms/frame; 1920x1080 -> 720p 6.3 ms/frame (conversión sin escalar 1080p: 5.5 ms). A 60 fps con fuente 1440p el escalado consume casi todo el presupuesto de frame.
-- Pruebas reales (`apps/clipcore-engine/tests/mic_scale_real.rs`): mic (HyperX QuadCast S) solo y mezclado con loopback producen ~94 frames AAC en 2 s; monitor 1920x1080 -> 720p da `1280x720` en ffprobe y ffmpeg decodifica sin errores. No verificado: que el mic grabe voz audible (solo se comprueba que hay frames AAC), micrófono desconectado en caliente, dispositivos que no aceptan 48 kHz.
+- Pruebas reales (`apps/otomachi-engine/tests/mic_scale_real.rs`): mic (HyperX QuadCast S) solo y mezclado con loopback producen ~94 frames AAC en 2 s; monitor 1920x1080 -> 720p da `1280x720` en ffprobe y ffmpeg decodifica sin errores. No verificado: que el mic grabe voz audible (solo se comprueba que hay frames AAC), micrófono desconectado en caliente, dispositivos que no aceptan 48 kHz.
 
 ## Aviso de clip y preferencias de escritorio (bloque 3, ADR-024, 2026-11-26)
 - Aviso "Clip guardado": overlay Tauri transparente, sin foco, transparente a los clics y excluido de la captura (`WDA_EXCLUDEFROMCAPTURE`), arriba a la derecha del monitor principal; se oculta a los 3 s. La bandeja sondea cada 500 ms y `overlay::Tracker` distingue un guardado (`clips_saved` sube) de un error nuevo (`last_save_error`), e indica el origen (`hotkey`/`tray`/`ui`). Un contador de generación evita que un temporizador viejo oculte un aviso nuevo.
@@ -282,7 +282,7 @@ Bugs resueltos:
 
 ## Robustez de almacenamiento (ADR-025, 2026-11-26)
 - **Esquema versionado:** `PRAGMA user_version` = 1. `migrate()` crea la tabla y el índice `clips_created_at` en una transacción; una base antigua (v0 con la tabla) migra sin perder filas y una de una versión futura se rechaza con un mensaje que pide actualizar. Todas las conexiones pasan por `open_db()` con `busy_timeout` de 5 s (motor y dashboard abren conexiones separadas).
-- **Disco lleno:** `clipcore_storage::free_space_bytes()` (`GetDiskFreeSpaceExW`; `None` si no se puede saber) y, antes de escribir, `ensure_clip_space()` compara con paquetes × copias (`.clip` + `.mp4`) + 16 MiB de margen. Si no cabe, el guardado falla con "not enough disk space in ...". Los errores 112/39 de `WriteFile`/rename se traducen a "disk full while writing the clip".
+- **Disco lleno:** `otomachi_storage::free_space_bytes()` (`GetDiskFreeSpaceExW`; `None` si no se puede saber) y, antes de escribir, `ensure_clip_space()` compara con paquetes × copias (`.clip` + `.mp4`) + 16 MiB de margen. Si no cabe, el guardado falla con "not enough disk space in ...". Los errores 112/39 de `WriteFile`/rename se traducen a "disk full while writing the clip".
 - `cargo test --workspace` → **331 tests**, 0 fallos (4 ignorados de hardware); `cargo fmt --all --check` y el clippy de `scripts/check.ps1` limpios.
 - No probado con un volumen realmente lleno (solo con el chequeo forzado en tests).
 
@@ -296,7 +296,7 @@ Bugs resueltos:
 - Valores de fps 30/60/120 (120 = preset "personalizado"). Pacer: repeticiones con el pts del hueco, margen según el refresco, `skipped_slots` en la línea de stats; pool de WGC de 4.
 - Medido (RTX 3060, 1080p, 143 Hz, fuente `flip_source` con carga de GPU): 120 fps captured 143,9, encoded 120,0, repeated 0, skipped 0 (5 min); 60 fps encoded 60,0. Clip 60 s: `120/1`, 7126 frames, A/V a 36 ms.
 - Replay limitado a 60 s (UI 15 s/30 s/1 min; el engine rechaza más y recorta configs antiguas a 60 s).
-- Herramienta de perfil: `crates/clipcore-capture-win/examples/flip_source.rs` (`tests/performance/README.md`).
+- Herramienta de perfil: `crates/otomachi-capture-win/examples/flip_source.rs` (`tests/performance/README.md`).
 
 ## Bloqueos / deuda conocida
 
@@ -305,7 +305,7 @@ Bugs resueltos:
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Reproductor: sin miniaturas; los FPS mostrados son los configurados, no los medidos del MP4.
 - El instalador NSIS no está firmado (SmartScreen avisa) y no hay auto-update.
-- Audio: sin audio por proceso; `clipcore-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo).
+- Audio: sin audio por proceso; `otomachi-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo).
 - Encoder: la entrada NV12 va en memoria del sistema (sin `IMFDXGIDeviceManager`); HEVC/AV1 solo por hardware; AMD/Intel y AV1 sin verificar.
 
 ## Próxima acción concreta

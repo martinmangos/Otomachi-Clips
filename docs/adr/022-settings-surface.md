@@ -1,7 +1,7 @@
 # ADR-022: Settings surface (UpdateSettings)
 
 ## Context
-ClipCore should behave like NVIDIA Instant Replay / Xbox Game Bar: a global
+OtomachiClips should behave like NVIDIA Instant Replay / Xbox Game Bar: a global
 hotkey saves the last N seconds and everything is configurable from the app.
 Until now only fps, bitrate, codec and source could change over IPC.
 
@@ -20,7 +20,7 @@ Until now only fps, bitrate, codec and source could change over IPC.
   `output_dir` `""` = the library folder; `output_resolution` is `native`,
   `1080p` or `720p`.
 - Presets: `rendimiento` 30/8000, `equilibrado` 60/16000, `alta` 60/30000,
-  `personalizado` keeps manual values (`clipcore_common::preset_params`).
+  `personalizado` keeps manual values (`otomachi_common::preset_params`).
   Choosing a preset sets fps/bitrate; manual fps/bitrate that differ from the
   preset turn it into `personalizado`. Old labels (`Balanced`) load as the
   Spanish names.

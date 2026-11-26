@@ -342,170 +342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "clipcore-audio"
-version = "0.1.0-alpha"
-dependencies = [
- "clipcore-common",
- "tracing",
- "windows",
-]
-
-[[package]]
-name = "clipcore-capture"
-version = "0.1.0-alpha"
-dependencies = [
- "async-trait",
- "clipcore-common",
- "tokio",
-]
-
-[[package]]
-name = "clipcore-capture-win"
-version = "0.1.0-alpha"
-dependencies = [
- "async-trait",
- "clipcore-capture",
- "clipcore-common",
- "tokio",
- "tracing",
- "windows",
-]
-
-[[package]]
-name = "clipcore-common"
-version = "0.1.0-alpha"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "clipcore-desktop"
-version = "0.1.0-alpha"
-dependencies = [
- "clipcore-common",
- "clipcore-ipc",
- "clipcore-storage",
- "serde",
- "tauri",
- "tauri-build",
- "tokio",
- "tracing",
- "windows",
-]
-
-[[package]]
-name = "clipcore-encoder"
-version = "0.1.0-alpha"
-dependencies = [
- "async-trait",
- "clipcore-capture",
- "clipcore-common",
- "tokio",
-]
-
-[[package]]
-name = "clipcore-encoder-win"
-version = "0.1.0-alpha"
-dependencies = [
- "async-trait",
- "clipcore-capture",
- "clipcore-common",
- "clipcore-encoder",
- "tokio",
- "tracing",
- "windows",
-]
-
-[[package]]
-name = "clipcore-engine"
-version = "0.1.0-alpha"
-dependencies = [
- "clipcore-audio",
- "clipcore-capture",
- "clipcore-capture-win",
- "clipcore-common",
- "clipcore-encoder",
- "clipcore-encoder-win",
- "clipcore-ipc",
- "clipcore-media",
- "clipcore-replay",
- "clipcore-storage",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "windows",
-]
-
-[[package]]
-name = "clipcore-ipc"
-version = "0.1.0-alpha"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "clipcore-media"
-version = "0.1.0-alpha"
-dependencies = [
- "async-trait",
- "clipcore-capture",
- "clipcore-common",
- "clipcore-encoder",
- "clipcore-encoder-win",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "clipcore-performance"
-version = "0.1.0-alpha"
-dependencies = [
- "clipcore-common",
-]
-
-[[package]]
-name = "clipcore-replay"
-version = "0.1.0-alpha"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "clipcore-storage"
-version = "0.1.0-alpha"
-dependencies = [
- "clipcore-common",
- "rusqlite",
- "tempfile",
- "tokio",
- "windows",
-]
-
-[[package]]
-name = "clipcore-test-support"
-version = "0.1.0-alpha"
-
-[[package]]
-name = "clipcore-ui-components"
-version = "0.1.0-alpha"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2287,6 +2123,170 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
+name = "otomachi-audio"
+version = "0.1.0-alpha"
+dependencies = [
+ "otomachi-common",
+ "tracing",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-capture"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "otomachi-common",
+ "tokio",
+]
+
+[[package]]
+name = "otomachi-capture-win"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "otomachi-capture",
+ "otomachi-common",
+ "tokio",
+ "tracing",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-common"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "otomachi-desktop"
+version = "0.1.0-alpha"
+dependencies = [
+ "otomachi-common",
+ "otomachi-ipc",
+ "otomachi-storage",
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "tracing",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-encoder"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "otomachi-capture",
+ "otomachi-common",
+ "tokio",
+]
+
+[[package]]
+name = "otomachi-encoder-win"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "otomachi-capture",
+ "otomachi-common",
+ "otomachi-encoder",
+ "tokio",
+ "tracing",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-engine"
+version = "0.1.0-alpha"
+dependencies = [
+ "otomachi-audio",
+ "otomachi-capture",
+ "otomachi-capture-win",
+ "otomachi-common",
+ "otomachi-encoder",
+ "otomachi-encoder-win",
+ "otomachi-ipc",
+ "otomachi-media",
+ "otomachi-replay",
+ "otomachi-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-ipc"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "otomachi-media"
+version = "0.1.0-alpha"
+dependencies = [
+ "async-trait",
+ "otomachi-capture",
+ "otomachi-common",
+ "otomachi-encoder",
+ "otomachi-encoder-win",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "otomachi-performance"
+version = "0.1.0-alpha"
+dependencies = [
+ "otomachi-common",
+]
+
+[[package]]
+name = "otomachi-replay"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "otomachi-storage"
+version = "0.1.0-alpha"
+dependencies = [
+ "otomachi-common",
+ "rusqlite",
+ "tempfile",
+ "tokio",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-test-support"
+version = "0.1.0-alpha"
+
+[[package]]
+name = "otomachi-ui-components"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "pango"

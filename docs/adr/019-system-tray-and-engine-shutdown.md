@@ -12,7 +12,7 @@ from the UI.
   selects on it next to Ctrl+C, so the same path runs: `shutdown_capture`, exit 0.
 - Desktop: `shutdown_engine` command; a "Detener motor" button in Settings with
   the in-app confirm dialog.
-- Tray (Tauri `tray-icon` feature, `tray.rs`): Abrir ClipCore, Guardar clip
+- Tray (Tauri `tray-icon` feature, `tray.rs`): Abrir OtomachiClips, Guardar clip
   (configured duration), Iniciar/Detener replay (one item; the action is chosen
   from the live status), Salir (el motor sigue), Detener motor y salir.
   Left click shows the window. A 2 s poll of `GetEngineStatus` updates the

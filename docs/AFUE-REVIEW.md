@@ -1,4 +1,4 @@
-# AFUE Analysis — ClipCore
+# AFUE Analysis — OtomachiClips
 
 ## Executive Summary
 
@@ -16,7 +16,7 @@
 ### Strengths
 
 1. **Clear Separation of Concerns**
-   - Capture (`clipcore-capture-win`), encoding (`clipcore-encoder-win`), audio (`clipcore-audio`), and muxing (`clipcore-media`) are cleanly separated into distinct crates.
+   - Capture (`otomachi-capture-win`), encoding (`otomachi-encoder-win`), audio (`otomachi-audio`), and muxing (`otomachi-media`) are cleanly separated into distinct crates.
    - Each crate has a single responsibility, making it easy to replace or mock components.
 
 2. **Well-Defined Contracts**
@@ -29,7 +29,7 @@
    - Encoder recreation on resolution change with proper drain.
 
 4. **Error Handling**
-   - `ClipCoreError` hierarchy provides context-aware errors.
+   - `OtomachiError` hierarchy provides context-aware errors.
    - Pipeline reports fatal errors as `PipelineEvent::Fatal` instead of panicking.
 
 ### Weaknesses
@@ -129,7 +129,7 @@
    - User sees only runtime errors, not helpful hints.
 
 4. **Error Handling Inconsistency**
-   - Some errors are returned (`ClipCoreError`), others logged and ignored (audio start).
+   - Some errors are returned (`OtomachiError`), others logged and ignored (audio start).
    - `Fatal` string in pipeline is generic; could include stack trace or more context.
 
 ---
@@ -261,7 +261,7 @@
 
 ## G. Conclusion
 
-ClipCore has a solid architectural foundation with clear separation of concerns and good error handling. The main optimization opportunities are:
+OtomachiClips has a solid architectural foundation with clear separation of concerns and good error handling. The main optimization opportunities are:
 
 1. **Pipeline parallelism** — currently single-threaded, can easily split into 3 stages.
 2. **Async hardware encoder** — already implemented but not used.

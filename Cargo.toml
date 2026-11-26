@@ -1,21 +1,21 @@
 [workspace]
 resolver = "3"
 members = [
-    "apps/clipcore-engine",
-    "apps/clipcore-desktop",
-    "crates/clipcore-common",
-    "crates/clipcore-ipc",
-    "crates/clipcore-capture",
-    "crates/clipcore-capture-win",
-    "crates/clipcore-encoder",
-    "crates/clipcore-encoder-win",
-    "crates/clipcore-audio",
-    "crates/clipcore-replay",
-    "crates/clipcore-media",
-    "crates/clipcore-storage",
-    "crates/clipcore-performance",
-    "crates/clipcore-ui-components",
-    "crates/clipcore-test-support",
+    "apps/otomachi-engine",
+    "apps/otomachi-desktop",
+    "crates/otomachi-common",
+    "crates/otomachi-ipc",
+    "crates/otomachi-capture",
+    "crates/otomachi-capture-win",
+    "crates/otomachi-encoder",
+    "crates/otomachi-encoder-win",
+    "crates/otomachi-audio",
+    "crates/otomachi-replay",
+    "crates/otomachi-media",
+    "crates/otomachi-storage",
+    "crates/otomachi-performance",
+    "crates/otomachi-ui-components",
+    "crates/otomachi-test-support",
 ]
 
 [workspace.package]
@@ -23,7 +23,7 @@ version = "0.1.0-alpha"
 edition = "2024"
 rust-version = "1.85" # minimum for edition 2024
 license = "MIT OR Apache-2.0"
-authors = ["ClipCore contributors"]
+authors = ["OtomachiClips contributors"]
 publish = false
 
 [workspace.lints.rust]

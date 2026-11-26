@@ -1,0 +1,26 @@
+[package]
+name = "otomachi-media"
+description = "Muxing utilities and MP4 container handling."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+otomachi-common = { path = "../otomachi-common" }
+async-trait = "0.1"
+
+[dev-dependencies]
+otomachi-capture = { path = "../otomachi-capture" }
+otomachi-encoder = { path = "../otomachi-encoder" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# Real H.264 encoder for the ffprobe/ffmpeg validation test (tests/mp4_real_h264.rs).
+[target.'cfg(windows)'.dev-dependencies]
+otomachi-encoder-win = { path = "../otomachi-encoder-win" }
+
+[lints]
+workspace = true

@@ -15,7 +15,7 @@ Las opciones eran: (a) el sink writer de Media Foundation, (b) el crate `mp4` de
 
 ## Decisión
 
-1. **Muxer propio** en `clipcore-media`: `mp4::Mp4Writer<W: Write + Seek>` (escritura en una pasada, `moov` al final) y `annexb` (split de NAL, Annex-B → AVCC, construcción de `avcC`). Sin dependencias nuevas.
+1. **Muxer propio** en `otomachi-media`: `mp4::Mp4Writer<W: Write + Seek>` (escritura en una pasada, `moov` al final) y `annexb` (split de NAL, Annex-B → AVCC, construcción de `avcC`). Sin dependencias nuevas.
 2. **Alcance acotado:** H.264, una pista de vídeo, sin B-frames (sin `ctts`), `moov` al final, `mdat` con cabecera `largesize` (16 bytes, siempre; evita reescribir el archivo al superar 4 GiB), `co64` cuando hace falta.
 3. **Contrato del muxer:** muestras en orden de decodificación = presentación; PTS en nanosegundos (ADR-008), rebaseados a 0; la primera muestra es keyframe.
 4. **Salida del engine (modo real):** `<base>.clip` **y** `<base>.mp4`. `ClipMetadata::file_path` y `ReplaySaved.path` apuntan al `.mp4`. El `.clip` se conserva como copia fiel de los paquetes.
@@ -27,7 +27,7 @@ Las opciones eran: (a) el sink writer de Media Foundation, (b) el crate `mp4` de
 - El `.clip` y el `.mp4` ocupan espacio por duplicado. Aceptado: el `.clip` es el formato de referencia hasta que se decida si se elimina.
 - Si el encoder empieza a usar B-frames, el muxer tendrá que escribir `ctts` (hoy rechaza PTS decrecientes).
 - Sin `faststart`, el `.mp4` no es reproducible en streaming antes de terminar la descarga; para clips locales no importa.
-- Validación: `crates/clipcore-media/tests/mp4_real_h264.rs` genera un MP4 con el encoder MF real (640x360, 60 frames) y comprueba `ffprobe` (`codec_name=h264`, dimensiones, `nb_frames=60`) y `ffmpeg -f null` sin errores. Se omite si `ffprobe`/`ffmpeg` no están en PATH.
+- Validación: `crates/otomachi-media/tests/mp4_real_h264.rs` genera un MP4 con el encoder MF real (640x360, 60 frames) y comprueba `ffprobe` (`codec_name=h264`, dimensiones, `nb_frames=60`) y `ffmpeg -f null` sin errores. Se omite si `ffprobe`/`ffmpeg` no están en PATH.
 
 ## Alternativas rechazadas
 

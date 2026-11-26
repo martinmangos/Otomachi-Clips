@@ -9,14 +9,14 @@ El engine arrancaba siempre con `EngineConfig::default()`. Los cambios hechos de
 
 ## Decisión
 
-1. **Formato y ubicación.** TOML (crate `toml` 0.9) en `%APPDATA%\ClipCore\config.toml`. La ruta por defecto la calcula `clipcore_storage::default_config_path()`. El engine acepta `--config <PATH>` para usar otro archivo.
+1. **Formato y ubicación.** TOML (crate `toml` 0.9) en `%APPDATA%\OtomachiClips\config.toml`. La ruta por defecto la calcula `otomachi_storage::default_config_path()`. El engine acepta `--config <PATH>` para usar otro archivo.
 
 2. **Prioridad.** `--config` > archivo > valores por defecto. Para `--output-dir` y `--source`, la CLI es un override de la sesión. Hay un matiz: el archivo guarda el estado activo del engine (fps, bitrate y fuente). Si se arranca con `--source X` y después se cambia el fps por IPC, `X` queda como fuente por defecto en el siguiente guardado. `output_dir` del archivo nunca lo escribe la CLI.
 
 3. **Modelo.**
    - `#[serde(default)]` a nivel de struct: los campos omitidos toman el valor de `Default`.
    - `performance_governor` es `#[serde(skip)]`: es estado de ejecución y no se persiste.
-   - Campos aditivos: `capture_source_id` (`"monitor:0"`), `audio_enabled` (`true`) y `output_dir` (`Option<PathBuf>`, `None` = `%USERPROFILE%\Videos\ClipCore`). Los campos existentes no se renombran.
+   - Campos aditivos: `capture_source_id` (`"monitor:0"`), `audio_enabled` (`true`) y `output_dir` (`Option<PathBuf>`, `None` = `%USERPROFILE%\Videos\OtomachiClips`). Los campos existentes no se renombran.
    - `validate()` también exige una fuente no vacía.
 
 4. **Carga.** `EngineConfig::load_or_default(path)` devuelve `(config, LoadOutcome)`:
@@ -27,7 +27,7 @@ El engine arrancaba siempre con `EngineConfig::default()`. Los cambios hechos de
 
 5. **Guardado.** Solo tras una respuesta OK de `Reconfigure` o `SetSource` (`server.rs` llama a `EngineService::persist_config()`). La escritura es atómica: se escribe en `config.toml.tmp`, se hace `sync_all` y se renombra sobre el destino. Si algo falla se borra el temporal y el archivo anterior queda intacto. `save()` valida antes de escribir, así que nunca se guarda una config que el siguiente arranque descartaría. Un fallo al guardar es un WARN y no afecta a la respuesta IPC.
 
-6. **Contrato IPC intacto.** No se añaden mensajes ni campos IPC. El dashboard muestra la ruta a través de `connection_info`, un DTO local de Tauri. Si el engine arranca con `--config`, el dashboard necesita `CLIPCORE_CONFIG` con la misma ruta.
+6. **Contrato IPC intacto.** No se añaden mensajes ni campos IPC. El dashboard muestra la ruta a través de `connection_info`, un DTO local de Tauri. Si el engine arranca con `--config`, el dashboard necesita `OTOMACHI_CONFIG` con la misma ruta.
 
 7. **Audio.** `audio_enabled` se persiste, pero el engine aún no lo consume. Se conectará con la integración de audio (M3).
 
