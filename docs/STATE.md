@@ -8,7 +8,7 @@
 |------|--------|-------|
 | M0 — Investigación y arquitectura | ✅ Completo | Workspace, docs y contratos base. |
 | M1 — Captura real de video | 🟡 Integrado | WGC monitor/ventana en `clipcore-capture-win`, integrado en el engine (hilo dedicado). Pendiente: DXGI fallback, zero-copy GPU, captura por aplicación. |
-| M2 — Codificación H.264 | 🟡 Software integrado + MP4 | `MfH264Encoder` (MFT síncrono "H264 Encoder MFT"), contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-010). El engine guarda `.mp4` en modo real. Pendiente: camino hardware async (NVENC/AMF/QSV). ADR-017: el encoder activo (nombre + hardware/CPU) se expone en `EngineStatus` y el engine falla en vez de caer en software salvo `allow_software_encoder` / `--allow-software-encoder`. |
+| M2 — Codificación H.264 | ✅ Integrado + MP4 | `MfVideoEncoder` (Media Foundation): MFT hardware **asíncrono** (NVENC/AMF/QuickSync; `MF_TRANSFORM_ASYNC_UNLOCK` + `IMFMediaEventGenerator`, plazo de 5 s) con enumeración por fabricante (`VEN_10DE`/`1002`/`8086`) y vuelta al MFT software si el hardware falla; contrato ADR-008 y muxer MP4 propio (`clipcore-media`, ADR-010). Entrada NV12 en memoria del sistema (sin `IMFDXGIDeviceManager`). Pendiente: verificar AMD/Intel, zero-copy GPU y el camino AV1. ADR-017: el encoder activo (nombre + hardware/CPU) se expone en `EngineStatus` y el engine falla en vez de caer en software salvo `allow_software_encoder` / `--allow-software-encoder`. |
 | M3 — Audio WASAPI | ✅ Completo | `clipcore-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). AAC-LC en `AacEncoder` (MF), pista `soun` en el MP4 e integración en el engine con silencio de huecos y `--no-audio` (ADR-012). Pendiente: audio por proceso y reconexión de dispositivo. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
@@ -287,10 +287,11 @@ Bugs resueltos:
 - El `.mp4` no escribe B-frames (`ctts`) ni faststart; el `.clip` sigue escribiéndose junto al `.mp4`.
 - Reproductor: sin miniaturas; los FPS mostrados son los configurados, no los medidos del MP4.
 - El instalador NSIS no está firmado (SmartScreen avisa) y no hay auto-update.
-- Audio: sin audio por proceso; `clipcore-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo). El camino hardware async del encoder está sin implementar.
+- Audio: sin audio por proceso; `clipcore-audio` no tiene reconexión si el dispositivo desaparece (la pista del clip termina antes que el vídeo).
+- Encoder: la entrada NV12 va en memoria del sistema (sin `IMFDXGIDeviceManager`); HEVC/AV1 solo por hardware; AMD/Intel y AV1 sin verificar.
 
 ## Próxima acción concreta
 
-1. **M3 (cerrado):** pendiente solo audio por proceso y reconexión de dispositivo.
-2. **M2b:** camino hardware async (NVENC/AMF/QSV).
-3. Firma del instalador NSIS.
+1. **Rendimiento:** conversión NV12 en GPU + `IMFDXGIDeviceManager` (zero-copy) y medir antes/después; hoy la captura copia GPU→CPU y escala en CPU.
+2. **Robustez:** migraciones versionadas de SQLite, recuperación al arrancar y aviso de disco lleno (SPEC-GAP §18).
+3. **Producto:** miniaturas en la biblioteca y pantalla de diagnósticos; firma del instalador NSIS.
