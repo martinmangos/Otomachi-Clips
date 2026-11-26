@@ -8,6 +8,7 @@ const state = {
   config: null,
   sources: [],
   encoders: [],
+  encodersLoaded: false,
   devices: [],
   activeSource: null,
   clips: [],
@@ -257,6 +258,8 @@ async function refreshAll() {
 
 async function refreshConfig() {
   try {
+    // The engine may have been offline at startup: retry until the list arrives.
+    if (!state.encodersLoaded) await refreshEncoders();
     state.config = await api("get_config");
     renderSettings();
     renderDashboard();
@@ -268,6 +271,7 @@ async function refreshConfig() {
 async function refreshEncoders() {
   try {
     state.encoders = await api("get_encoders");
+    state.encodersLoaded = true;
   } catch {
     // ignore while offline
   }
@@ -316,6 +320,7 @@ async function refreshClips() {
     state.clips = state.clips || [];
   }
   $("library-count").textContent = String(state.clips.length);
+  $("library-count").toggleAttribute("data-zero", state.clips.length === 0);
   renderClips();
 }
 
@@ -339,7 +344,7 @@ function renderClipContainer(container, clips) {
     row.dataset.play = clip.id;
     row.title = "Reproducir";
     row.innerHTML = `
-      <div class="clip-thumb">▶</div>
+      <div class="clip-thumb">&#xE768;</div>
       <div class="clip-main">
         <div class="clip-name">${esc(basename(clip.file_path))}</div>
         <div class="clip-meta">${esc(clip.resolution)} · ${esc(clip.fps)} fps · ${esc(fmtDate(clip.created_at))}</div>
@@ -406,7 +411,7 @@ function renderCodecSelect() {
     if (!hardware && codec !== current) continue;
     const option = document.createElement("option");
     option.value = codec;
-    option.textContent = `${label} — ${hardware ? hardware.name : "sin encoder hardware"}`;
+    option.textContent = `${label} — ${hardware ? hardware.name : state.encodersLoaded ? "sin encoder hardware" : "detectando…"}`;
     select.appendChild(option);
   }
   select.value = current;

@@ -18,7 +18,9 @@
         "minHeight": 620,
         "resizable": true,
         "center": true,
-        "theme": "Dark"
+        "theme": "Dark",
+        "transparent": true,
+        "windowEffects": { "effects": ["mica"] }
       }
     ],
     "security": {

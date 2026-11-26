@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ClipCore</title>
   <link rel="stylesheet" href="styles.css" />
+<script>
+(function(){var h=document.documentElement,n=function(){h.classList.add("no-mica")};
+try{navigator.userAgentData.getHighEntropyValues(["platformVersion"]).then(function(v){if(parseInt(v.platformVersion)<13)n()},n)}catch(e){n()}})();
+</script>
 </head>
 <body>
   <div class="app">
@@ -30,14 +34,14 @@
 
       <nav class="nav" aria-label="Secciones">
         <button class="nav-item active" data-view="dashboard">
-          <span class="nav-icon" aria-hidden="true">◉</span> <span>Inicio</span>
+          <span class="nav-icon" aria-hidden="true">&#xE80F;</span> <span>Inicio</span>
         </button>
         <button class="nav-item" data-view="library">
-          <span class="nav-icon" aria-hidden="true">▤</span> <span>Clips</span>
+          <span class="nav-icon" aria-hidden="true">&#xE714;</span> <span>Clips</span>
           <span class="pill" id="library-count">0</span>
         </button>
         <button class="nav-item" data-view="settings">
-          <span class="nav-icon" aria-hidden="true">⚙</span> <span>Ajustes</span>
+          <span class="nav-icon" aria-hidden="true">&#xE713;</span> <span>Ajustes</span>
         </button>
       </nav>
 
