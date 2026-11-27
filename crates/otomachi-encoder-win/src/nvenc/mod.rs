@@ -7,7 +7,11 @@
 //! synchronous mode (one `nvEncEncodePicture` + `nvEncLockBitstream` per frame).
 
 mod api;
+mod encoder;
 pub mod sys;
 
 pub use api::{Api, Caps, CodecCaps, probe};
+pub use encoder::{NvencConfig, NvencEncoder};
 
+#[cfg(test)]
+mod tests;

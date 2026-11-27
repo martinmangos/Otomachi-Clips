@@ -1,7 +1,7 @@
 # ADR-030: Encoder NVENC directo (SDK) además del MFT de NVIDIA
 
 - **Fecha:** 2026-11-27
-- **Estado:** Propuesto (borrador). Nada implementado.
+- **Estado:** Aceptado. Fases 0 a 2 implementadas (`crates/otomachi-encoder-win/src/nvenc/`, sin conectar al pipeline); fases 3 a 5 pendientes.
 
 ## Contexto
 
@@ -26,11 +26,16 @@
   Windows. `nvenc`/`nvenc-sys` antiguos y sin mantenimiento. Ninguno compensa
   la dependencia.
 - **Cabecera:** `nvEncodeAPI.h` (Video Codec SDK / `nv-codec-headers` de
-  FFmpeg) tiene licencia tipo MIT en su cabecera (recordado, no verificado:
-  la fase 0 lo confirma y copia el aviso). El SDK completo (muestras,
-  bibliotecas) tiene otra licencia y no se redistribuye nada de él.
+  FFmpeg) tiene licencia MIT en su cabecera (**verificado en la fase 0**: el
+  `nvEncodeAPI.h` de `nv-codec-headers` n12.0.16.1, "Copyright (c) 2010-2022
+  NVIDIA Corporation", permiso para usar, copiar, modificar, publicar y
+  distribuir; el aviso completo está copiado en la cabecera de `sys.rs`). El
+  SDK completo (muestras, bibliotecas) tiene otra licencia y no se redistribuye
+  nada de él.
 - **Forma:** `crates/otomachi-encoder-win/src/nvenc/sys.rs` generado una vez
-  con bindgen a partir de esa cabecera (solo los tipos usados), con el aviso de
+  (bindgen-cli 0.73.2, libclang de pip, objetivo no-Windows para no incluir
+  `windows.h`; `GUID` = `windows::core::GUID`; los `NVENCAPI_*_VER` y los GUID
+  de códec/preset/perfil se escriben a mano al final del archivo) con bindgen a partir de esa cabecera (solo los tipos usados), con el aviso de
   licencia y tests de `size_of` de las estructuras grandes. Sin bindgen en el
   build, sin enlazado: `LoadLibraryW("nvEncodeAPI64.dll")` +
   `GetProcAddress` de `NvEncodeAPIGetMaxSupportedVersion` y
@@ -197,3 +202,50 @@ verde. Los tests reales se saltan solos sin GPU NVIDIA, sin
 6. Con batería y en modo ahorro: la grabación sigue o cae al respaldo con un aviso, sin cuelgue.
 7. Con OBS grabando NVENC a la vez: ambos funcionan o el nuestro cae al MFT/AMD con un log claro.
 8. `OTOMACHI_NVENC_SDK=0`: se reproduce el `E_UNEXPECTED` del MFT y el aviso de respaldo (confirma que el SDK es lo que lo arregla).
+
+## Resultados de las fases 0 a 2 (RTX 3060 de escritorio, driver 621.24)
+
+- **Fase 0.** `Api::load` + `probe`: la DLL declara API 13.1 (la cabecera es la
+  12.0; el driver acepta lo anterior). Códecs: H.264 (máx. 4096x4096) y HEVC
+  (máx. 8192x8192); **AV1 no está** en la RTX 30, como se esperaba. Sin la DLL
+  (`load_from` con un nombre inexistente) devuelve `Err("... not found")` sin
+  pánico. Los asserts de `size_of`/`align_of`/`offset_of` que emite bindgen
+  están en `sys.rs` como comprobaciones en tiempo de compilación.
+- **Fase 1.** `NvencEncoder::new` abre la sesión sobre el `ID3D11Device` del
+  adaptador NVIDIA (por LUID), preset P5 + tuning `HIGH_QUALITY`, CBR, GOP =
+  fps, sin B, `repeatSPSPPS`, VUI BT.709 limitado. El primer paquete es IDR y
+  trae SPS/PPS (H.264) o VPS/SPS/PPS (HEVC); `codec_config()` también
+  (`nvEncGetSequenceParams`).
+- **Fase 2.** Las texturas NV12 del anillo de `GpuConverter` se registran al
+  verlas por primera vez; `encode_gpu` (BGRA a NV12 a NVENC) y `encode_nv12`
+  síncronos, `request_keyframe` (`FORCEIDR`), `drain_sync` vacío (no hay cola),
+  `Drop` libera registros, bitstream y sesión en ese orden. 300 frames a
+  1080p60: `pts` crecientes, IDR en 0/60/120/180/240, el flujo Annex-B elemental (sin MP4; el muxer llega en la fase 3) pasa
+  `ffmpeg -v error -i x -f null -` sin errores con 300 frames (H.264 y HEVC).
+- **Latencia y bitrate** (build release, 1080p, contenido de ruido sobre
+  gradiente = peor caso, CBR 16000 kbit/s, P5 HQ, 10 s por caso, ritmo real):
+
+  | Caso | encode p50 | encode p99 | kbit/s medidos |
+  |---|---|---|---|
+  | H.264 60 fps | 4,62 ms | 9,97 ms | 16849 |
+  | H.264 120 fps | 4,56 ms | 5,12 ms | 17007 |
+  | HEVC 60 fps | 3,51 ms | 5,51 ms | 16790 |
+  | HEVC 120 fps | 3,30 ms | 4,77 ms | 16409 |
+
+  La conversión BGRA a NV12 en GPU cuesta 0,03 ms de p50 (p99 0,2 ms). El
+  bitrate queda a +2,6 % a +6,3 % del pedido (dentro de +-10 %).
+- **Decisión síncrono/asíncrono:** el criterio de la sección 3 (p99 por encima
+  de medio intervalo: 4,17 ms a 120 fps) **se incumple** en H.264 a 120 fps
+  (p50 4,56 ms) y también en HEVC 120 (p99 4,77 ms); a 60 fps el p99 de H.264
+  (9,97 ms, un pico) supera el medio intervalo de 8,3 ms. El contenido de
+  prueba es el peor caso (ruido); con imagen de juego real será menor, pero
+  hasta medirlo en la fase 5 el modo síncrono bloquea el hilo de captura/encode
+  más de lo deseable a 120 fps: se recomienda implementar el modo asíncrono
+  (`nvEncRegisterAsyncEvent` + anillo de bitstreams) antes o durante la fase 3
+  si la fase 5 lo confirma. A 60 fps el modo síncrono cabe (p50 < 5 ms).
+- **Sorpresas de la API:** la cabecera 12.0 usa `NV_ENC_CONFIG_VER` con versión
+  de estructura 8 (no 7); `NVENCAPI_VERSION` lo evalúa mal bindgen (hay que
+  calcularlo a mano); el `ID3D11Texture2D` de origen del `GpuConverter` necesita
+  `BIND_RENDER_TARGET` para el video processor (ya lo tienen las capturas WGC).
+  Las texturas NV12 del anillo (render target + shader resource) se registran
+  sin problemas con `pitch = 0`.
