@@ -22,9 +22,10 @@
 //! [`list_video_encoders`] reports every encoder MFT of a codec with its vendor.
 //!
 //! Colour conversion: BGRA → NV12 using BT.709, limited (studio) range. On the
-//! CPU see [`bgra_to_nv12`]; with a shared D3D11 device and a hardware MFT the
-//! video processor does it (and the scaling) on the GPU, see
-//! [`MfVideoEncoder::with_gpu_device`] (ADR-026 step 5).
+//! CPU see [`bgra_to_nv12`]; with a shared D3D11 device the video processor does
+//! it (and the scaling) on the GPU, see [`MfVideoEncoder::with_gpu_device`]
+//! (ADR-026 step 5). A hardware MFT takes the NV12 texture directly; a software
+//! MFT takes NV12 read back to system memory (ADR-026 addendum).
 #![cfg(windows)]
 // Media Foundation / COM is only reachable through FFI; every `unsafe` block
 // below carries a `// SAFETY:` justification.
@@ -46,7 +47,7 @@ mod gpu;
 pub mod nvenc;
 pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
 pub use facade::{Backend, WinVideoEncoder, nvenc_preset_for};
-use gpu::{GpuConverter, POOL_SIZE};
+use gpu::{GpuConverter, Nv12Readback, POOL_SIZE};
 
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
@@ -1096,6 +1097,8 @@ pub struct MfVideoEncoder {
     choice: EncoderChoice,
     /// Active GPU conversion; `Some` only when the MFT accepted the D3D manager.
     gpu: Option<GpuConverter>,
+    /// GPU conversion for the software MFT: NV12 is read back to system memory.
+    gpu_readback: Option<Nv12Readback>,
     /// NV12 textures submitted whose packet has not come out yet.
     gpu_inflight: usize,
     backend_name: String,
@@ -1195,6 +1198,7 @@ impl MfVideoEncoder {
             gpu_device: device,
             choice,
             gpu: None,
+            gpu_readback: None,
             gpu_inflight: 0,
             backend_name: String::from("unknown"),
             is_hardware: false,
@@ -1221,11 +1225,12 @@ impl MfVideoEncoder {
         self.is_hardware
     }
 
-    /// True when frames are converted on the GPU: feed them with
+    /// True when frames are converted on the GPU (zero-copy for a hardware
+    /// MFT, NV12 readback for a software MFT): feed them with
     /// [`Self::encode_gpu`] instead of [`Self::encode_scaled_sync`].
     #[must_use]
     pub const fn gpu_active(&self) -> bool {
-        self.gpu.is_some()
+        self.gpu.is_some() || self.gpu_readback.is_some()
     }
 
     /// Settings in use.
@@ -1413,10 +1418,13 @@ impl MfVideoEncoder {
         self.events = events;
         if hardware {
             self.enable_gpu();
+        } else if self.choice == EncoderChoice::Software {
+            self.enable_gpu_readback();
         }
 
         if let Err(e) = self.start_stream() {
             self.gpu = None;
+            self.gpu_readback = None;
             self.shutdown_transform();
             self.codec_config = None;
             self.manual_gop = false;
@@ -1449,6 +1457,23 @@ impl MfVideoEncoder {
             Err(e) => tracing::warn!(
                 error = %e, mft = %self.backend_name,
                 "GPU frame path unavailable; converting on the CPU"
+            ),
+        }
+    }
+
+    /// With the explicit software plan, converts on the GPU when the capture
+    /// device is available and reads back only NV12 (1.5 B/px instead of the
+    /// 4 B/px BGRA copy). A failure leaves the CPU path in place.
+    fn enable_gpu_readback(&mut self) {
+        let Some(device) = self.gpu_device.as_ref() else {
+            return;
+        };
+        let (w, h) = (self.settings.width, self.settings.height);
+        match Nv12Readback::new(device, w, h) {
+            Ok(reader) => self.gpu_readback = Some(reader),
+            Err(e) => tracing::warn!(
+                error = %e, mft = %self.backend_name,
+                "GPU NV12 readback unavailable; converting on the CPU"
             ),
         }
     }
@@ -1911,7 +1936,9 @@ impl MfVideoEncoder {
 
     /// Encodes one BGRA texture of the shared device (the even crop
     /// `crop_w`x`crop_h` at its top-left), converted to NV12 and scaled to the
-    /// configured size on the GPU and given to the MFT without leaving VRAM.
+    /// configured size on the GPU. A hardware MFT receives the NV12 texture
+    /// without leaving VRAM; a software MFT receives NV12 read back to system
+    /// memory (`nv12_memory_buffer`).
     ///
     /// # Errors
     /// `Unsupported` when [`Self::gpu_active`] is false; otherwise any GPU or MF
@@ -1932,19 +1959,32 @@ impl MfVideoEncoder {
         } else {
             duration
         };
-        // A ring texture may still be read by the MFT until its packet is out.
         let mut packets = Vec::new();
-        let deadline = Instant::now() + ASYNC_TIMEOUT;
-        while self.gpu_inflight + 1 >= POOL_SIZE {
-            self.wait_for_event(&mut packets, deadline)?;
+        let surface = self.gpu.is_some();
+        if surface {
+            // A ring texture may still be read by the MFT until its packet is out.
+            let deadline = Instant::now() + ASYNC_TIMEOUT;
+            while self.gpu_inflight + 1 >= POOL_SIZE {
+                self.wait_for_event(&mut packets, deadline)?;
+            }
         }
-        let Some(gpu) = self.gpu.as_mut() else {
+        let sample = if surface {
+            let gpu = self
+                .gpu
+                .as_mut()
+                .ok_or_else(|| OtomachiError::Unsupported("GPU path not active".into()))?;
+            let texture = gpu.convert(src, crop_w, crop_h)?;
+            let buf = gpu::surface_buffer(&texture)?;
+            Self::timed_sample(&buf, pts_ns, duration)?
+        } else if let Some(reader) = self.gpu_readback.as_mut() {
+            let nv12 = reader.convert(src, crop_w, crop_h)?;
+            Self::build_input_sample(&nv12, pts_ns, duration)?
+        } else {
             return Err(OtomachiError::Unsupported("GPU path not active".into()));
         };
-        let texture = gpu.convert(src, crop_w, crop_h)?;
-        let buf = gpu::surface_buffer(&texture)?;
-        let sample = Self::timed_sample(&buf, pts_ns, duration)?;
-        self.gpu_inflight += 1;
+        if surface {
+            self.gpu_inflight += 1;
+        }
         packets.extend(self.submit(&sample)?);
         Ok(packets)
     }

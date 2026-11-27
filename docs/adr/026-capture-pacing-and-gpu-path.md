@@ -33,14 +33,17 @@ decida descartarlo, y el BGRA→NV12 se hace en CPU, en el mismo hilo.
 5. **Ruta GPU (después).** BGRA→NV12 con `ID3D11VideoProcessor` en el device
    de captura, y textura NV12 directa al MFT hardware vía
    `IMFDXGIDeviceManager` + `MFCreateDXGISurfaceBuffer`. El MFT software
-   conserva la ruta CPU actual.
+   también convierte en GPU y lee solo NV12 a memoria del sistema (1,5 B/px);
+   la ruta CPU queda como respaldo (ver addendum de 2026-11-27).
 
 ## Contratos
 `CaptureSource` y `SetSource { source_id }` no cambian. Las fuentes nuevas son
 specs de texto que `parse_source` resuelve a `Application { pid }`:
 `process:<exe>` (ventana principal del proceso) y `auto` (proceso de la
 ventana en primer plano que cubre su monitor). `Capture::next_frame` sigue
-entregando BGRA en CPU para la ruta software; la ruta GPU va en el encoder Windows.
+entregando BGRA en CPU cuando `gpu_frames=false`; con la ruta GPU activa entrega
+una textura y el encoder elige superficie DXGI (MFT hardware) o NV12 leído a CPU
+(MFT software). El trait no cambia.
 
 Paso 6 (UI y recuperación): la config y `SetSource` guardan siempre el spec, no
 el pid, y la recuperación (ADR-020) lo resuelve en cada reintento. Con fuente
@@ -60,7 +63,7 @@ porque un juego cerrado puede tardar en volver; `Recovering` ya cubre la espera.
 - `WgcCapture::set_gpu_frames(true)` (por defecto en el pipeline; `OTOMACHI_GPU_PATH=0` la desactiva): cada frame de WGC se copia GPU a GPU (`CopyResource`, sin `Map`) a una textura BGRA propia y `next_frame` devuelve `data` vacío. El device D3D11 se crea con `VIDEO_SUPPORT` y protección multihilo, y se comparte con el encoder (`d3d_device()`, `gpu_frame()`). El trait `Capture` no cambia.
 - `MfVideoEncoder::with_gpu_device`: si el MFT hardware acepta `MFT_MESSAGE_SET_D3D_MANAGER` (`IMFDXGIDeviceManager`), `encode_gpu` convierte con `ID3D11VideoProcessor` (BGRA a NV12, BT.709 limitado vía color spaces DXGI, recorte par y escalado a `output_resolution` en el mismo paso) hacia un anillo de 12 texturas NV12 y entrega `MFCreateDXGISurfaceBuffer`. Una textura solo se reutiliza cuando los paquetes en vuelo (`gpu_inflight`) dejan sitio. H.264 y HEVC usan la misma ruta (AV1 no tiene MFT en esta GPU).
 - Repetición de frames: se vuelve a convertir la última textura BGRA (barato, en GPU).
-- Fallback (una línea de log): MFT software, fallo del video processor o del D3D manager (`gpu_frames=false` en "MF video encoder ready"), o error en `encode_gpu`: el pipeline pasa la captura a modo CPU, lee la textura retenida (`read_gpu_frame`) y sigue por `encode_scaled_sync`. La captura nunca falla por esto.
+- Fallback (una línea de log): fallo del video processor, del D3D manager o del NV12 readback (`gpu_frames=false` en "MF video encoder ready"), o error en `encode_gpu`: el pipeline pasa la captura a modo CPU, lee la textura retenida (`read_gpu_frame`) y sigue por `encode_scaled_sync`. La captura nunca falla por esto.
 - Medición (RTX 3060, 1920x1080, H.264 NVENC 60 fps, monitor con una página con barras de color y bloques animados; 1 min; mismo escenario, la fuente entregó 24-39 fps reales, no 60+): CPU del engine 38,6-42,5 % de un núcleo con `OTOMACHI_GPU_PATH=0` frente a 5,3 % con la ruta GPU; 0 encodes lentos en ambos; clips de 568 y 587 frames en ~9,5 s, reproducibles (ffprobe). Tests: conversión de color contra `bgra_to_nv12` (tolerancia 4), escalado y codificación real de 36 texturas con reutilización del anillo.
 
 ## Paso 5: pruebas del respaldo a CPU (sin hardware no NVIDIA)
@@ -76,6 +79,13 @@ porque un juego cerrado puede tardar en volver; `Recovering` ya cubre la espera.
 
 ## Paso 5: selección de codificador (estilo OBS)
 - Config `video_encoder` (`"auto"` por defecto; ficheros viejos sin el campo = auto) y `SettingsPatch.encoder`, ambos opcionales con `serde(default)` (sin romper el contrato IPC). `EncoderEntry` gana `id` y `adapter` (también con `default`); `EngineConfig` IPC gana `video_encoder`. El id es `vendor:codec:luid` (`nvenc|amd|qsv|hw`, LUID en hex de 16 dígitos) o `software:h264`; fijar un encoder fija también `video_codec` (que sigue siendo el valor persistido del códec).
-- `list_video_encoders` devuelve una entrada por (MFT, adaptador) con `MFTEnum2` + `MFT_ENUM_ADAPTER_LUID`, más el MFT software H.264. Con una elección explícita el motor activa solo MFT de ese LUID y crea el device de captura en ese adaptador (`D3D_DRIVER_TYPE_UNKNOWN`) para mantener la ruta GPU. `software:h264` usa la CPU (sin ruta GPU) y cuenta como opt-in explícito (ADR-017); `auto` nunca elige software en silencio.
+- `list_video_encoders` devuelve una entrada por (MFT, adaptador) con `MFTEnum2` + `MFT_ENUM_ADAPTER_LUID`, más el MFT software H.264. Con una elección explícita el motor activa solo MFT de ese LUID y crea el device de captura en ese adaptador (`D3D_DRIVER_TYPE_UNKNOWN`) para mantener la ruta GPU. `software:h264` cuenta como opt-in explícito (ADR-017) y, si hay device de captura, convierte en GPU y lee NV12 a CPU (addendum de 2026-11-27); sin device o con `OTOMACHI_GPU_PATH=0` usa la CPU completa. `auto` nunca elige software en silencio.
 - Si el id elegido ya no existe (GPU quitada, driver cambiado) se avisa en `status.warning`, se registra y se usa auto.
 - Verificado en RTX 3060: auto, NVENC H.264, NVENC HEVC y software H.264 producen clips con el `codec_name` esperado (`tests/encoder_choice_real.rs`). Sin verificar en un portátil híbrido ni con AMD/Intel.
+
+## Addendum 2026-11-27: NV12 en GPU también con el MFT software
+- Decisión cambiada: el plan `Software` ya no apaga los frames GPU al iniciar. El device solo existe tras `Capture::start`, así que el pipeline mantiene `gpu_frames=true` y lo desactiva después del arranque si no hay device. `OTOMACHI_GPU_PATH=0` sigue forzando la ruta CPU completa (no se pasa device al encoder).
+- `Nv12Readback` (`encoder-win/src/gpu.rs`) reutiliza el `ID3D11VideoProcessor` de la ruta hardware: `GpuConverter::convert` hace recorte par, escalado y BT.709 limitado en GPU; un staging texture NV12 (recreado solo si cambia el tamaño) se copia y se empaqueta a CPU. `MfVideoEncoder::encode_gpu` entrega ese NV12 al MFT software con `nv12_memory_buffer`, sin la copia BGRA de 4 B/px ni `bgra_scale_to_nv12`. Anillo DXGI y `IMFDXGIDeviceManager` quedan solo para el MFT hardware; NVENC y las rutas hardware no cambian.
+- Si el video processor o el readback fallan, `gpu_active()=false` y `leave_gpu_path` lee la textura retenida en BGRA y sigue con `encode_scaled_sync`: la grabación no se corta. La miniatura cada 2 s sigue usando `read_gpu_frame`.
+- Tests: el NV12 leído coincide con `bgra_to_nv12` (`assert_close(..., 4)`) en `software_nv12_readback_matches_cpu_conversion`; `software_encoder_encodes_gpu_texture_via_nv12_readback` codifica 3 texturas con el MFT software. Se saltan (`SKIP`) sin D3D11, sin video processor o sin MFT software.
+- Medido en esta PC (RTX 3060, release, 60 iteraciones): conversión CPU 1080p 4,864 -> 4,833 ms/frame (sin cambios); escalado CPU 1440p->1080p 15,082 -> 14,890 ms/frame. Ruta GPU + readback NV12: 1,871 ms/frame a 1080p y 1,472 ms/frame de 1440p a 1080p (~2,6x y ~10x respectivamente). No verificado en AMD/Intel, portátiles híbridos ni AV1 (el plan software solo existe para H.264).

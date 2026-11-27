@@ -1250,9 +1250,11 @@ mod win {
         let _timer = HighResTimer::begin();
         let mut capture = WgcCapture::new(config.source.clone());
         capture.set_target_fps(config.fps);
-        // ADR-026 step 5: frames stay in VRAM for a hardware MFT. Software or any
-        // failure falls back to the CPU path below; OTOMACHI_GPU_PATH=0 forces it.
-        capture.set_gpu_frames(std::env::var("OTOMACHI_GPU_PATH").map_or(true, |v| v != "0"));
+        // ADR-026 step 5: frames stay in VRAM for a hardware MFT, and also for
+        // the software MFT when the GPU can convert to NV12. Any failure falls
+        // back to the CPU path below; OTOMACHI_GPU_PATH=0 forces it.
+        let gpu_path_allowed = std::env::var("OTOMACHI_GPU_PATH").map_or(true, |v| v != "0");
+        capture.set_gpu_frames(gpu_path_allowed);
         let (plan, plan_warning) = if config.encoder == "auto" {
             (EncoderPlan::Auto, None)
         } else {
@@ -1284,10 +1286,15 @@ mod win {
                 );
                 capture.set_adapter_luid(Some(luid));
             }
-            EncoderPlan::Software => capture.set_gpu_frames(false),
+            // The device only exists after `start`: keep GPU frames for a
+            // software encoder too, and drop them below if there is no device.
+            EncoderPlan::Software => {}
             EncoderPlan::Auto => {}
         }
         rt.block_on(capture.start())?;
+        if plan == EncoderPlan::Software && capture.d3d_device().is_none() {
+            capture.set_gpu_frames(false);
+        }
         info!(source = ?config.source, fps = config.fps, encoder = %config.encoder, "pipeline started");
         let target = describe_target(&config.source);
 

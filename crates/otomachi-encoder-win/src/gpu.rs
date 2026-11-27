@@ -11,14 +11,15 @@ use otomachi_common::OtomachiError;
 use std::mem::ManuallyDrop;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT,
     D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_STREAM,
     D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
-    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11Texture2D, ID3D11VideoContext1,
-    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -326,6 +327,112 @@ impl GpuConverter {
     }
 }
 
+/// Converts BGRA to NV12 on the GPU and reads only the NV12 back to system
+/// memory for the synchronous software MFT. The staging texture is reused
+/// between frames; it is recreated only when the output size changes.
+pub(crate) struct Nv12Readback {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    converter: GpuConverter,
+    staging: Option<(ID3D11Texture2D, u32, u32)>,
+}
+
+impl Nv12Readback {
+    pub(crate) fn new(
+        device: &ID3D11Device,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Self, OtomachiError> {
+        // SAFETY: plain query of the immediate context of a valid device.
+        let ctx = unsafe { device.GetImmediateContext() }
+            .map_err(|e| gpu_err("GetImmediateContext", &e))?;
+        Ok(Self {
+            device: device.clone(),
+            ctx,
+            converter: GpuConverter::new(device, out_w, out_h)?,
+            staging: None,
+        })
+    }
+
+    /// Converts the top-left `w`x`h` region of `src` into tightly packed NV12
+    /// (`out_w`x`out_h`) and copies it to CPU memory.
+    pub(crate) fn convert(
+        &mut self,
+        src: &ID3D11Texture2D,
+        w: u32,
+        h: u32,
+    ) -> Result<Vec<u8>, OtomachiError> {
+        let texture = self.converter.convert(src, w, h)?;
+        let (out_w, out_h) = (self.converter.out_w, self.converter.out_h);
+        if self
+            .staging
+            .as_ref()
+            .is_none_or(|(_, sw, sh)| *sw != out_w || *sh != out_h)
+        {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: out_w,
+                Height: out_h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut staging = None;
+            // SAFETY: valid descriptor and out-pointer.
+            unsafe {
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut staging))
+                    .map_err(|e| gpu_err("CreateTexture2D(NV12 staging)", &e))?;
+            }
+            self.staging = Some((
+                staging.ok_or_else(|| {
+                    OtomachiError::Encoding("GPU path: null NV12 staging texture".into())
+                })?,
+                out_w,
+                out_h,
+            ));
+        }
+        let staging = &self
+            .staging
+            .as_ref()
+            .ok_or_else(|| OtomachiError::Encoding("GPU path: missing staging texture".into()))?
+            .0;
+        let (width, rows) = (out_w as usize, out_h as usize * 3 / 2);
+        // SAFETY: both textures are valid and share size/format. The mapped
+        // memory covers `RowPitch * rows`; it is unmapped before returning on
+        // every path after a successful Map.
+        unsafe {
+            self.ctx.CopyResource(staging, &texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| gpu_err("Map(NV12 staging)", &e))?;
+            let pitch = mapped.RowPitch as usize;
+            let result = if mapped.pData.is_null() || pitch < width {
+                Err(OtomachiError::Encoding(format!(
+                    "GPU path: bad NV12 staging map (pitch {pitch}, width {width})"
+                )))
+            } else {
+                let all = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * rows);
+                let mut packed = Vec::with_capacity(width * rows);
+                for row in all.chunks_exact(pitch).take(rows) {
+                    packed.extend_from_slice(&row[..width]);
+                }
+                Ok(packed)
+            };
+            self.ctx.Unmap(staging, 0);
+            result
+        }
+    }
+}
+
 /// Wraps an NV12 texture as an MF buffer with its length set (an MFT rejects a
 /// DXGI buffer whose current length is zero).
 pub(crate) fn surface_buffer(tex: &ID3D11Texture2D) -> Result<IMFMediaBuffer, OtomachiError> {
@@ -373,6 +480,39 @@ mod tests {
         }
         .ok()?;
         Some((dev?, ctx?))
+    }
+
+    /// Upload tightly packed BGRA into a shader-resource/render-target texture.
+    fn bgra_texture(
+        dev: &ID3D11Device,
+        bgra: &[u8],
+        w: usize,
+        h: usize,
+    ) -> Option<ID3D11Texture2D> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w as u32,
+            Height: h as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: bgra.as_ptr().cast(),
+            SysMemPitch: (w * 4) as u32,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex = None;
+        // SAFETY: valid descriptor/data; `bgra` outlives the call.
+        unsafe { dev.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }.ok()?;
+        tex
     }
 
     /// Four flat quadrants (red, green, blue, grey) of `size`x`size` BGRA.
@@ -561,5 +701,129 @@ mod tests {
         packets.extend(enc.drain_sync().expect("drain"));
         assert_eq!(packets.len(), 3 * POOL_SIZE);
         assert!(packets[0].is_keyframe);
+    }
+
+    #[test]
+    fn software_nv12_readback_matches_cpu_conversion() {
+        let size = 64;
+        let Some((dev, _ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        let bgra = quadrants(size);
+        let Some(tex) = bgra_texture(&dev, &bgra, size, size) else {
+            eprintln!("SKIP: cannot upload the BGRA texture");
+            return;
+        };
+        let mut reader = match Nv12Readback::new(&dev, size as u32, size as u32) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIP: no D3D11 video processor: {e}");
+                return;
+            }
+        };
+        let nv12 = reader
+            .convert(&tex, size as u32, size as u32)
+            .expect("convert");
+        assert_eq!(nv12.len(), size * size * 3 / 2);
+        assert_close(&nv12, &bgra_to_nv12(&bgra, size, size), size, 4);
+        // A second frame reuses the staging texture instead of recreating it.
+        let again = reader
+            .convert(&tex, size as u32, size as u32)
+            .expect("second convert");
+        assert_eq!(again, nv12);
+    }
+
+    #[test]
+    fn software_encoder_encodes_gpu_texture_via_nv12_readback() {
+        let _hw = crate::hw_lock();
+        use crate::{EncoderChoice, EncoderSettings, MfVideoEncoder};
+        let Some((dev, _ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        let (w, h) = (640usize, 360usize);
+        let Some(tex) = bgra_texture(&dev, &quadrants(w), w, w) else {
+            eprintln!("SKIP: cannot upload the BGRA texture");
+            return;
+        };
+        let settings = EncoderSettings {
+            width: w as u32,
+            height: h as u32,
+            fps: 60,
+            bitrate_kbps: 2000,
+            gop_frames: 60,
+            codec: otomachi_common::Codec::H264,
+        };
+        let Ok(mut enc) =
+            MfVideoEncoder::with_choice(settings, false, Some(dev), EncoderChoice::Software)
+        else {
+            eprintln!("SKIP: no software H.264 MFT");
+            return;
+        };
+        eprintln!("backend: {}", enc.backend_name());
+        if !enc.gpu_active() {
+            eprintln!("SKIP: software GPU NV12 path unavailable");
+            return;
+        }
+        assert!(!enc.is_hardware());
+        let step = std::time::Duration::from_nanos(1_000_000_000 / 60);
+        let mut packets = Vec::new();
+        for i in 0..3 {
+            let pts = i64::try_from(step.as_nanos() * i as u128).expect("pts");
+            packets.extend(
+                enc.encode_gpu(&tex, w as u32, h as u32, pts, step)
+                    .expect("encode_gpu"),
+            );
+        }
+        packets.extend(enc.drain_sync().expect("drain"));
+        assert_eq!(packets.len(), 3);
+        assert!(packets[0].is_keyframe);
+    }
+
+    fn noise_bgra(w: usize, h: usize, mut seed: u32) -> Vec<u8> {
+        (0..w * h * 4)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
+            })
+            .collect()
+    }
+
+    /// GPU conversion + NV12 readback, to compare with the CPU benches in
+    /// `lib.rs` (run with `--release --ignored --nocapture`).
+    #[test]
+    #[ignore = "benchmark: run in --release with --nocapture"]
+    fn bench_gpu_nv12_readback() {
+        let Some((dev, _ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        for (sw, sh, dw, dh) in [
+            (1920usize, 1080usize, 1920usize, 1080usize),
+            (2560, 1440, 1920, 1080),
+        ] {
+            let src = noise_bgra(sw, sh, 0x9E37_79B9);
+            let Some(tex) = bgra_texture(&dev, &src, sw, sh) else {
+                eprintln!("SKIP: cannot upload the BGRA texture");
+                return;
+            };
+            let Ok(mut reader) = Nv12Readback::new(&dev, dw as u32, dh as u32) else {
+                eprintln!("SKIP: no D3D11 video processor");
+                return;
+            };
+            for _ in 0..5 {
+                std::hint::black_box(reader.convert(&tex, sw as u32, sh as u32).expect("convert"));
+            }
+            let iterations = 60u32;
+            let start = std::time::Instant::now();
+            for _ in 0..iterations {
+                std::hint::black_box(reader.convert(&tex, sw as u32, sh as u32).expect("convert"));
+            }
+            eprintln!(
+                "gpu NV12 readback {sw}x{sh} -> {dw}x{dh}: {:.3} ms/frame ({iterations} iterations)",
+                (start.elapsed() / iterations).as_secs_f64() * 1000.0
+            );
+        }
     }
 }
