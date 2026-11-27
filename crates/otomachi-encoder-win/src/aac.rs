@@ -647,6 +647,7 @@ mod tests {
 
     #[test]
     fn one_second_sine_encodes_to_1024_sample_frames() {
+        let _serial = crate::serial_media_test();
         let mut enc = AacEncoder::new(SR, 2, 160_000).expect("AAC Encoder MFT");
         assert_eq!(enc.audio_specific_config(), vec![0x11, 0x90]);
         let packets = encode_one_second(&mut enc);
@@ -673,6 +674,7 @@ mod tests {
 
     #[test]
     fn pcm16_input_path_produces_the_same_frame_layout() {
+        let _serial = crate::serial_media_test();
         let mut enc = AacEncoder::with_input_format(SR, 2, 160_000, false).unwrap();
         assert!(!enc.uses_float_input());
         let packets = encode_one_second(&mut enc);
@@ -686,6 +688,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_configuration_and_odd_pcm_length() {
+        let _serial = crate::serial_media_test();
         assert!(AacEncoder::new(48_000, 6, 160_000).is_err());
         assert!(AacEncoder::new(4_000, 2, 160_000).is_err());
         let mut enc = AacEncoder::new(SR, 2, 160_000).unwrap();

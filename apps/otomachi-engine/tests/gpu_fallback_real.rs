@@ -66,8 +66,11 @@ fn tool(name: &str, args: &[&str], path: &std::path::Path) -> Option<std::proces
         .ok()
 }
 
-/// Runs the real pipeline for `secs` with `fault` armed and returns once the
-/// clip saved across the switch has been checked. `expect_log` is the single
+/// Packets the timeline checks need (the first 10 are the encoder warm-up).
+const MIN_PACKETS: usize = 30;
+
+/// Runs the real pipeline with `fault` armed and returns once the clip saved
+/// across the switch has been checked. `expect_log` is the single
 /// fallback line the fault must produce; `streams` the Stream events expected.
 fn run_case(fault: Fault, expect_log: &str, streams: usize, max_gap_frames: i64) {
     let _guard = lock_and_capture_logs();
@@ -83,7 +86,8 @@ fn run_case(fault: Fault, expect_log: &str, streams: usize, max_gap_frames: i64)
 async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::default();
-    config.replay_duration_seconds = 10;
+    // Longer than the longest run, so nothing is evicted before the clip is checked.
+    config.replay_duration_seconds = 60;
     let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
     let mut service = EngineService::new(config, dir.path()).unwrap();
     service.set_real_pipeline("monitor:0");
@@ -109,9 +113,14 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
         1,
     );
 
-    let deadline = Instant::now() + Duration::from_secs(4);
+    // Runs until there is enough to check, not for a fixed time: a debug build
+    // converts on the CPU at a few frames per second on large screens.
+    let deadline = Instant::now() + Duration::from_secs(40);
     let (mut pts, mut stream_events) = (Vec::new(), 0usize);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if pts.len() >= MIN_PACKETS && stream_events >= streams && log_count(expect_log) > 0 {
+            break;
+        }
         let next = async { rx.recv().await.map(|(_, event)| event) };
         match tokio::time::timeout(remaining, next).await {
             Ok(Some(PipelineEvent::Fatal(message))) => {
@@ -172,7 +181,7 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
     );
 
     // The clip from across the switch decodes and holds every packet.
-    let saved = service.save_replay("fallback", 10).await.unwrap();
+    let saved = service.save_replay("fallback", 60).await.unwrap();
     let first = pts[0];
     let last = pts[pts.len() - 1];
     let Some(probe) = tool(

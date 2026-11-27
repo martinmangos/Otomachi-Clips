@@ -426,6 +426,8 @@ struct Session {
     pool_size: SizeInt32,
     staging: Option<Staging>,
     gpu_slot: Option<GpuSlot>,
+    /// The GPU-mode frame before `gpu_slot`.
+    gpu_prev: Option<GpuSlot>,
     /// Set by `GraphicsCaptureItem.Closed` (the captured window went away).
     closed: Arc<AtomicBool>,
     /// Captured window, when the source is one: `Closed` does not always fire
@@ -524,6 +526,19 @@ impl WgcCapture {
     #[must_use]
     pub fn gpu_frame(&self) -> Option<GpuFrame> {
         let slot = self.session.as_ref()?.gpu_slot.as_ref()?;
+        Some(GpuFrame {
+            texture: slot.texture.clone(),
+            width: slot.width,
+            height: slot.height,
+        })
+    }
+
+    /// The frame delivered before [`Self::gpu_frame`], for filling the slot
+    /// between the two. `None` until two frames arrived. Valid until the next
+    /// `next_frame`.
+    #[must_use]
+    pub fn previous_gpu_frame(&self) -> Option<GpuFrame> {
+        let slot = self.session.as_ref()?.gpu_prev.as_ref()?;
         Some(GpuFrame {
             texture: slot.texture.clone(),
             width: slot.width,
@@ -736,6 +751,7 @@ impl WgcCapture {
             pool_size,
             staging: None,
             gpu_slot: None,
+            gpu_prev: None,
             closed,
             hwnd,
         })
@@ -775,6 +791,9 @@ impl WgcCapture {
         if w == 0 || h == 0 {
             return Err(cap_err("frame", format!("empty texture {w}x{h}")));
         }
+        // The texture holding the last frame becomes the previous one; the new
+        // frame is written over the one before that.
+        std::mem::swap(&mut s.gpu_slot, &mut s.gpu_prev);
         if s.gpu_slot
             .as_ref()
             .is_none_or(|g| g.width != w || g.height != h)

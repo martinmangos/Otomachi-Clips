@@ -2,9 +2,14 @@
 //! changes colour on every vblank (Present with sync interval 1). A reliable
 //! source to verify capture at 60/120 fps.
 //!
-//! Run: `cargo run --release -p otomachi-capture-win --example flip_source -- [seconds] [clears]`
+//! Run: `cargo run --release -p otomachi-capture-win --example flip_source -- [seconds] [clears] [irregular]`
 //! (default 600 s and 100 extra full-screen clears per frame as GPU load; kill
 //! the process to stop earlier).
+//!
+//! The default mode **strobes the whole screen**: do not use it near anyone with
+//! photosensitivity. `irregular` is the calm mode: the screen stays an almost
+//! constant dark grey and frames are presented every 1, 1 and 2 vblanks (about
+//! 3/4 of the refresh rate), like a game that cannot hold the refresh rate.
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -48,6 +53,7 @@ fn main() -> windows::core::Result<()> {
         .nth(2)
         .and_then(|s| s.parse().ok())
         .unwrap_or(100);
+    let irregular = std::env::args().nth(3).is_some_and(|s| s == "irregular");
     // SAFETY: plain Win32/D3D11 calls with valid, locally owned arguments.
     unsafe {
         let class = w!("OtomachiClipsFlipSource");
@@ -126,12 +132,21 @@ fn main() -> windows::core::Result<()> {
                 let g = f32::from((i % 256) as u8) / 255.0;
                 ctx.ClearRenderTargetView(rtv.as_ref().unwrap(), &[g, 0.0, g, 1.0]);
             }
-            ctx.ClearRenderTargetView(rtv.as_ref().unwrap(), &[c(37), c(91), c(151), 1.0]);
+            // Calm mode: two dark greys one step apart, so DWM sees a change
+            // that the eye does not.
+            let color = if irregular {
+                let g = (20 + n % 2) as f32 / 255.0;
+                [g, g, g, 1.0]
+            } else {
+                [c(37), c(91), c(151), 1.0]
+            };
+            ctx.ClearRenderTargetView(rtv.as_ref().unwrap(), &color);
             if tick.elapsed() >= Duration::from_secs(5) {
                 println!("presents/s: {}", (n - last_n) / 5);
                 (tick, last_n) = (Instant::now(), n);
             }
-            swap.Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
+            let vblanks = if irregular && n % 3 == 0 { 2 } else { 1 };
+            swap.Present(vblanks, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
                 .ok()?;
         }
     }

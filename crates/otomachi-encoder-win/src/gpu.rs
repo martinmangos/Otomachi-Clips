@@ -474,6 +474,7 @@ mod tests {
 
     #[test]
     fn video_processor_matches_cpu_conversion_709_limited() {
+        let _serial = crate::serial_media_test();
         let size = 64;
         let bgra = quadrants(size);
         let Some(gpu) = gpu_nv12(size, size, &bgra) else {
@@ -485,6 +486,7 @@ mod tests {
 
     #[test]
     fn video_processor_scales_and_keeps_colours() {
+        let _serial = crate::serial_media_test();
         let (src, out) = (128, 64);
         let bgra = quadrants(src);
         let Some(gpu) = gpu_nv12(src, out, &bgra) else {
@@ -496,6 +498,7 @@ mod tests {
 
     #[test]
     fn hardware_mft_encodes_gpu_textures_without_cpu_conversion() {
+        let _serial = crate::serial_media_test();
         use crate::{EncoderSettings, MfVideoEncoder};
         use std::time::Duration;
         let Some((dev, _ctx)) = device() else {

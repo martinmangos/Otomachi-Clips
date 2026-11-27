@@ -560,6 +560,19 @@ fn ivf_prefix_len(data: &[u8]) -> usize {
     }
 }
 
+/// Length of an access unit without the zero bytes after its last NAL unit.
+///
+/// Constant-bitrate encoders pad quiet frames up to the target rate (Intel Quick
+/// Sync: 84 % of a desktop clip, ADR-030). In Annex-B (H.264, HEVC) those are
+/// `trailing_zero_8bits`: a NAL unit never ends in a zero byte. AV1 has no such
+/// rule, so it is left as it is.
+fn len_without_padding(codec: Codec, data: &[u8]) -> usize {
+    match codec {
+        Codec::H264 | Codec::Hevc => data.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1),
+        Codec::Av1 => data.len(),
+    }
+}
+
 /// Keyframe test on the bitstream, used when the MFT does not set `CleanPoint`.
 fn bitstream_is_keyframe(codec: Codec, data: &[u8]) -> bool {
     match codec {
@@ -1179,7 +1192,9 @@ impl MfVideoEncoder {
             let mut cur = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut cur))
                 .map_err(|e| enc_err("output Lock", &e))?;
-            let data = std::slice::from_raw_parts(ptr, cur as usize).to_vec();
+            let output = std::slice::from_raw_parts(ptr, cur as usize);
+            // Copied without the padding, so the replay buffer never holds it.
+            let data = output[..len_without_padding(self.settings.codec, output)].to_vec();
             buf.Unlock().map_err(|e| enc_err("output Unlock", &e))?;
             data
         };
@@ -1548,8 +1563,23 @@ impl Drop for MfVideoEncoder {
     }
 }
 
+/// Media Foundation tests run one at a time: creating several hardware encoders at once in one
+/// process crashes inside the Intel driver (`mfx_media_merit_64.dll`, access violation in about
+/// half of the parallel runs on Intel UHD). The engine never has more than one video encoder.
+#[cfg(test)]
+pub(crate) fn serial_media_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A failed test poisons the lock; the others still run.
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
+    // Async tests hold `serial_media_test` across awaits on purpose: each test has its own
+    // single-thread runtime, and nothing else on it waits for that lock.
+    #![allow(clippy::await_holding_lock)]
+
     use super::*;
     use otomachi_common::capture::FrameMeta;
 
@@ -1817,6 +1847,21 @@ mod tests {
     }
 
     #[test]
+    fn trailing_zero_padding_is_trimmed_only_from_annex_b() {
+        // A slice ending in its stop bit, then rate-control padding.
+        let unit = [0, 0, 0, 1, 0x41, 0x00, 0x00, 0x03, 0x80];
+        let mut padded = unit.to_vec();
+        padded.resize(4096, 0);
+        for codec in [Codec::H264, Codec::Hevc] {
+            assert_eq!(len_without_padding(codec, &padded), unit.len());
+            assert_eq!(len_without_padding(codec, &unit), unit.len());
+            assert_eq!(len_without_padding(codec, &[0; 8]), 0);
+            assert_eq!(len_without_padding(codec, &[]), 0);
+        }
+        assert_eq!(len_without_padding(Codec::Av1, &padded), padded.len());
+    }
+
+    #[test]
     fn ivf_framing_is_measured_only_when_the_size_matches() {
         let unit = [0x12, 0x00, 0x32, 0x01, 0xAA];
         let mut frame = vec![5, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0];
@@ -1855,6 +1900,7 @@ mod tests {
 
     #[test]
     fn maps_vendor_ids() {
+        let _serial = crate::serial_media_test();
         assert_eq!(vendor_from_id("VEN_10DE&DEV_2504"), Vendor::Nvenc);
         assert_eq!(vendor_from_id("ven_1002"), Vendor::Amf);
         assert_eq!(vendor_from_id("VEN_8086"), Vendor::Intel);
@@ -1864,6 +1910,7 @@ mod tests {
 
     #[test]
     fn rejects_odd_dimensions() {
+        let _serial = crate::serial_media_test();
         let r = MfVideoEncoder::new(EncoderSettings {
             width: 641,
             height: 360,
@@ -1877,6 +1924,7 @@ mod tests {
 
     #[test]
     fn lists_video_encoders_per_codec() {
+        let _serial = crate::serial_media_test();
         for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
             let list = list_video_encoders(codec).expect("enumeration must not fail");
             if list.is_empty() {
@@ -1922,6 +1970,7 @@ mod tests {
 
     #[test]
     fn encodes_60_frames_720p_hevc_hardware() {
+        let _serial = crate::serial_media_test();
         let Some((packets, enc)) = encode_hardware(Codec::Hevc) else {
             return;
         };
@@ -1947,6 +1996,7 @@ mod tests {
 
     #[test]
     fn encodes_60_frames_720p_av1_hardware() {
+        let _serial = crate::serial_media_test();
         let Some((packets, enc)) = encode_hardware(Codec::Av1) else {
             return;
         };
@@ -1960,6 +2010,7 @@ mod tests {
 
     #[test]
     fn hevc_av1_without_hardware_are_unsupported_not_software() {
+        let _serial = crate::serial_media_test();
         // With a hardware MFT this builds; without one it must be Unsupported.
         for codec in [Codec::Hevc, Codec::Av1] {
             let has_hw = list_video_encoders(codec).is_ok_and(|l| l.iter().any(|e| e.hardware));
@@ -2011,6 +2062,7 @@ mod tests {
 
     #[tokio::test]
     async fn encodes_real_h264_software() {
+        let _serial = crate::serial_media_test();
         let mut enc = match MfVideoEncoder::with_preference(settings(640, 360), false) {
             Ok(e) => e,
             Err(e) => {
@@ -2037,6 +2089,7 @@ mod tests {
 
     #[tokio::test]
     async fn encodes_60_frames_720p_hardware_preferred() {
+        let _serial = crate::serial_media_test();
         let listed_hw = list_video_encoders(Codec::H264)
             .map(|l| l.iter().any(|e| e.hardware))
             .unwrap_or(false);
@@ -2076,6 +2129,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_mismatched_frame() {
+        let _serial = crate::serial_media_test();
         let Ok(mut enc) = MfVideoEncoder::with_preference(settings(640, 360), false) else {
             eprintln!("SKIP: no H.264 MFT available");
             return;
@@ -2088,6 +2142,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "benchmark; run with --release --ignored"]
     async fn bench_software_vs_hardware_1080p_120_frames() {
+        let _serial = crate::serial_media_test();
         for (label, prefer_hw) in [("software", false), ("hardware", true)] {
             let mut enc = match MfVideoEncoder::with_preference(settings(1920, 1080), prefer_hw) {
                 Ok(e) => e,

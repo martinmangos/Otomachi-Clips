@@ -142,12 +142,9 @@ async fn check(codec: Codec, ffprobe_name: &str) {
     );
 }
 
+/// One test for both: two hardware encoders created at once crash inside the Intel driver.
 #[tokio::test]
-async fn real_hevc_muxed_to_mp4_is_accepted_by_ffprobe_and_ffmpeg() {
+async fn real_hevc_and_av1_muxed_to_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
     check(Codec::Hevc, "hevc").await;
-}
-
-#[tokio::test]
-async fn real_av1_muxed_to_mp4_is_accepted_by_ffprobe_and_ffmpeg() {
     check(Codec::Av1, "av1").await;
 }

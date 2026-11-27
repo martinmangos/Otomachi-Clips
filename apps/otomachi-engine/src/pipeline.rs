@@ -253,6 +253,25 @@ pub fn fit_size(
     (ow as u32, oh as u32)
 }
 
+/// Most holes filled before one real frame. A longer gap is a real stall: the
+/// grid resyncs instead of bursting repeats into an encoder that is behind.
+pub const MAX_BACKFILL: u32 = 8;
+
+/// Whether one more hole may be filled: `typical_encode` leaves at least half a
+/// frame free and this gap has not used a whole interval yet. Without it a slow
+/// encoder (CPU path) falls further behind with every repeat, which opens more
+/// holes (ADR-030).
+#[must_use]
+pub fn can_backfill(typical_encode: Duration, spent: Duration, interval: Duration) -> bool {
+    typical_encode * 2 < interval && spent < interval
+}
+
+/// Running average of the encode time; one slow frame moves it by an eighth.
+#[must_use]
+pub fn typical_encode(previous: Duration, latest: Duration) -> Duration {
+    (previous * 7 + latest) / 8
+}
+
 /// Limits a frame stream to a target rate without drift or bursts.
 #[derive(Debug, Clone)]
 pub struct FramePacer {
@@ -300,6 +319,20 @@ impl FramePacer {
     #[must_use]
     pub const fn next_due_ns(&self) -> Option<i64> {
         self.next_due_ns
+    }
+
+    /// The next slot, when a real frame captured at `pts_ns` would jump over it.
+    /// The caller fills it with the previous frame ([`Self::accept_repeat`])
+    /// before offering the new one.
+    ///
+    /// The wall-clock repeat alone cannot do this: WGC stamps frames with the
+    /// vblank that will show them, so they arrive before their own timestamp and
+    /// beat the repeat deadline (ADR-030).
+    #[must_use]
+    pub fn hole_before(&self, pts_ns: i64) -> Option<i64> {
+        // Same bound as the resync in `accept`.
+        self.next_due_ns
+            .filter(|due| pts_ns >= due + self.interval_ns + self.interval_ns / 2)
     }
 
     /// Returns true if a frame with timestamp `pts_ns` should be encoded.
@@ -593,15 +626,17 @@ mod win {
     use otomachi_capture::{Capture, CapturedFrame};
     use otomachi_capture_win::{HighResTimer, WgcCapture, enumerate_monitors, enumerate_windows};
     use otomachi_common::{CaptureSource, OtomachiError};
+    use otomachi_encoder::EncodedPacket;
     use otomachi_encoder_win::{EncoderSettings, MfH264Encoder};
     use otomachi_ipc::{CaptureSourceInfo, SourceKind};
     use tokio::sync::mpsc::Sender;
     use tracing::{error, info, warn};
 
     use super::{
-        CaptureRunner, CfrClock, DynamicSource, FramePacer, PipelineConfig, PipelineEvent,
-        PipelineStats, StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size,
-        parse_dynamic_source, parse_source, repeat_timeout,
+        CaptureRunner, CfrClock, DynamicSource, FramePacer, MAX_BACKFILL, PipelineConfig,
+        PipelineEvent, PipelineStats, StreamInfo, TaggedEvent, can_backfill, check_encoder_allowed,
+        crop_bgra_to_even, fit_size, parse_dynamic_source, parse_source, repeat_timeout,
+        typical_encode,
     };
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `process:<exe>`).
@@ -1051,6 +1086,16 @@ mod win {
         Ok(())
     }
 
+    /// The one reaction to a failed GPU encode. The caller drops the encoder first.
+    fn fall_back_to_cpu(
+        capture: &mut WgcCapture,
+        held: &mut Held,
+        error: &OtomachiError,
+    ) -> Result<(), OtomachiError> {
+        warn!(%error, "GPU encode failed; switching to the CPU path");
+        leave_gpu_path(capture, held)
+    }
+
     fn is_idle_timeout(err: &OtomachiError) -> bool {
         matches!(err, OtomachiError::Capture(m) if m.contains("timed out"))
     }
@@ -1079,18 +1124,8 @@ mod win {
     ) {
         match enc.drain_sync() {
             Ok(packets) => {
-                if !packets.is_empty() && !send_stream(pending, enc, tx, stop) {
-                    return;
-                }
-                for p in packets {
-                    stats.packets.fetch_add(1, Ordering::Relaxed);
-                    stats
-                        .bytes
-                        .fetch_add(p.data.len() as u64, Ordering::Relaxed);
-                    if !send(tx, PipelineEvent::Packet(p), stop) {
-                        break;
-                    }
-                }
+                // Draining: a gone receiver needs no handling.
+                let _ = emit(pending, enc, packets, tx, stop, stats);
             }
             Err(e) => warn!("encoder drain failed: {e}"),
         }
@@ -1171,6 +1206,8 @@ mod win {
         let result = (|| -> Result<(), OtomachiError> {
             let mut was_paused = false;
             let mut last_stats = (Instant::now(), stats.snapshot());
+            let frame_interval = Duration::from_nanos(interval_ns as u64);
+            let mut encode_cost = Duration::ZERO;
             while !stop.load(Ordering::SeqCst) {
                 let is_paused = paused.load(Ordering::SeqCst);
                 audio_paused.store(is_paused, Ordering::SeqCst);
@@ -1233,6 +1270,55 @@ mod win {
                         }
                     };
                     let pts = ns_since(base, f.meta.timestamp);
+                    // Slots this frame would jump over show the previous frame,
+                    // which `held` (and the capture, on the GPU path) still has.
+                    let mut gpu_error = None;
+                    if let (Some(enc), Some(h)) = (encoder.as_mut(), held.as_mut()) {
+                        let filling = Instant::now();
+                        for _ in 0..MAX_BACKFILL {
+                            if !can_backfill(encode_cost, filling.elapsed(), frame_interval) {
+                                break;
+                            }
+                            let Some(slot) = pacer.hole_before(pts) else {
+                                break;
+                            };
+                            if !pacer.accept_repeat(slot) {
+                                break;
+                            }
+                            let (slot_pts, duration_ns) = clock.assign(slot);
+                            h.frame.meta.pts = slot_pts;
+                            h.frame.meta.duration = Duration::from_nanos(duration_ns.max(1) as u64);
+                            let packets = if capture.gpu_frames() {
+                                let Some(g) = capture.previous_gpu_frame() else {
+                                    break;
+                                };
+                                let (pts, dur) = (h.frame.meta.pts, h.frame.meta.duration);
+                                match enc.encode_gpu(&g.texture, h.width, h.height, pts, dur) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        gpu_error = Some(e);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                enc.encode_scaled_sync(
+                                    &h.frame,
+                                    h.width as usize,
+                                    h.height as usize,
+                                )?
+                            };
+                            stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
+                            stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
+                            if !emit(&mut pending_stream, enc, packets, tx, stop, stats) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    if let (Some(e), Some(h)) = (gpu_error, held.as_mut()) {
+                        encoder = None;
+                        fall_back_to_cpu(&mut capture, h, &e)?;
+                        continue;
+                    }
                     let (due_before, skipped_before) = (pacer.next_due_ns(), pacer.skipped_slots());
                     let accepted = pacer.accept(pts);
                     stats
@@ -1385,30 +1471,21 @@ mod win {
                     match enc.encode_gpu(&g.texture, h.width, h.height, pts, dur) {
                         Ok(p) => p,
                         Err(e) => {
-                            warn!(error = %e, "GPU encode failed; switching to the CPU path");
                             encoder = None;
-                            leave_gpu_path(&mut capture, h)?;
+                            fall_back_to_cpu(&mut capture, h, &e)?;
                             continue;
                         }
                     }
                 } else {
                     enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)?
                 };
+                encode_cost = typical_encode(encode_cost, started.elapsed());
                 stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
                 if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
                     stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
                 }
-                if !packets.is_empty() && !send_stream(&mut pending_stream, enc, tx, stop) {
+                if !emit(&mut pending_stream, enc, packets, tx, stop, stats) {
                     return Ok(());
-                }
-                for p in packets {
-                    stats.packets.fetch_add(1, Ordering::Relaxed);
-                    stats
-                        .bytes
-                        .fetch_add(p.data.len() as u64, Ordering::Relaxed);
-                    if !send(tx, PipelineEvent::Packet(p), stop) {
-                        return Ok(());
-                    }
                 }
             }
             Ok(())
@@ -1430,6 +1507,31 @@ mod win {
         }
         info!("pipeline stopped");
         result
+    }
+
+    /// Sends the encoder's packets, preceded by the stream info the first time.
+    /// `false` when the receiver is gone.
+    fn emit(
+        pending_stream: &mut Option<StreamInfo>,
+        enc: &mut MfH264Encoder,
+        packets: Vec<EncodedPacket>,
+        tx: &Sink,
+        stop: &AtomicBool,
+        stats: &PipelineStats,
+    ) -> bool {
+        if !packets.is_empty() && !send_stream(pending_stream, enc, tx, stop) {
+            return false;
+        }
+        for p in packets {
+            stats.packets.fetch_add(1, Ordering::Relaxed);
+            stats
+                .bytes
+                .fetch_add(p.data.len() as u64, Ordering::Relaxed);
+            if !send(tx, PipelineEvent::Packet(p), stop) {
+                return false;
+            }
+        }
+        true
     }
 
     fn ns_since(base: Instant, now: Instant) -> i64 {
@@ -1776,6 +1878,19 @@ mod tests {
     /// `hz`, `loss` of the refreshes never delivered, delivery delayed by 0..=`jitter_ms`.
     /// Returns `(encoded, repeated, skipped_slots)` over `secs` seconds.
     fn simulate(fps: u32, hz: f64, loss: f64, jitter_ms: i64, secs: i64) -> (u64, u64, u64) {
+        simulate_early(fps, hz, loss, jitter_ms, 0, secs)
+    }
+
+    /// [`simulate`] where each frame also arrives `lead_ms` before its own
+    /// timestamp: WGC stamps frames with the vblank that will show them.
+    fn simulate_early(
+        fps: u32,
+        hz: f64,
+        loss: f64,
+        jitter_ms: i64,
+        lead_ms: i64,
+        secs: i64,
+    ) -> (u64, u64, u64) {
         let mut seed = 12345u64;
         let mut rnd = move || {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -1790,7 +1905,8 @@ mod tests {
                 let pts = (k * period) as i64;
                 // WGC delivers in order: a late frame holds back the ones behind it.
                 let last = frames.last().map_or(0, |f: &(i64, i64)| f.1);
-                frames.push((pts, last.max(pts + (rnd() * jitter_ms as f64 * 1e6) as i64)));
+                let delay = (rnd() * jitter_ms as f64 * 1e6) as i64 - lead_ms * 1_000_000;
+                frames.push((pts, last.max(pts + delay)));
             }
             k += 1.0;
         }
@@ -1806,6 +1922,14 @@ mod tests {
                 let (pts, arrival) = frames[i];
                 i += 1;
                 now = now.max(arrival);
+                for _ in 0..MAX_BACKFILL {
+                    let Some(slot) = pacer.hole_before(pts) else {
+                        break;
+                    };
+                    assert!(pacer.accept_repeat(slot));
+                    encoded += 1;
+                    repeated += 1;
+                }
                 let before = pacer.next_due_ns();
                 if pacer.accept(pts) && pacer.next_due_ns() != before {
                     encoded += 1;
@@ -1834,6 +1958,48 @@ mod tests {
         let (encoded, repeated, skipped) = simulate(120, 143.9, 0.0, 0, 60);
         assert!((119.5..=120.5).contains(&(encoded as f64 / 60.0)));
         assert_eq!((repeated, skipped), (0, 0));
+    }
+
+    #[test]
+    fn irregular_source_with_early_delivery_stays_constant_frame_rate() {
+        // 60 fps on 60 Hz, a quarter of the refreshes without a new frame, and
+        // frames delivered ~10 ms early (measured on Intel UHD): no holes.
+        for loss in [0.25, 0.5] {
+            let (encoded, repeated, skipped) = simulate_early(60, 60.0, loss, 2, 10, 60);
+            let rate = encoded as f64 / 60.0;
+            assert!(
+                (59.5..=60.5).contains(&rate) && skipped == 0,
+                "loss {loss}: encoded {rate} fps rep {repeated} skip {skipped}"
+            );
+        }
+    }
+
+    #[test]
+    fn holes_are_filled_only_when_encoding_has_time_to_spare() {
+        let ms = Duration::from_millis;
+        let frame = Duration::from_nanos(16_666_666);
+        // Hardware encoder on the GPU path (~2 ms a frame).
+        assert!(can_backfill(ms(2), ms(0), frame));
+        assert!(can_backfill(ms(2), ms(12), frame));
+        // One interval already went into this gap.
+        assert!(!can_backfill(ms(2), ms(17), frame));
+        // CPU conversion that eats most of a frame: repeats would only add to the backlog.
+        assert!(!can_backfill(ms(9), ms(0), frame));
+        assert!(!can_backfill(ms(120), ms(0), frame));
+    }
+
+    #[test]
+    fn one_slow_encode_does_not_stop_the_filling() {
+        let frame = Duration::from_nanos(16_666_666);
+        let mut typical = Duration::from_millis(2);
+        // Quick Sync spikes of a few frames happen (64 ms measured).
+        typical = typical_encode(typical, Duration::from_millis(40));
+        assert!(can_backfill(typical, Duration::ZERO, frame), "{typical:?}");
+        // A lasting slowdown does stop it.
+        for _ in 0..20 {
+            typical = typical_encode(typical, Duration::from_millis(40));
+        }
+        assert!(!can_backfill(typical, Duration::ZERO, frame), "{typical:?}");
     }
 
     #[test]
