@@ -33,6 +33,7 @@
 mod aac;
 pub mod fault;
 mod gpu;
+pub mod nvenc;
 pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
 use gpu::{GpuConverter, POOL_SIZE};
 
