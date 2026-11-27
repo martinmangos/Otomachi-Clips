@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use otomachi_common::{
-    ClipMetadata, Codec, ConfigError, EngineConfig, EngineState, OtomachiError, OutputResolution,
-    TransitionError, normalize_quality_preset, preset_params,
+    ClipMetadata, Codec, ConfigError, EncoderId, EngineConfig, EngineState, OtomachiError,
+    OutputResolution, TransitionError, normalize_quality_preset, preset_params,
 };
 use otomachi_ipc::{
     AudioDeviceEntry, CaptureSourceInfo, EncoderEntry, EngineStatus, LastClip, SettingsPatch,
@@ -294,6 +294,7 @@ impl EngineService {
         // Startup config reaches the runner (system audio is set by the caller: `--no-audio`).
         runner.set_mic(self.config.mic_enabled, self.config.mic_device_id.clone());
         runner.set_resolution(self.config.output_resolution);
+        runner.set_encoder(&self.config.video_encoder);
         self.real_pipeline = true;
         self.runner = Some(runner);
     }
@@ -503,6 +504,8 @@ impl EngineService {
                 name: "Simulated H.264 encoder".to_string(),
                 hardware: false,
                 vendor: "Software".to_string(),
+                id: "software:h264".to_string(),
+                adapter: String::new(),
             }]
         }
     }
@@ -516,6 +519,7 @@ impl EngineService {
             output_path: self.output_dir.to_string_lossy().into_owned(),
             capture_source_id: self.capture_source_id.clone(),
             video_codec: self.config.video_codec.as_str().to_string(),
+            video_encoder: self.config.video_encoder.clone(),
             hotkey: self.config.hotkey_save.clone(),
             replay_enabled: self.config.replay_enabled,
             system_audio_enabled: self.config.system_audio_enabled,
@@ -1304,6 +1308,31 @@ impl EngineService {
                 )));
             }
             next.video_codec = codec;
+            // A codec picked on its own leaves any encoder of another codec.
+            if patch.encoder.is_none()
+                && EncoderId::parse(&next.video_encoder).is_some_and(|e| e.codec != codec)
+            {
+                next.video_encoder = "auto".to_string();
+            }
+        }
+
+        if let Some(id) = &patch.encoder {
+            let id = id.trim();
+            if id == "auto" {
+                next.video_encoder = "auto".to_string();
+            } else {
+                let parsed = EncoderId::parse(id).ok_or_else(|| {
+                    Self::invalid("encoder", format!("unknown encoder id \"{id}\""))
+                })?;
+                if id != self.config.video_encoder && !self.encoders().iter().any(|e| e.id == id) {
+                    return Err(Self::invalid(
+                        "encoder",
+                        format!("encoder \"{id}\" is not available on this PC"),
+                    ));
+                }
+                next.video_encoder = id.to_string();
+                next.video_codec = parsed.codec;
+            }
         }
 
         if let Some(name) = &patch.output_resolution {
@@ -1384,6 +1413,7 @@ impl EngineService {
         let restart = next.target_fps != old.target_fps
             || next.target_bitrate_kbps != old.target_bitrate_kbps
             || next.video_codec != old.video_codec
+            || next.video_encoder != old.video_encoder
             || next.output_resolution != old.output_resolution
             || next.system_audio_enabled != old.system_audio_enabled
             || next.mic_enabled != old.mic_enabled
@@ -1392,6 +1422,7 @@ impl EngineService {
         let old_audio = old.system_audio_enabled;
         let old_mic = (old.mic_enabled, old.mic_device_id.clone());
         let old_resolution = old.output_resolution;
+        let old_encoder = old.video_encoder.clone();
         let new_dir = next
             .output_dir
             .clone()
@@ -1434,6 +1465,7 @@ impl EngineService {
                     runner.set_audio(old_audio);
                     runner.set_mic(old_mic.0, old_mic.1.clone());
                     runner.set_resolution(old_resolution);
+                    runner.set_encoder(&old_encoder);
                 }
                 // shortcut: if no hotkey was registered before, the new one stays registered.
                 if let (Some(prev), Some(binding)) = (&previous_hotkey, service.hotkey.as_mut()) {
@@ -1450,6 +1482,7 @@ impl EngineService {
             if let Some(runner) = self.runner.as_mut() {
                 runner.set_mic(next.mic_enabled, next.mic_device_id.clone());
                 runner.set_resolution(next.output_resolution);
+                runner.set_encoder(&next.video_encoder);
             }
             let source_id = self.capture_source_id.clone();
             match self.restart_pipeline(
@@ -1521,6 +1554,8 @@ fn real_encoders() -> Vec<EncoderEntry> {
         match otomachi_encoder_win::list_video_encoders(codec) {
             Ok(list) => out.extend(list.into_iter().map(|e| EncoderEntry {
                 codec: codec.as_str().to_string(),
+                id: e.id(codec).unwrap_or_default(),
+                adapter: e.adapter_name.clone().unwrap_or_default(),
                 name: e.name,
                 hardware: e.hardware,
                 vendor: format!("{:?}", e.vendor),
@@ -2182,6 +2217,16 @@ mod tests {
             name: format!("fake {codec}"),
             hardware,
             vendor: "Nvenc".to_string(),
+            id: if hardware {
+                format!("nvenc:{codec}:00000000000000ab")
+            } else {
+                format!("software:{codec}")
+            },
+            adapter: if hardware {
+                "fake GPU".to_string()
+            } else {
+                String::new()
+            },
         };
         // HEVC: hardware. AV1: software only (must not be accepted). H.264: CPU only.
         vec![
@@ -2189,6 +2234,46 @@ mod tests {
             entry("hevc", true),
             entry("av1", false),
         ]
+    }
+
+    #[test]
+    fn encoder_choice_sets_codec_restarts_and_rejects_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+        service.list_encoders = fake_encoders;
+        service.set_source("monitor:0").unwrap();
+        let patch = |id: &str| SettingsPatch {
+            encoder: Some(id.to_string()),
+            ..SettingsPatch::default()
+        };
+
+        service
+            .apply_settings(&patch("nvenc:hevc:00000000000000ab"), false)
+            .unwrap();
+        assert_eq!(
+            service.config().video_codec,
+            Codec::Hevc,
+            "codec follows the encoder"
+        );
+        assert_eq!(
+            service.ipc_config().video_encoder,
+            "nvenc:hevc:00000000000000ab"
+        );
+        assert_eq!(calls.lock().unwrap().last().unwrap().3, Codec::Hevc);
+
+        let restarts = calls.lock().unwrap().len();
+        assert!(
+            service
+                .apply_settings(&patch("nvenc:av1:00000000000000ab"), false)
+                .is_err()
+        );
+        assert!(service.apply_settings(&patch("garbage"), false).is_err());
+        assert_eq!(calls.lock().unwrap().len(), restarts);
+
+        service.apply_settings(&patch("auto"), false).unwrap();
+        assert_eq!(service.config().video_encoder, "auto");
     }
 
     #[test]

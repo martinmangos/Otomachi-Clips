@@ -34,6 +34,8 @@ public sealed record EngineConfig
     public string OutputPath { get; init; } = "";
     public string CaptureSourceId { get; init; } = "";
     public string? VideoCodec { get; init; }
+    /// <summary><c>auto</c> or an encoder id from <see cref="EncoderEntry.Id"/>; empty from older engines.</summary>
+    public string? VideoEncoder { get; init; }
     public string? Hotkey { get; init; }
     public bool ReplayEnabled { get; init; } = true;
     public bool SystemAudioEnabled { get; init; } = true;
@@ -61,12 +63,15 @@ public sealed record SettingsPatch
     public int? Fps { get; init; }
     public int? BitrateKbps { get; init; }
     public string? Codec { get; init; }
+    /// <summary><c>auto</c> or an encoder id; it also sets the codec.</summary>
+    public string? Encoder { get; init; }
 }
 
 /// <summary><paramref name="Kind"/> is <c>Monitor</c>, <c>Window</c> or <c>Application</c>.</summary>
 public sealed record CaptureSource(string Id, string Name, string Kind, int[]? Resolution);
 
-public sealed record EncoderEntry(string Codec, string Name, bool Hardware, string Vendor);
+/// <summary><paramref name="Id"/> is the stable selection id (empty from older engines); <paramref name="Adapter"/> the GPU it runs on.</summary>
+public sealed record EncoderEntry(string Codec, string Name, bool Hardware, string Vendor, string Id = "", string Adapter = "");
 
 /// <summary><paramref name="Kind"/> is <c>render</c> or <c>capture</c>.</summary>
 public sealed record AudioDevice(string Id, string Name, bool IsDefault, string Kind);

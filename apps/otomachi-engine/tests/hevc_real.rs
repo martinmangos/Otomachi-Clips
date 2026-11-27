@@ -54,6 +54,7 @@ async fn real_pipeline_records_hevc_mp4() {
             mic_device_id: None,
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
+            encoder: "auto".to_string(),
             codec: Codec::Hevc,
         },
         tx,

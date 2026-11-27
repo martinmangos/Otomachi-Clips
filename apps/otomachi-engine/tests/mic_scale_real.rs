@@ -153,6 +153,7 @@ async fn pipeline_scales_to_720p_and_the_mp4_decodes() {
             mic_device_id: None,
             output_resolution: OutputResolution::P720,
             allow_software_encoder: false,
+            encoder: "auto".to_string(),
             codec: otomachi_common::Codec::H264,
         },
         tx,

@@ -30,7 +30,7 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
             Direct3D11::{
                 D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
@@ -39,7 +39,7 @@ use windows::{
                 D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
                 ID3D11Texture2D,
             },
-            Dxgi::IDXGIDevice,
+            Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1},
             Gdi::{
                 DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW,
                 GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
@@ -477,6 +477,23 @@ pub struct WgcCapture {
     /// GPU mode: frames stay in VRAM (see [`WgcCapture::gpu_frame`]) and
     /// `CapturedFrame::data` is empty.
     gpu_frames: bool,
+    /// Packed LUID of the adapter to create the D3D11 device on (`None` = default).
+    adapter_luid: Option<u64>,
+}
+
+/// DXGI adapter with the packed LUID (`HighPart << 32 | LowPart`).
+fn find_adapter(luid: u64) -> Option<IDXGIAdapter> {
+    // SAFETY: plain DXGI factory/adapter queries.
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
+    (0..)
+        .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+        .find(|a| {
+            unsafe { a.GetDesc1() }.is_ok_and(|d| {
+                (u64::from(d.AdapterLuid.HighPart as u32) << 32) | u64::from(d.AdapterLuid.LowPart)
+                    == luid
+            })
+        })
+        .and_then(|a| a.cast().ok())
 }
 
 impl WgcCapture {
@@ -496,6 +513,7 @@ impl WgcCapture {
             },
             min_interval: Duration::ZERO,
             gpu_frames: false,
+            adapter_luid: None,
         }
     }
 
@@ -505,6 +523,13 @@ impl WgcCapture {
     /// May be changed while running.
     pub const fn set_gpu_frames(&mut self, on: bool) {
         self.gpu_frames = on;
+    }
+
+    /// Creates the capture device on the adapter with this packed LUID (the
+    /// one of the chosen encoder, so frames stay in its VRAM). Applies to the
+    /// next `start`; an unknown LUID falls back to the default adapter.
+    pub const fn set_adapter_luid(&mut self, luid: Option<u64>) {
+        self.adapter_luid = luid;
     }
 
     /// Whether GPU mode is on.
@@ -635,14 +660,19 @@ impl WgcCapture {
 
         let (item, hwnd) = self.create_item()?;
 
+        let adapter = self.adapter_luid.and_then(find_adapter);
         let create = |flags: D3D11_CREATE_DEVICE_FLAG| {
             let mut dev: Option<ID3D11Device> = None;
             let mut ctx: Option<ID3D11DeviceContext> = None;
             // SAFETY: out-pointers reference live locals.
             unsafe {
                 D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_HARDWARE,
+                    adapter.as_ref(),
+                    if adapter.is_some() {
+                        D3D_DRIVER_TYPE_UNKNOWN
+                    } else {
+                        D3D_DRIVER_TYPE_HARDWARE
+                    },
                     HMODULE::default(),
                     flags,
                     None,

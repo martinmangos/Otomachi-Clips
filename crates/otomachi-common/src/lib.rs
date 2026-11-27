@@ -16,7 +16,7 @@ pub use config::{
     ReplayMode, normalize_quality_preset, preset_params,
 };
 pub use encoder::{
-    Codec, EncoderCapabilities, EncodingResolution, QualityPreset, RateControl, Vendor,
+    Codec, EncoderCapabilities, EncoderId, EncodingResolution, QualityPreset, RateControl, Vendor,
 };
 pub use error::OtomachiError;
 pub use metadata::ClipMetadata;

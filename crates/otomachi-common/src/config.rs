@@ -145,6 +145,9 @@ pub struct EngineConfig {
     /// Video codec of the recorded stream (ADR-021). HEVC/AV1 need a hardware
     /// encoder; the engine rejects them otherwise.
     pub video_codec: Codec,
+    /// Selected encoder: `"auto"` or an `EncoderId` (`nvenc:h264:<luid>`,
+    /// `software:h264`). Old files lack it and mean `"auto"`.
+    pub video_encoder: String,
     /// Clip output directory. `None` means the default
     /// (`%USERPROFILE%\Videos\OtomachiClips`). `--output-dir` overrides it per session.
     pub output_dir: Option<PathBuf>,
@@ -173,6 +176,7 @@ impl Default for EngineConfig {
             replay_enabled: true,
             allow_software_encoder: false,
             video_codec: Codec::H264,
+            video_encoder: "auto".to_string(),
             output_dir: None,
         }
     }
@@ -211,6 +215,12 @@ impl EngineConfig {
             return Err(ConfigError::InvalidField {
                 field: "quality_preset",
                 reason: format!("unknown preset \"{}\"", self.quality_preset),
+            });
+        }
+        if self.video_encoder != "auto" && crate::EncoderId::parse(&self.video_encoder).is_none() {
+            return Err(ConfigError::InvalidField {
+                field: "video_encoder",
+                reason: format!("unknown encoder id \"{}\"", self.video_encoder),
             });
         }
         Ok(())
@@ -345,6 +355,7 @@ mod tests {
             quality_preset: "alta".to_string(),
             allow_software_encoder: true,
             video_codec: Codec::Hevc,
+            video_encoder: "nvenc:hevc:00000000000000ab".to_string(),
             output_dir: Some(PathBuf::from(r"D:\Clips")),
             ..EngineConfig::default()
         }
@@ -393,6 +404,7 @@ mod tests {
         assert!(!loaded.replay_enabled);
         assert!(loaded.allow_software_encoder);
         assert_eq!(loaded.video_codec, Codec::Hevc);
+        assert_eq!(loaded.video_encoder, "nvenc:hevc:00000000000000ab");
         assert_eq!(loaded.output_dir, Some(PathBuf::from(r"D:\Clips")));
     }
 
@@ -442,6 +454,7 @@ mod tests {
         assert_eq!(config.quality_preset, "equilibrado");
         assert!(!config.allow_software_encoder);
         assert_eq!(config.video_codec, Codec::H264, "old files keep H.264");
+        assert_eq!(config.video_encoder, "auto", "old files mean auto");
         assert_eq!(config.output_dir, None);
         // The file is not rewritten on load.
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "target_fps = 30\n");

@@ -145,24 +145,36 @@ public sealed partial class SettingsPage : Page
         RenderEngineState();
     }
 
-    /// <summary>Only codecs with a hardware encoder; the configured one is always listed.</summary>
+    /// <summary>"Automático" plus one option per selectable encoder; the adapter is added only when two GPUs offer the same label.</summary>
     private void RenderCodecs(EngineConfig config)
     {
-        var current = config.VideoCodec is { Length: > 0 } codec ? codec : "h264";
-        var options = new List<(string, string)>();
-        foreach (var candidate in (string[])["h264", "hevc", "av1"])
+        var current = config.VideoEncoder is { Length: > 0 } id ? id : "auto";
+        var entries = Monitor.Encoders.Where(e => e.Id.Length > 0).ToList();
+        var options = new List<(string, string)> { ("auto", "Automático (recomendado)") };
+        foreach (var entry in entries)
         {
-            var hardware = Monitor.Encoders.FirstOrDefault(e => e.Codec == candidate && e.Hardware);
-            if (hardware is null && candidate != current)
+            var label = EncoderLabel(entry);
+            if (entries.Count(e => EncoderLabel(e) == label) > 1 && entry.Adapter.Length > 0)
             {
-                continue;
+                label += $" — {entry.Adapter}";
             }
 
-            var encoder = hardware is not null ? Format.EncoderName(hardware.Name) : (Monitor.Encoders.Length > 0 ? "sin encoder hardware" : "detectando…");
-            options.Add((candidate, $"{Format.CodecLongName(candidate)} — {encoder}"));
+            options.Add((entry.Id, label));
         }
 
-        Fill(Codec, options, current);
+        Fill(Codec, options, current, "Encoder no disponible (se usa el automático)");
+    }
+
+    private static string EncoderLabel(EncoderEntry entry)
+    {
+        var codec = Format.CodecShortName(entry.Codec);
+        if (!entry.Hardware)
+        {
+            return $"Software ({codec}, usa CPU)";
+        }
+
+        var vendor = entry.Vendor switch { "Nvenc" => "NVENC", "Amf" => "AMD", "Intel" => "Intel QSV", _ => Format.EncoderName(entry.Name) };
+        return $"Hardware ({vendor}, {codec})";
     }
 
     /// <summary>Monitors first; windows only on request or when one is already the source.</summary>
@@ -410,9 +422,9 @@ public sealed partial class SettingsPage : Page
 
     private async void OnCodecChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_rendering && Selected(Codec) is { } codec)
+        if (!_rendering && Selected(Codec) is { } encoder)
         {
-            await PatchAsync(Codec, new SettingsPatch { Codec = codec });
+            await PatchAsync(Codec, new SettingsPatch { Encoder = encoder });
         }
     }
 

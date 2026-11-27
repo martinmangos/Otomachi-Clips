@@ -45,6 +45,55 @@ impl Codec {
     }
 }
 
+/// Identity of one selectable encoder (OBS-style, ADR-026): `vendor:codec:luid`
+/// (`nvenc:h264:0000abcd`) for hardware, `software:h264` for the CPU encoder.
+/// `"auto"` is not an `EncoderId`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderId {
+    /// `nvenc`, `amd`, `qsv`, `hw` (unknown hardware vendor) or `software`.
+    pub vendor: String,
+    pub codec: Codec,
+    /// Adapter LUID (`HighPart << 32 | LowPart`); `None` for software.
+    pub luid: Option<u64>,
+}
+
+impl EncoderId {
+    /// Wire form, e.g. `nvenc:h264:0000000000012ab3`.
+    #[must_use]
+    pub fn format(&self) -> String {
+        match self.luid {
+            Some(l) => format!("{}:{}:{l:016x}", self.vendor, self.codec.as_str()),
+            None => format!("{}:{}", self.vendor, self.codec.as_str()),
+        }
+    }
+
+    /// Parses the wire form; `None` for `"auto"` or anything malformed.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split(':');
+        let vendor = parts.next().filter(|v| !v.is_empty())?.to_string();
+        let codec = Codec::parse(parts.next()?)?;
+        let luid = match parts.next() {
+            Some(l) => Some(u64::from_str_radix(l, 16).ok()?),
+            None => None,
+        };
+        if parts.next().is_some() || (vendor == "software") != luid.is_none() {
+            return None;
+        }
+        Some(Self {
+            vendor,
+            codec,
+            luid,
+        })
+    }
+
+    /// True for the CPU encoder.
+    #[must_use]
+    pub fn is_software(&self) -> bool {
+        self.vendor == "software"
+    }
+}
+
 /// Rate control mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RateControl {
@@ -107,5 +156,44 @@ pub struct EncoderCapabilities {
 impl EncoderCapabilities {
     pub fn is_compatible(&self, resolution: EncodingResolution, fps: u32) -> bool {
         self.resolutions.contains(&resolution) && self.fps_values.iter().any(|&f| f >= fps)
+    }
+}
+
+#[cfg(test)]
+mod encoder_id_tests {
+    use super::*;
+
+    #[test]
+    fn id_round_trips() {
+        let id = EncoderId {
+            vendor: "nvenc".into(),
+            codec: Codec::Hevc,
+            luid: Some(0x1_0000_00ab),
+        };
+        assert_eq!(id.format(), "nvenc:hevc:00000001000000ab");
+        assert_eq!(EncoderId::parse(&id.format()), Some(id));
+        let sw = EncoderId {
+            vendor: "software".into(),
+            codec: Codec::H264,
+            luid: None,
+        };
+        assert_eq!(sw.format(), "software:h264");
+        assert_eq!(EncoderId::parse("software:h264"), Some(sw));
+    }
+
+    #[test]
+    fn malformed_ids_are_rejected() {
+        for bad in [
+            "auto",
+            "",
+            "nvenc",
+            "nvenc:h265:1",
+            "nvenc:h264",
+            "software:h264:1",
+            "nvenc:h264:zz",
+            "nvenc:h264:1:2",
+        ] {
+            assert_eq!(EncoderId::parse(bad), None, "{bad}");
+        }
     }
 }

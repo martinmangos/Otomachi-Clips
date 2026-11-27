@@ -39,8 +39,8 @@
             <toolkit:SettingsCard Header="Resolución">
                 <ComboBox x:Name="Resolution" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Resolución" SelectionChanged="OnResolutionChanged" />
             </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Solo con encoder por hardware. HEVC y AV1 piden una extensión de Microsoft Store." Header="Códec">
-                <ComboBox x:Name="Codec" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Códec" SelectionChanged="OnCodecChanged" />
+            <toolkit:SettingsCard Description="Automático elige el mejor encoder por hardware. HEVC y AV1 piden una extensión de Microsoft Store." Header="Codificador de vídeo">
+                <ComboBox x:Name="Codec" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Codificador de vídeo" SelectionChanged="OnCodecChanged" />
             </toolkit:SettingsCard>
             <toolkit:SettingsCard Header="Pantalla">
                 <ComboBox x:Name="Screen" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Pantalla" SelectionChanged="OnScreenChanged" />

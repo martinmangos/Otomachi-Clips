@@ -140,6 +140,9 @@ pub struct SettingsPatch {
     /// `"h264"`, `"hevc"` or `"av1"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codec: Option<String>,
+    /// `"auto"` or an encoder id from `EncodersResponse`; sets the codec too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoder: Option<String>,
 }
 
 /// An audio endpoint offered to the UI.
@@ -174,6 +177,12 @@ pub struct EncoderEntry {
     pub hardware: bool,
     /// `Nvenc`, `Amf`, `Intel` or `Software` (also used for unrecognised hardware vendors).
     pub vendor: String,
+    /// Stable selection id (`nvenc:h264:<luid>`, `software:h264`); empty from older engines.
+    #[serde(default)]
+    pub id: String,
+    /// Description of the GPU the encoder runs on; empty for software.
+    #[serde(default)]
+    pub adapter: String,
 }
 
 /// A capture source available for recording.
@@ -247,6 +256,9 @@ pub struct EngineConfig {
     /// Configured video codec (`"h264"`, `"hevc"`, `"av1"`); empty from older engines.
     #[serde(default)]
     pub video_codec: String,
+    /// Selected encoder id or `"auto"`; empty from older engines.
+    #[serde(default)]
+    pub video_encoder: String,
     /// Configured save hotkey.
     #[serde(default)]
     pub hotkey: String,
@@ -826,6 +838,8 @@ mod tests {
             name: "NVIDIA HEVC Encoder MFT".to_string(),
             hardware: true,
             vendor: "Nvenc".to_string(),
+            id: "nvenc:hevc:00000000000000ab".to_string(),
+            adapter: "NVIDIA GeForce".to_string(),
         }];
         let resp = IpcMessage::response(
             12,

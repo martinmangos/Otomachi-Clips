@@ -419,19 +419,35 @@ function renderSettings() {
   updateEnabled();
 }
 
-/* Lists only codecs with a hardware encoder; the configured one is always shown so the select never lies. */
+const VENDOR_LABELS = { Nvenc: "NVENC", Amf: "AMD", Intel: "Intel QSV" };
+
+/* OBS-style label of one encoder entry, without the adapter. */
+function encoderLabel(e) {
+  const codec = (CODEC_LABELS[e.codec] || [e.codec])[0];
+  if (!e.hardware) return `Software (${codec}, usa CPU)`;
+  return `Hardware (${VENDOR_LABELS[e.vendor] || e.name}, ${codec})`;
+}
+
+/* "Automático" plus one option per selectable encoder; the adapter is appended only when two GPUs offer the same label. */
 function renderCodecSelect() {
   const select = $("s-codec");
-  const current = state.config?.video_codec || "h264";
+  const current = state.config?.video_encoder || "auto";
+  const entries = state.encoders.filter((e) => e.id);
+  const counts = {};
+  for (const e of entries) counts[encoderLabel(e)] = (counts[encoderLabel(e)] || 0) + 1;
   select.innerHTML = "";
-  for (const [codec, [, label]] of Object.entries(CODEC_LABELS)) {
-    const hardware = state.encoders.find((e) => e.codec === codec && e.hardware);
-    if (!hardware && codec !== current) continue;
+  const add = (value, text) => {
     const option = document.createElement("option");
-    option.value = codec;
-    option.textContent = `${label} — ${hardware ? hardware.name : state.encodersLoaded ? "sin encoder hardware" : "detectando…"}`;
+    option.value = value;
+    option.textContent = text;
     select.appendChild(option);
+  };
+  add("auto", "Automático (recomendado)");
+  for (const e of entries) {
+    const label = encoderLabel(e);
+    add(e.id, counts[label] > 1 && e.adapter ? `${label} — ${e.adapter}` : label);
   }
+  if (!entries.some((e) => e.id === current) && current !== "auto") add(current, "Encoder no disponible (se usa el automático)");
   select.value = current;
 }
 
@@ -995,7 +1011,7 @@ $("s-bitrate").addEventListener("change", (e) => {
   applyPatch({ bitrate_kbps: Math.round(mbps * 1000) }, "bitrate");
 });
 $("s-resolution").addEventListener("change", (e) => applyPatch({ output_resolution: e.target.value }, "resolution"));
-$("s-codec").addEventListener("change", (e) => applyPatch({ codec: e.target.value }, "codec"));
+$("s-codec").addEventListener("change", (e) => applyPatch({ encoder: e.target.value }, "codec"));
 $("s-screen").addEventListener("change", changeScreen);
 $("s-windows").addEventListener("change", renderScreenSelect);
 $("s-sysaudio").addEventListener("change", (e) => applyPatch({ system_audio_enabled: e.target.checked }, "sysaudio"));

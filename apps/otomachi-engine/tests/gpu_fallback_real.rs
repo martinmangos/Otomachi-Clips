@@ -103,6 +103,7 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
             mic_device_id: None,
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
+            encoder: "auto".to_string(),
             codec: otomachi_common::Codec::H264,
         },
         tx,

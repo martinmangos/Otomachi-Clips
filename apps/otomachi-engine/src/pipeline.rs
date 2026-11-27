@@ -476,6 +476,40 @@ pub struct PipelineConfig {
     pub allow_software_encoder: bool,
     /// Video codec (ADR-021). Only H.264 has a CPU fallback.
     pub codec: otomachi_common::Codec,
+    /// Selected encoder: `"auto"` or an `EncoderId` (ADR-026).
+    pub encoder: String,
+}
+
+/// What a configured encoder id resolves to on this PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderPlan {
+    Auto,
+    Software,
+    /// Hardware MFT on the adapter with this packed LUID.
+    Hardware {
+        luid: u64,
+    },
+}
+
+/// Resolves `id` against the ids found on this PC. A missing encoder (GPU
+/// removed, driver changed) falls back to auto and says so in the warning.
+#[must_use]
+pub fn plan_encoder(id: &str, available: &[String]) -> (EncoderPlan, Option<String>) {
+    let Some(parsed) = otomachi_common::EncoderId::parse(id) else {
+        return (EncoderPlan::Auto, None);
+    };
+    if !available.iter().any(|a| a == id) {
+        return (
+            EncoderPlan::Auto,
+            Some(format!(
+                "The selected video encoder ({id}) is not available; using automatic selection."
+            )),
+        );
+    }
+    match parsed.luid {
+        Some(luid) => (EncoderPlan::Hardware { luid }, None),
+        None => (EncoderPlan::Software, None),
+    }
 }
 
 /// Longest the thread waits for a fresh frame before repeating the last one.
@@ -543,6 +577,9 @@ pub trait CaptureRunner: Send {
 
     /// Output resolution for the pipelines started after this call.
     fn set_resolution(&mut self, _resolution: otomachi_common::OutputResolution) {}
+
+    /// Selected encoder (`"auto"` or an `EncoderId`) for the pipelines started after this call.
+    fn set_encoder(&mut self, _id: &str) {}
 }
 
 /// Feeds tagged pipeline events into the service until the channel closes.
@@ -593,15 +630,18 @@ mod win {
     use otomachi_capture::{Capture, CapturedFrame};
     use otomachi_capture_win::{HighResTimer, WgcCapture, enumerate_monitors, enumerate_windows};
     use otomachi_common::{CaptureSource, OtomachiError};
-    use otomachi_encoder_win::{EncoderSettings, MfH264Encoder};
+    use otomachi_encoder_win::{
+        EncoderChoice, EncoderSettings, MfH264Encoder, list_video_encoders,
+    };
     use otomachi_ipc::{CaptureSourceInfo, SourceKind};
     use tokio::sync::mpsc::Sender;
     use tracing::{error, info, warn};
 
     use super::{
-        CaptureRunner, CfrClock, DynamicSource, FramePacer, PipelineConfig, PipelineEvent,
-        PipelineStats, StreamInfo, TaggedEvent, check_encoder_allowed, crop_bgra_to_even, fit_size,
-        parse_dynamic_source, parse_source, repeat_timeout,
+        CaptureRunner, CfrClock, DynamicSource, EncoderPlan, FramePacer, PipelineConfig,
+        PipelineEvent, PipelineStats, StreamInfo, TaggedEvent, check_encoder_allowed,
+        crop_bgra_to_even, fit_size, parse_dynamic_source, parse_source, plan_encoder,
+        repeat_timeout,
     };
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `process:<exe>`).
@@ -909,6 +949,7 @@ mod win {
         mic_device_id: Option<String>,
         output_resolution: otomachi_common::OutputResolution,
         allow_software_encoder: bool,
+        encoder: String,
         paused: Arc<AtomicBool>,
     }
 
@@ -926,6 +967,7 @@ mod win {
                 mic_device_id: None,
                 output_resolution: otomachi_common::OutputResolution::Native,
                 allow_software_encoder: false,
+                encoder: "auto".to_string(),
                 paused: Arc::new(AtomicBool::new(false)),
             }
         }
@@ -969,6 +1011,7 @@ mod win {
                     output_resolution: self.output_resolution,
                     allow_software_encoder: self.allow_software_encoder,
                     codec,
+                    encoder: self.encoder.clone(),
                 },
                 self.tx.clone(),
                 self.generation,
@@ -1025,6 +1068,10 @@ mod win {
 
         fn set_resolution(&mut self, resolution: otomachi_common::OutputResolution) {
             self.output_resolution = resolution;
+        }
+
+        fn set_encoder(&mut self, id: &str) {
+            self.encoder = id.to_string();
         }
     }
 
@@ -1115,8 +1162,33 @@ mod win {
         // ADR-026 step 5: frames stay in VRAM for a hardware MFT. Software or any
         // failure falls back to the CPU path below; OTOMACHI_GPU_PATH=0 forces it.
         capture.set_gpu_frames(std::env::var("OTOMACHI_GPU_PATH").map_or(true, |v| v != "0"));
+        let (plan, plan_warning) = if config.encoder == "auto" {
+            (EncoderPlan::Auto, None)
+        } else {
+            let ids: Vec<String> = list_video_encoders(config.codec)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|e| e.id(config.codec))
+                .collect();
+            plan_encoder(&config.encoder, &ids)
+        };
+        if let Some(message) = plan_warning {
+            warn!("{message}");
+            let _ = send(tx, PipelineEvent::Warning(message), stop);
+        }
+        let choice = match plan {
+            EncoderPlan::Auto => EncoderChoice::Auto,
+            EncoderPlan::Software => EncoderChoice::Software,
+            EncoderPlan::Hardware { luid } => EncoderChoice::Hardware { luid },
+        };
+        match plan {
+            // The capture device lives on the chosen encoder's adapter so frames stay zero-copy.
+            EncoderPlan::Hardware { luid } => capture.set_adapter_luid(Some(luid)),
+            EncoderPlan::Software => capture.set_gpu_frames(false),
+            EncoderPlan::Auto => {}
+        }
         rt.block_on(capture.start())?;
-        info!(source = ?config.source, fps = config.fps, "pipeline started");
+        info!(source = ?config.source, fps = config.fps, encoder = %config.encoder, "pipeline started");
 
         let mut pacer = FramePacer::new(config.fps);
         let interval_ns = pacer.interval_ns();
@@ -1317,7 +1389,7 @@ mod win {
                     } else {
                         None
                     };
-                    let enc = MfH264Encoder::with_gpu_device(
+                    let enc = MfH264Encoder::with_choice(
                         EncoderSettings {
                             width: h.out_width,
                             height: h.out_height,
@@ -1328,6 +1400,7 @@ mod win {
                         },
                         true,
                         gpu_device,
+                        choice,
                     )?;
                     if capture.gpu_frames() && !enc.gpu_active() {
                         warn!(backend = %enc.backend_name(), "GPU frame path unavailable; using the CPU path");
@@ -1336,7 +1409,7 @@ mod win {
                     if let Err(message) = check_encoder_allowed(
                         enc.backend_name(),
                         enc.is_hardware(),
-                        config.allow_software_encoder,
+                        config.allow_software_encoder || choice == EncoderChoice::Software,
                     ) {
                         return Err(OtomachiError::Encoding(message));
                     }
@@ -1440,6 +1513,26 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_encoder_resolves_and_falls_back_when_missing() {
+        let ids = vec![
+            "nvenc:h264:00000000000000ab".to_string(),
+            "software:h264".to_string(),
+        ];
+        assert_eq!(plan_encoder("auto", &ids), (EncoderPlan::Auto, None));
+        assert_eq!(
+            plan_encoder("software:h264", &ids),
+            (EncoderPlan::Software, None)
+        );
+        assert_eq!(
+            plan_encoder("nvenc:h264:00000000000000ab", &ids),
+            (EncoderPlan::Hardware { luid: 0xab }, None)
+        );
+        let (plan, warning) = plan_encoder("amd:h264:00000000000000cd", &ids);
+        assert_eq!(plan, EncoderPlan::Auto);
+        assert!(warning.is_some_and(|w| w.contains("not available")));
+    }
 
     #[test]
     fn software_encoder_needs_opt_in() {

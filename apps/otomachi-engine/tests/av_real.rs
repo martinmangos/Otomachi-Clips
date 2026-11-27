@@ -94,6 +94,7 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
             mic_device_id: None,
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
+            encoder: "auto".to_string(),
             codec: otomachi_common::Codec::H264,
         },
         tx,

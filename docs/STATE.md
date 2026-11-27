@@ -365,3 +365,6 @@ Bugs resueltos:
 
 ## Encoder en el adaptador de captura (ADR-026, 2026-11-27)
 - En portátiles híbridos el MFT hardware se elige primero en el mismo adaptador que el device de captura (LUID, con respaldo por fabricante) para no perder la ruta GPU. Log `encoder adapter selection ... matches_adapter=`. Test de orden puro. Con una sola GPU (RTX 3060) `gpu_frames=true` sigue igual. Sin verificar en un portátil híbrido real.
+
+## Selección de codificador estilo OBS (ADR-026, 2026-11-27)
+- Ajuste "Codificador de vídeo": Automático o un encoder concreto (hardware por adaptador, o software H.264). Campos opcionales nuevos `video_encoder` / `SettingsPatch.encoder` / `EncoderEntry.{id,adapter}`. Tests: ids, plan de resolución con respaldo, ajuste del servicio y clips reales por encoder (RTX 3060). Sin verificar: portátil híbrido, AMD/Intel.

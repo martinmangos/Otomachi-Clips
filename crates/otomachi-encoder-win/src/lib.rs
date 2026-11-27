@@ -46,26 +46,28 @@ use otomachi_encoder::{EncodedPacket, VideoEncoder};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
+};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    IMFAttributes, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
     METransformDrainComplete, METransformHaveOutput, METransformNeedInput,
     MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
     MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
     MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
     MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-    MFMediaType_Video, MFSTARTUP_FULL, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
-    MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_FULL,
+    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
+    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_REGISTER_TYPE_INFO, MFT_TRANSFORM_CLSID_Attribute, MFTEnum2, MFTEnumEx, MFVideoFormat_AV1,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -140,6 +142,57 @@ pub struct EncoderInfo {
     /// hardware MFTs of an unrecognised vendor are reported as
     /// `Vendor::Software`; check `hardware` first.
     pub vendor: Vendor,
+    /// Packed LUID of the GPU the MFT runs on (`None` for software or when the
+    /// driver does not say).
+    pub adapter_luid: Option<u64>,
+    /// Description of that GPU.
+    pub adapter_name: Option<String>,
+}
+
+impl EncoderInfo {
+    /// Stable selection id (`nvenc:h264:<luid>`, `software:h264`). `None` when
+    /// the encoder cannot be told apart: hardware without a known adapter, or a
+    /// software MFT other than H.264.
+    #[must_use]
+    pub fn id(&self, codec: Codec) -> Option<String> {
+        let vendor = if self.hardware {
+            match self.vendor {
+                Vendor::Nvenc => "nvenc",
+                Vendor::Amf => "amd",
+                Vendor::Intel => "qsv",
+                Vendor::Software => "hw",
+            }
+        } else if codec == Codec::H264 {
+            "software"
+        } else {
+            return None;
+        };
+        let luid = if self.hardware {
+            Some(self.adapter_luid?)
+        } else {
+            None
+        };
+        Some(
+            otomachi_common::EncoderId {
+                vendor: vendor.into(),
+                codec,
+                luid,
+            }
+            .format(),
+        )
+    }
+}
+
+/// Which encoder `MfVideoEncoder` must use (OBS-style selection, ADR-026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncoderChoice {
+    /// First usable hardware MFT, preferring the capture adapter.
+    #[default]
+    Auto,
+    /// The Microsoft software MFT (H.264 only).
+    Software,
+    /// Only hardware MFTs of the adapter with this packed LUID.
+    Hardware { luid: u64 },
 }
 
 /// Lists the encoder MFTs of `codec` on this machine, hardware ones first.
@@ -148,10 +201,49 @@ pub struct EncoderInfo {
 /// Fails if Media Foundation cannot start or cannot enumerate MFTs.
 pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiError> {
     let _mf = MfRuntime::start()?;
+    let adapters = video_adapters();
     let mut seen: Vec<GUID> = Vec::new();
+    let mut per_adapter: Vec<(GUID, u64)> = Vec::new();
     let mut out = Vec::new();
+    let mut push = |act: &IMFActivate, ad: Option<&GpuAdapter>| {
+        let vendor_id = allocated_string(act, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+        let hardware = vendor_id.is_some();
+        let mut vendor = vendor_id
+            .as_deref()
+            .map_or(Vendor::Software, vendor_from_id);
+        if hardware && vendor == Vendor::Software {
+            vendor = ad.map_or(Vendor::Software, |a| vendor_from_pci(a.vendor));
+        }
+        out.push(EncoderInfo {
+            name: allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
+                .unwrap_or_else(|| format!("unnamed {} MFT", codec_label(codec))),
+            hardware,
+            vendor,
+            adapter_luid: ad.map(|a| a.luid),
+            adapter_name: ad.map(|a| a.name.clone()),
+        });
+    };
+    // One entry per (MFT, adapter): the same MFT is offered by every GPU it drives.
+    for ad in &adapters {
+        let acts = MfVideoEncoder::enumerate(codec, hardware_enum_flags(), Some(ad.luid))
+            .unwrap_or_default();
+        for act in &acts {
+            // SAFETY: CLSID query on an activation object from MFTEnum2.
+            let clsid = unsafe { act.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.ok();
+            if let Some(clsid) = clsid {
+                if per_adapter.contains(&(clsid, ad.luid)) {
+                    continue;
+                }
+                per_adapter.push((clsid, ad.luid));
+                seen.push(clsid);
+            }
+            push(act, Some(ad));
+        }
+    }
+    // Whatever the per-adapter query missed (software MFTs, drivers that ignore
+    // the LUID attribute).
     for flags in [hardware_enum_flags(), all_enum_flags()] {
-        for act in MfVideoEncoder::enumerate(codec, flags)? {
+        for act in MfVideoEncoder::enumerate(codec, flags, None)? {
             // SAFETY: CLSID query on an activation object from MFTEnumEx.
             if let Ok(clsid) = unsafe { act.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) } {
                 if seen.contains(&clsid) {
@@ -159,18 +251,57 @@ pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiErr
                 }
                 seen.push(clsid);
             }
-            let vendor_id = allocated_string(&act, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
-            out.push(EncoderInfo {
-                name: allocated_string(&act, &MFT_FRIENDLY_NAME_Attribute)
-                    .unwrap_or_else(|| format!("unnamed {} MFT", codec_label(codec))),
-                hardware: vendor_id.is_some(),
-                vendor: vendor_id
-                    .as_deref()
-                    .map_or(Vendor::Software, vendor_from_id),
-            });
+            // shortcut: a hardware MFT not seen per adapter is attributed to the
+            // only GPU, if there is exactly one; with several it stays unselectable.
+            let hardware = allocated_string(&act, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).is_some();
+            let ad = (adapters.len() == 1 && hardware).then(|| &adapters[0]);
+            push(&act, ad);
         }
     }
+    // The same MFT can come back under several CLSIDs or entries; one per id.
+    let mut ids = Vec::new();
+    out.retain(|e| match e.id(codec) {
+        Some(id) if ids.contains(&id) => false,
+        Some(id) => {
+            ids.push(id);
+            true
+        }
+        None => true,
+    });
     Ok(out)
+}
+
+/// Non-software DXGI adapters.
+fn video_adapters() -> Vec<GpuAdapter> {
+    // SAFETY: plain DXGI factory/adapter queries.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return Vec::new();
+    };
+    (0..)
+        .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+        .filter_map(|a| {
+            let d = unsafe { a.GetDesc1() }.ok()?;
+            if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                return None;
+            }
+            let len = d.Description.iter().position(|&c| c == 0).unwrap_or(0);
+            Some(GpuAdapter {
+                luid: (u64::from(d.AdapterLuid.HighPart as u32) << 32)
+                    | u64::from(d.AdapterLuid.LowPart),
+                vendor: d.VendorId,
+                name: String::from_utf16_lossy(&d.Description[..len]),
+            })
+        })
+        .collect()
+}
+
+fn vendor_from_pci(id: u32) -> Vendor {
+    match id {
+        0x10DE => Vendor::Nvenc,
+        0x1002 => Vendor::Amf,
+        0x8086 => Vendor::Intel,
+        _ => Vendor::Software,
+    }
 }
 
 /// Maps a PCI vendor id string (e.g. `VEN_10DE`) to a [`Vendor`].
@@ -757,6 +888,7 @@ pub struct MfVideoEncoder {
     codec_api: Option<ICodecAPI>,
     /// Device shared with the capture, offered to hardware MFTs (ADR-026).
     gpu_device: Option<ID3D11Device>,
+    choice: EncoderChoice,
     /// Active GPU conversion; `Some` only when the MFT accepted the D3D manager.
     gpu: Option<GpuConverter>,
     /// NV12 textures submitted whose packet has not come out yet.
@@ -819,6 +951,21 @@ impl MfVideoEncoder {
         prefer_hardware: bool,
         device: Option<ID3D11Device>,
     ) -> Result<Self, OtomachiError> {
+        Self::with_choice(settings, prefer_hardware, device, EncoderChoice::Auto)
+    }
+
+    /// Like [`Self::with_gpu_device`] with an explicit encoder choice. A choice
+    /// that cannot be honoured is an error (the caller decides the fallback).
+    ///
+    /// # Errors
+    /// Same as [`MfVideoEncoder::new`], plus `Unsupported` when the chosen MFT
+    /// is missing.
+    pub fn with_choice(
+        settings: EncoderSettings,
+        prefer_hardware: bool,
+        device: Option<ID3D11Device>,
+        choice: EncoderChoice,
+    ) -> Result<Self, OtomachiError> {
         if settings.width == 0
             || settings.height == 0
             || settings.width % 2 != 0
@@ -841,6 +988,7 @@ impl MfVideoEncoder {
             events: None,
             codec_api: None,
             gpu_device: device,
+            choice,
             gpu: None,
             gpu_inflight: 0,
             backend_name: String::from("unknown"),
@@ -896,7 +1044,11 @@ impl MfVideoEncoder {
     }
 
     /// Activation objects of the MFTs matching `flags` (NV12 → `codec`).
-    fn enumerate(codec: Codec, flags: MFT_ENUM_FLAG) -> Result<Vec<IMFActivate>, OtomachiError> {
+    fn enumerate(
+        codec: Codec,
+        flags: MFT_ENUM_FLAG,
+        luid: Option<u64>,
+    ) -> Result<Vec<IMFActivate>, OtomachiError> {
         let input = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: MFVideoFormat_NV12,
@@ -907,19 +1059,46 @@ impl MfVideoEncoder {
         };
         let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut count = 0u32;
-        // SAFETY: out-pointers are valid for the duration of the call; the
-        // type-info pointers outlive it.
-        unsafe {
-            MFTEnumEx(
-                MFT_CATEGORY_VIDEO_ENCODER,
-                flags,
-                Some(&raw const input),
-                Some(&raw const output),
-                &mut array,
-                &mut count,
-            )
+        if let Some(luid) = luid {
+            let mut attrs: Option<IMFAttributes> = None;
+            // SAFETY: valid out-pointer.
+            unsafe { MFCreateAttributes(&mut attrs, 1) }
+                .map_err(|e| enc_err("MFCreateAttributes", &e))?;
+            let attrs = attrs.ok_or_else(|| {
+                OtomachiError::Encoding("MFCreateAttributes returned null".into())
+            })?;
+            // SAFETY: plain attribute set on a fresh store.
+            unsafe { attrs.SetUINT64(&MFT_ENUM_ADAPTER_LUID, luid) }
+                .map_err(|e| enc_err("SetUINT64(adapter LUID)", &e))?;
+            // SAFETY: out-pointers are valid for the call; the type-info
+            // pointers and `attrs` outlive it.
+            unsafe {
+                MFTEnum2(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    flags,
+                    Some(&raw const input),
+                    Some(&raw const output),
+                    &attrs,
+                    &mut array,
+                    &mut count,
+                )
+            }
+            .map_err(|e| enc_err("MFTEnum2", &e))?;
+        } else {
+            // SAFETY: out-pointers are valid for the duration of the call; the
+            // type-info pointers outlive it.
+            unsafe {
+                MFTEnumEx(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    flags,
+                    Some(&raw const input),
+                    Some(&raw const output),
+                    &mut array,
+                    &mut count,
+                )
+            }
+            .map_err(|e| enc_err("MFTEnumEx", &e))?;
         }
-        .map_err(|e| enc_err("MFTEnumEx", &e))?;
 
         let mut activates = Vec::with_capacity(count as usize);
         if !array.is_null() {
@@ -943,12 +1122,21 @@ impl MfVideoEncoder {
         let codec = self.settings.codec;
         let label = codec_label(codec);
         // Only H.264 has a software encoder: other codecs must use hardware.
-        if prefer_hardware || codec != Codec::H264 {
-            match Self::enumerate(codec, hardware_enum_flags()) {
+        let forced = match self.choice {
+            EncoderChoice::Hardware { luid } => Some(luid),
+            _ => None,
+        };
+        if self.choice == EncoderChoice::Software && codec != Codec::H264 {
+            return Err(OtomachiError::Unsupported(format!(
+                "there is no software {label} encoder"
+            )));
+        }
+        if self.choice != EncoderChoice::Software && (prefer_hardware || codec != Codec::H264) {
+            match Self::enumerate(codec, hardware_enum_flags(), forced) {
                 Ok(acts) => {
-                    let acts = match &self.gpu_device {
-                        Some(d) => prefer_adapter(acts, d),
-                        None => acts,
+                    let acts = match (&self.gpu_device, forced) {
+                        (Some(d), None) => prefer_adapter(acts, d),
+                        _ => acts,
                     };
                     for act in &acts {
                         match self.try_activate(act, true) {
@@ -967,6 +1155,11 @@ impl MfVideoEncoder {
                     tracing::warn!(error = %e, codec = label, "hardware MFT enumeration failed");
                 }
             }
+            if forced.is_some() {
+                return Err(OtomachiError::Unsupported(format!(
+                    "the selected hardware {label} encoder is not available"
+                )));
+            }
             if codec != Codec::H264 {
                 return Err(OtomachiError::Unsupported(format!(
                     "no usable hardware {label} encoder MFT found (there is no software {label} encoder)"
@@ -975,7 +1168,7 @@ impl MfVideoEncoder {
             tracing::warn!("no usable hardware H.264 encoder; falling back to software");
         }
 
-        let acts = Self::enumerate(codec, software_enum_flags())?;
+        let acts = Self::enumerate(codec, software_enum_flags(), None)?;
         let mut last_err = None;
         for act in acts
             .iter()
