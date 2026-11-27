@@ -1,6 +1,6 @@
 //! Real capture → encode pipeline (M1 + M2).
 //!
-//! `WgcCapture` → even-size crop → `MfH264Encoder` → [`PipelineEvent`]s sent to
+//! `WgcCapture` → even-size crop → `WinVideoEncoder` → [`PipelineEvent`]s sent to
 //! the [`EngineService`](crate::service::EngineService).
 //!
 //! # Threading and lifecycle
@@ -484,6 +484,8 @@ pub struct PipelineConfig {
     pub codec: otomachi_common::Codec,
     /// Selected encoder: `"auto"` or an `EncoderId` (ADR-026).
     pub encoder: String,
+    /// `quality_preset` name; picks the NVENC SDK preset (ADR-030).
+    pub quality_preset: String,
 }
 
 /// What a configured encoder id resolves to on this PC.
@@ -604,6 +606,9 @@ pub trait CaptureRunner: Send {
 
     /// Selected encoder (`"auto"` or an `EncoderId`) for the pipelines started after this call.
     fn set_encoder(&mut self, _id: &str) {}
+
+    /// Quality preset name (picks the NVENC SDK preset) for the pipelines started after this call.
+    fn set_quality_preset(&mut self, _preset: &str) {}
 }
 
 /// Feeds tagged pipeline events into the service until the channel closes.
@@ -655,7 +660,7 @@ mod win {
     use otomachi_capture_win::{HighResTimer, WgcCapture, enumerate_monitors, enumerate_windows};
     use otomachi_common::{CaptureSource, OtomachiError};
     use otomachi_encoder_win::{
-        EncoderChoice, EncoderSettings, MfH264Encoder, list_video_encoders,
+        EncoderChoice, EncoderSettings, WinVideoEncoder, list_video_encoders, nvenc_preset_for,
     };
     use otomachi_ipc::{CaptureSourceInfo, SourceKind};
     use tokio::sync::mpsc::Sender;
@@ -1029,6 +1034,7 @@ mod win {
         output_resolution: otomachi_common::OutputResolution,
         allow_software_encoder: bool,
         encoder: String,
+        quality_preset: String,
         paused: Arc<AtomicBool>,
     }
 
@@ -1047,6 +1053,7 @@ mod win {
                 output_resolution: otomachi_common::OutputResolution::Native,
                 allow_software_encoder: false,
                 encoder: "auto".to_string(),
+                quality_preset: "equilibrado".to_string(),
                 paused: Arc::new(AtomicBool::new(false)),
             }
         }
@@ -1091,6 +1098,7 @@ mod win {
                     allow_software_encoder: self.allow_software_encoder,
                     codec,
                     encoder: self.encoder.clone(),
+                    quality_preset: self.quality_preset.clone(),
                 },
                 self.tx.clone(),
                 self.generation,
@@ -1152,6 +1160,10 @@ mod win {
         fn set_encoder(&mut self, id: &str) {
             self.encoder = id.to_string();
         }
+
+        fn set_quality_preset(&mut self, preset: &str) {
+            self.quality_preset = preset.to_string();
+        }
     }
 
     struct Held {
@@ -1185,7 +1197,7 @@ mod win {
     /// encoder has by now. `false` means the pipeline must stop.
     fn send_stream(
         pending: &mut Option<StreamInfo>,
-        enc: &MfH264Encoder,
+        enc: &WinVideoEncoder,
         tx: &Sink,
         stop: &AtomicBool,
     ) -> bool {
@@ -1198,7 +1210,7 @@ mod win {
 
     fn drain_and_send(
         pending: &mut Option<StreamInfo>,
-        enc: &mut MfH264Encoder,
+        enc: &mut WinVideoEncoder,
         tx: &Sink,
         stop: &AtomicBool,
         stats: &PipelineStats,
@@ -1265,7 +1277,13 @@ mod win {
         };
         match plan {
             // The capture device lives on the chosen encoder's adapter so frames stay zero-copy.
-            EncoderPlan::Hardware { luid } => capture.set_adapter_luid(Some(luid)),
+            EncoderPlan::Hardware { luid } => {
+                info!(
+                    luid = format_args!("{luid:#x}"),
+                    "capture device created on the selected encoder's adapter"
+                );
+                capture.set_adapter_luid(Some(luid));
+            }
             EncoderPlan::Software => capture.set_gpu_frames(false),
             EncoderPlan::Auto => {}
         }
@@ -1282,7 +1300,7 @@ mod win {
             otomachi_capture_win::display_refresh_hz().unwrap_or(60.0),
         );
         let initial_wait = repeat_timeout(config.fps);
-        let mut encoder: Option<MfH264Encoder> = None;
+        let mut encoder: Option<WinVideoEncoder> = None;
         // Sent right before the encoder's first packet: some MFTs (Intel Quick
         // Sync) only expose the codec config once they have produced output.
         let mut pending_stream: Option<StreamInfo> = None;
@@ -1472,7 +1490,7 @@ mod win {
                     } else {
                         None
                     };
-                    let enc = MfH264Encoder::with_choice(
+                    let enc = WinVideoEncoder::with_choice(
                         EncoderSettings {
                             width: h.out_width,
                             height: h.out_height,
@@ -1484,6 +1502,7 @@ mod win {
                         true,
                         gpu_device,
                         choice,
+                        nvenc_preset_for(&config.quality_preset),
                     )?;
                     if capture.gpu_frames() && !enc.gpu_active() {
                         warn!(backend = %enc.backend_name(), "GPU frame path unavailable; using the CPU path");
@@ -1506,12 +1525,14 @@ mod win {
                         codec_config: None,
                         backend: enc.backend_name().to_string(),
                         hardware: enc.is_hardware(),
-                        adapter: encoder_adapter(
-                            config.codec,
-                            enc.backend_name(),
-                            enc.is_hardware(),
-                            choice,
-                        ),
+                        adapter: enc.adapter_name().map(str::to_string).or_else(|| {
+                            encoder_adapter(
+                                config.codec,
+                                enc.backend_name(),
+                                enc.is_hardware(),
+                                choice,
+                            )
+                        }),
                         gpu_path: capture.gpu_frames() && enc.gpu_active(),
                         target: target.clone(),
                     };

@@ -305,6 +305,7 @@ impl EngineService {
         runner.set_mic(self.config.mic_enabled, self.config.mic_device_id.clone());
         runner.set_resolution(self.config.output_resolution);
         runner.set_encoder(&self.config.video_encoder);
+        runner.set_quality_preset(&self.config.quality_preset);
         self.real_pipeline = true;
         self.runner = Some(runner);
     }
@@ -709,6 +710,19 @@ impl EngineService {
                     warn!(
                         ?resolution,
                         "stream resolution changed; clearing replay buffer"
+                    );
+                    self.replay.clear();
+                    self.audio_replay.clear();
+                } else if self.codec_config.is_some()
+                    && info.codec_config.is_some()
+                    && self.codec_config != info.codec_config
+                {
+                    // A clip carries one SPS/PPS: packets of the old encoder
+                    // (e.g. NVENC SDK replaced by the MFT after a GPU failure)
+                    // would not decode with the new one.
+                    warn!(
+                        backend = %info.backend,
+                        "encoder parameters changed; clearing replay buffer"
                     );
                     self.replay.clear();
                     self.audio_replay.clear();
@@ -1442,6 +1456,7 @@ impl EngineService {
         let old_mic = (old.mic_enabled, old.mic_device_id.clone());
         let old_resolution = old.output_resolution;
         let old_encoder = old.video_encoder.clone();
+        let old_quality = old.quality_preset.clone();
         let new_dir = next
             .output_dir
             .clone()
@@ -1485,6 +1500,7 @@ impl EngineService {
                     runner.set_mic(old_mic.0, old_mic.1.clone());
                     runner.set_resolution(old_resolution);
                     runner.set_encoder(&old_encoder);
+                    runner.set_quality_preset(&old_quality);
                 }
                 // shortcut: if no hotkey was registered before, the new one stays registered.
                 if let (Some(prev), Some(binding)) = (&previous_hotkey, service.hotkey.as_mut()) {
@@ -1502,6 +1518,7 @@ impl EngineService {
                 runner.set_mic(next.mic_enabled, next.mic_device_id.clone());
                 runner.set_resolution(next.output_resolution);
                 runner.set_encoder(&next.video_encoder);
+                runner.set_quality_preset(&next.quality_preset);
             }
             let source_id = self.capture_source_id.clone();
             match self.restart_pipeline(
@@ -2339,6 +2356,47 @@ mod tests {
         // H.264 is always allowed (CPU fallback rule lives in the pipeline).
         service.reconfigure(60, 8_000, Some("h264")).unwrap();
         assert_eq!(service.config().video_codec, Codec::H264);
+    }
+
+    #[test]
+    fn changed_codec_config_clears_the_replay_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        let stream = |config: &[u8]| {
+            PipelineEvent::Stream(crate::pipeline::StreamInfo {
+                width: 640,
+                height: 360,
+                codec: Codec::H264,
+                codec_config: Some(config.to_vec()),
+                backend: "test".into(),
+                hardware: true,
+                adapter: None,
+                gpu_path: true,
+                target: None,
+            })
+        };
+        let packet = || {
+            PipelineEvent::Packet(otomachi_encoder::EncodedPacket {
+                data: vec![0, 0, 0, 1, 0x65],
+                pts_ns: 0,
+                duration: Duration::from_millis(16),
+                is_keyframe: true,
+            })
+        };
+        service.handle_pipeline_event(stream(b"sps-a"));
+        service.start_replay().unwrap();
+        service.handle_pipeline_event(packet());
+        assert!(service.status().buffer_usage_percent > 0.0);
+        service.handle_pipeline_event(stream(b"sps-a"));
+        assert!(
+            service.status().buffer_usage_percent > 0.0,
+            "same config keeps it"
+        );
+        service.handle_pipeline_event(stream(b"sps-b"));
+        assert!(
+            service.status().buffer_usage_percent == 0.0,
+            "new config clears it"
+        );
     }
 
     #[test]

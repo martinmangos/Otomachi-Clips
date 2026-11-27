@@ -43,6 +43,7 @@ async fn run(
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
             encoder: encoder.to_string(),
+            quality_preset: "equilibrado".to_string(),
             codec,
         },
         tx,
@@ -113,6 +114,8 @@ async fn every_listed_encoder_produces_a_playable_clip() {
             }
         }
     }
+    let sdk = otomachi_encoder_win::nvenc::Api::load().is_ok();
+    let mut nvenc_ids = Vec::new();
     for (codec, id) in cases {
         let Some((backend, hardware, warning, probed)) = run(codec, &id, secs).await else {
             eprintln!("SKIP {id}: no frames captured");
@@ -124,10 +127,40 @@ async fn every_listed_encoder_produces_a_playable_clip() {
         let want = if codec == Codec::Hevc { "hevc" } else { "h264" };
         assert_eq!(probed, want, "{id}");
         assert!(warning.is_none(), "{id}: unexpected warning {warning:?}");
+        if id.starts_with("nvenc:") {
+            nvenc_ids.push((codec, id.clone()));
+            // ADR-030: an NVIDIA adapter goes through the SDK when the driver has it.
+            assert_eq!(backend.contains("SDK"), sdk, "{id}: backend {backend}");
+        }
         if id.starts_with("software:") {
             assert!(!hardware, "{id} must be the CPU encoder");
         } else if id != "auto" {
             assert!(hardware, "{id} must be hardware");
+        }
+    }
+
+    // OTOMACHI_NVENC_SDK=0 sends the same ids through the MFT.
+    if let Some((codec, id)) = nvenc_ids.first() {
+        // SAFETY: single test in this binary, no other thread reads the environment.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("OTOMACHI_NVENC_SDK", "0")
+        };
+        let r = run(*codec, id, secs).await;
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::remove_var("OTOMACHI_NVENC_SDK")
+        };
+        if let Some((backend, hardware, _, probed)) = r {
+            assert!(!backend.contains("SDK") && hardware, "{id}: {backend}");
+            assert_eq!(
+                probed,
+                if *codec == Codec::Hevc {
+                    "hevc"
+                } else {
+                    "h264"
+                }
+            );
         }
     }
 

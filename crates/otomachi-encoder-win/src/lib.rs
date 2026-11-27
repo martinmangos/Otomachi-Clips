@@ -40,10 +40,12 @@ pub(crate) fn hw_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 mod aac;
+pub mod facade;
 pub mod fault;
 mod gpu;
 pub mod nvenc;
 pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
+pub use facade::{Backend, WinVideoEncoder, nvenc_preset_for};
 use gpu::{GpuConverter, POOL_SIZE};
 
 use std::mem::ManuallyDrop;

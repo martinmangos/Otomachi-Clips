@@ -71,6 +71,14 @@ fn tool(name: &str, args: &[&str], path: &std::path::Path) -> Option<std::proces
 /// fallback line the fault must produce; `streams` the Stream events expected.
 fn run_case(fault: Fault, expect_log: &str, streams: usize, max_gap_frames: i64) {
     let _guard = lock_and_capture_logs();
+    // These cases exercise the MFT's GPU path and its CPU fallback; the NVENC SDK
+    // would swap SPS/PPS mid-clip (the service then clears the buffer, see
+    // `changed_codec_config_clears_the_replay_buffer`).
+    // SAFETY: `_guard` serializes the tests of this binary.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("OTOMACHI_NVENC_SDK", "0");
+    }
     fault::inject(fault);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -104,6 +112,7 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
             encoder: "auto".to_string(),
+            quality_preset: "equilibrado".to_string(),
             codec: otomachi_common::Codec::H264,
         },
         tx,

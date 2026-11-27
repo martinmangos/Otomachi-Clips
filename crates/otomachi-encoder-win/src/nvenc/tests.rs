@@ -308,6 +308,50 @@ fn pct(v: &mut [f64], q: f64) -> f64 {
     v[((v.len() - 1) as f64 * q) as usize]
 }
 
+/// Solid colours cycling every frame, like `flip_source` (tests/performance).
+fn flip_frames(dev: &ID3D11Device, w: u32, h: u32, n: usize) -> Vec<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+        ..Default::default()
+    };
+    (0..n)
+        .map(|k| {
+            let px = vec![
+                (k.wrapping_mul(37) % 256) as u8,
+                (k.wrapping_mul(91) % 256) as u8,
+                (k.wrapping_mul(151) % 256) as u8,
+                255,
+            ];
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            for p in data.chunks_exact_mut(4) {
+                p.copy_from_slice(&px);
+            }
+            let sub = D3D11_SUBRESOURCE_DATA {
+                pSysMem: data.as_ptr().cast(),
+                SysMemPitch: w * 4,
+                SysMemSlicePitch: 0,
+            };
+            // SAFETY: `desc` and `sub` describe `data`, which outlives the call.
+            unsafe {
+                let mut t = None;
+                dev.CreateTexture2D(&desc, Some(&sub), Some(&mut t))
+                    .expect("texture");
+                t.unwrap()
+            }
+        })
+        .collect()
+}
+
 /// Paced run at `fps` for `secs`: (p50, p99 encode ms, p50, p99 convert ms, kbps).
 fn measure(
     api: &Arc<Api>,
@@ -315,8 +359,8 @@ fn measure(
     codec: Codec,
     fps: u32,
     secs: u32,
+    frames: &[ID3D11Texture2D],
 ) -> (f64, f64, f64, f64, f64) {
-    let frames = noise_frames(dev, 1920, 1080, 8);
     let mut enc = NvencEncoder::new(api, config(codec, 1920, 1080, fps), dev).expect("new");
     let step = Duration::from_nanos(1_000_000_000 / u64::from(fps));
     let (mut conv, mut encode) = (Vec::new(), Vec::new());
@@ -331,7 +375,7 @@ fn measure(
         let t0 = Instant::now();
         let nv12 = enc
             .gpu
-            .convert(&frames[i as usize % 8], 1920, 1080)
+            .convert(&frames[i as usize % frames.len()], 1920, 1080)
             .expect("convert");
         let t1 = Instant::now();
         let p = enc
@@ -364,13 +408,31 @@ fn perf_latency_and_bitrate() {
         (Codec::Hevc, 60),
         (Codec::Hevc, 120),
     ] {
-        let (e50, e99, c50, c99, kbps) = measure(&api, &dev, codec, fps, 10);
+        let frames = noise_frames(&dev, 1920, 1080, 8);
+        let (e50, e99, c50, c99, kbps) = measure(&api, &dev, codec, fps, 10, &frames);
         eprintln!(
             "{codec:?} 1080p{fps}: encode p50 {e50:.2} ms p99 {e99:.2} ms | convert p50 {c50:.2} ms p99 {c99:.2} ms | {kbps:.0} kbps (target 16000)"
         );
         assert!(
             (14_400.0..=17_600.0).contains(&kbps),
             "{codec:?} {fps} fps bitrate {kbps}"
+        );
+    }
+}
+
+/// Async decision (ADR-030 section 3): noise was the worst case; measure the
+/// actual `flip_source` content (solid colour per frame) before paying for an
+/// async ring. `cargo test -p otomachi-encoder-win perf_latency_flip -- --ignored --nocapture`
+#[test]
+#[ignore = "10 s per case; run by hand for the ADR-030 phase 5 numbers"]
+fn perf_latency_flip_source() {
+    let _hw = crate::hw_lock();
+    let Some((api, dev)) = setup() else { return };
+    let frames = flip_frames(&dev, 1920, 1080, 8);
+    for (codec, fps) in [(Codec::H264, 60), (Codec::H264, 120)] {
+        let (e50, e99, c50, c99, kbps) = measure(&api, &dev, codec, fps, 10, &frames);
+        eprintln!(
+            "flip {codec:?} 1080p{fps}: encode p50 {e50:.2} ms p99 {e99:.2} ms | convert p50 {c50:.2} ms p99 {c99:.2} ms | {kbps:.0} kbps (target 16000)"
         );
     }
 }

@@ -154,6 +154,7 @@ async fn pipeline_scales_to_720p_and_the_mp4_decodes() {
             output_resolution: OutputResolution::P720,
             allow_software_encoder: false,
             encoder: "auto".to_string(),
+            quality_preset: "equilibrado".to_string(),
             codec: otomachi_common::Codec::H264,
         },
         tx,

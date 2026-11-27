@@ -49,6 +49,7 @@ async fn real_pipeline_saves_playable_mp4() {
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
             encoder: "auto".to_string(),
+            quality_preset: "equilibrado".to_string(),
             codec: otomachi_common::Codec::H264,
         },
         tx,

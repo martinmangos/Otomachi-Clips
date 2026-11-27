@@ -456,12 +456,16 @@ function renderCodecSelect() {
 /* "Hardware (AMD, H.264) — AMD Radeon(TM) Graphics · ruta GPU"; pure, so it is testable. */
 function inUseEncoder(status, encoders) {
   if (!status?.encoder) return "—";
-  const entry = encoders.find((e) => e.name === status.encoder && e.hardware === Boolean(status.encoder_hardware));
   const codec = status.codec || "h264";
+  const sdk = /SDK/.test(status.encoder);
+  const entry = sdk
+    ? encoders.find((e) => e.vendor === "Nvenc" && e.hardware && e.codec === codec)
+    : encoders.find((e) => e.name === status.encoder && e.hardware === Boolean(status.encoder_hardware));
   const base = entry ? encoderLabel(entry) : encoderLabel({ codec, hardware: Boolean(status.encoder_hardware), name: status.encoder, vendor: "" });
   if (!status.encoder_hardware) return base;
   const gpu = status.encoder_adapter ? ` — ${status.encoder_adapter}` : "";
-  return `${base}${gpu}${status.gpu_path == null ? "" : status.gpu_path ? " · ruta GPU" : " · ruta CPU"}`;
+  const via = sdk ? " · SDK" : "";
+  return `${base}${gpu}${via}${status.gpu_path == null ? "" : status.gpu_path ? " · ruta GPU" : " · ruta CPU"}`;
 }
 
 /* "Pantalla 1 — LG" or "game.exe — title"; "—" when nothing is being captured. */
