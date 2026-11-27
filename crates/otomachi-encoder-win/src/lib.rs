@@ -50,6 +50,8 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
 };
 use windows::Win32::Media::MediaFoundation::{
+    CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
     IMFAttributes, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
@@ -603,6 +605,18 @@ fn variant_u32(v: u32) -> VARIANT {
             }),
         },
     }
+}
+
+/// CBR rate control: mode, mean = max bitrate and a 1 s VBV buffer, in the
+/// units ICodecAPI expects (bit/s, bits).
+fn cbr_params(kbps: u32) -> [(&'static str, windows::core::GUID, u32); 4] {
+    let bps = kbps.saturating_mul(1000);
+    [
+        ("mode", CODECAPI_AVEncCommonRateControlMode, 0), // eAVEncCommonRateControlMode_CBR
+        ("mean", CODECAPI_AVEncCommonMeanBitRate, bps),
+        ("max", CODECAPI_AVEncCommonMaxBitRate, bps),
+        ("buffer", CODECAPI_AVEncCommonBufferSize, bps),
+    ]
 }
 
 fn variant_bool(v: bool) -> VARIANT {
@@ -1518,6 +1532,19 @@ impl MfVideoEncoder {
             let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &variant_u32(0u32));
             let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &variant_bool(true));
         }
+        if self.is_hardware {
+            // Without these some MFTs (AMD) overshoot MF_MT_AVG_BITRATE by 2x.
+            let kbps = self.settings.bitrate_kbps;
+            let rejected: Vec<&str> = cbr_params(kbps)
+                .into_iter()
+                .filter(|(_, guid, v)| {
+                    // SAFETY: valid GUID/VARIANT pointers for the call.
+                    unsafe { api.SetValue(guid, &variant_u32(*v)) }.is_err()
+                })
+                .map(|(name, _, _)| name)
+                .collect();
+            tracing::info!(mft = %self.backend_name, kbps, ?rejected, "rate control: CBR via ICodecAPI");
+        }
         if !gop_ok {
             tracing::warn!("GOP size not settable; forcing keyframes manually");
         }
@@ -2013,6 +2040,15 @@ impl Drop for MfVideoEncoder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cbr_params_use_bits_per_second_and_one_second_buffer() {
+        let p = super::cbr_params(16000);
+        assert_eq!(
+            p.map(|(_, _, v)| v),
+            [0, 16_000_000, 16_000_000, 16_000_000]
+        );
+    }
+
     use super::*;
     use otomachi_common::capture::FrameMeta;
 
