@@ -33,7 +33,6 @@ otomachi-audio         ← WASAPI loopback y microfono (M3)
 otomachi-replay        ← buffer circular + snapshots
 otomachi-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
 otomachi-storage       ← SQLite + rutas por defecto
-otomachi-performance   ← governor (re-export de common)
 otomachi-ui-components ← temas y colores compartidos
 otomachi-test-support  ← mocks y fixtures
 ```
@@ -66,7 +65,7 @@ SaveReplay (IPC) ─────────────────────
 
 1. `EngineService::new()` valida la configuración, crea el directorio de clips, abre `clips.db` y dimensiona el buffer.
 2. Con autostart, el motor transita `Stopped → Initializing → Ready → Capturing`.
-3. Un ticker Tokio de 33 ms llama a `record_tick()`, que añade un paquete comprimido simulado (2 KiB, keyframe cada segundo) y actualiza el Performance Governor.
+3. Un ticker Tokio de 33 ms llama a `record_tick()`, que añade un paquete comprimido simulado (2 KiB, keyframe cada segundo).
 4. La UI consulta `GetEngineStatus` cada 1.5 s y muestra estado y ocupación del buffer.
 5. `SaveReplay` toma un snapshot de los últimos N segundos, escribe el `.clip` (y en modo real el `.mp4`) y registra los metadatos.
 
@@ -328,7 +327,7 @@ Archivo: `%APPDATA%\OtomachiClips\config.toml` (`--config <PATH>` lo sustituye).
 - Sin archivo: valores por defecto y nada se escribe; el archivo aparece en el primer cambio por IPC (`Reconfigure`, `SetSource`).
 - Guardado: tras una respuesta OK, con escritura atómica (`config.toml.tmp` + rename). Un fallo al guardar registra un WARN y no afecta a la petición.
 - Archivo corrupto o inválido (TOML, UTF-8, validación): se renombra a `config.toml.bak` y se usan valores por defecto.
-- Campos omitidos toman su valor por defecto. `performance_governor` no se persiste (estado de ejecución).
+- Campos omitidos toman su valor por defecto. El campo `performance_governor` se eliminó el 2026-11-27: era estado de ejecución sin efecto.
 - Campos: los de `EngineConfig` más `capture_source_id`, `audio_enabled` y `output_dir` (opcional).
 
 Ejemplo real tras `Reconfigure` 30/9000 y `SetSource window:desktop`:

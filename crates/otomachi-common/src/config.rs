@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::encoder::Codec;
 use crate::error::OtomachiError;
-use crate::performance::PerformanceGovernor;
 
 /// Comment block written at the top of every saved file.
 const FILE_HEADER: &str = "# OtomachiClips engine configuration.\n\
@@ -121,9 +120,6 @@ pub struct EngineConfig {
     pub quality_preset: String,
     /// Hotkey to save replay (Ctrl+Shift+F9 default).
     pub hotkey_save: String,
-    /// Performance governor for buffer management. Runtime state: not persisted.
-    #[serde(skip, default = "default_performance_governor")]
-    pub performance_governor: PerformanceGovernor,
     /// Capture source spec (`monitor:N`, `auto` or `process:<exe>`; older files may
     /// hold `window:HWND`), used at startup when no `--source` is given. Dynamic
     /// specs are re-resolved on every (re)start; a pid is never stored.
@@ -153,10 +149,6 @@ pub struct EngineConfig {
     pub output_dir: Option<PathBuf>,
 }
 
-fn default_performance_governor() -> PerformanceGovernor {
-    PerformanceGovernor::new(70.0, 90.0, 10.0)
-}
-
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -167,7 +159,6 @@ impl Default for EngineConfig {
             target_bitrate_kbps: 16000, // ~16 Mbps for 1080p60
             quality_preset: "equilibrado".to_string(),
             hotkey_save: "Ctrl+Shift+F9".to_string(),
-            performance_governor: default_performance_governor(),
             capture_source_id: "monitor:0".to_string(),
             system_audio_enabled: true,
             mic_enabled: false,
@@ -421,13 +412,6 @@ mod tests {
         // Unset optional path is omitted rather than written as an empty value.
         assert!(!text.contains("output_dir"));
         assert!(toml::from_str::<toml::Table>(&text).is_ok());
-    }
-
-    #[test]
-    fn governor_is_runtime_state_and_not_persisted() {
-        let text = toml::to_string_pretty(&EngineConfig::default()).unwrap();
-        assert!(!text.contains("performance_governor"));
-        assert!(!text.contains("hysteresis"));
     }
 
     #[test]

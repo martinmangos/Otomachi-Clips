@@ -99,7 +99,6 @@ otoclips/
 │   ├── otomachi-encoder/       # Trait Encoder + Mock
 │   ├── otomachi-media/         # Trait Muxer + Mock
 │   ├── otomachi-storage/       # SQLite + rutas por defecto
-│   ├── otomachi-performance/   # Governor (re-export)
 │   ├── otomachi-ui-components/ # Temas y colores
 │   ├── otomachi-capture-win/   # WGC (stub, M1)
 │   ├── otomachi-encoder-win/   # Media Foundation (stub, M2)

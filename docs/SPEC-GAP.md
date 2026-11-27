@@ -59,7 +59,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 
 ### Pipeline y rendimiento (§12, §13, §22)
 - 🟡 Colas acotadas (512); `frames_dropped` no se expone.
-- ❌ Governor sin efecto: `allowed_growth()` sin llamadas.
+- ✅ Governor sin efecto: resuelto por borrado del código muerto el 2026-11-27 (`allowed_growth()` no tenía llamadores).
 - ❌ Métricas por IPC, exportación de diagnóstico, eventos estructurados (`EncoderOverloaded`, `CaptureLost`, …).
 
 ## Escritorio (§16, §17)

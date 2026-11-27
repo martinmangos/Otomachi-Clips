@@ -128,9 +128,6 @@ mod tests {
             target_bitrate_kbps: 16000,
             quality_preset: "equilibrado".to_string(),
             hotkey_save: "Ctrl+Shift+F9".to_string(),
-            performance_governor: otomachi_common::performance::PerformanceGovernor::new(
-                70.0, 90.0, 10.0,
-            ),
             ..EngineConfig::default()
         };
 

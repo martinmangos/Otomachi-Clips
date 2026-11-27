@@ -13,7 +13,6 @@ members = [
     "crates/otomachi-replay",
     "crates/otomachi-media",
     "crates/otomachi-storage",
-    "crates/otomachi-performance",
     "crates/otomachi-ui-components",
     "crates/otomachi-test-support",
 ]

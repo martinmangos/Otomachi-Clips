@@ -162,7 +162,6 @@ crates/
   otomachi-encoder/    Trait Encoder + Mock
   otomachi-media/      Trait Muxer + Mock
   otomachi-storage/    SQLite + rutas por defecto
-  otomachi-performance/Governor (re-export)
   otomachi-ui-components/Temas y colores
   otomachi-capture-win/ Windows Graphics Capture (M1)
   otomachi-encoder-win/ Media Foundation H.264 (M2)
@@ -182,7 +181,7 @@ docs/                  Arquitectura, ADRs, estado
 | M5 — Engine + IPC Named Pipes | ✅ |
 | M6 — UI Tauri 2 | 🟡 funcional con fuentes reales y selector de fuente |
 | M7 — Multi-GPU | 🟡 detección NVIDIA/AMD/Intel; validado solo en NVIDIA |
-| M8 — Performance Governor | ✅ |
+| M8 — Performance Governor | ❌ Eliminado el 2026-11-27 (código muerto) |
 | M9 — Biblioteca SQLite | ✅ |
 | M10 — Calidad de producto / instalador | 🟡 hotkey global (ADR-013) y configuración TOML persistente (ADR-014) hechos; instalador NSIS con el motor como sidecar (ADR-015); pendiente autoarranque y firma |
 

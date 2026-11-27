@@ -260,7 +260,7 @@ fn encode_gpu_failure_midstream_falls_back_to_cpu() {
 fn encode_gpu_failure_restores_the_gpu_path_without_losing_frames() {
     // One transient failure: CPU fallback, then the first retry at 30 s. The
     // clip must span both switches with every packet present.
-    run_case(Fault::EncodeGpuAfter(60), ENCODE_FALLBACK, 3, 12, 35, 40);
+    run_case(Fault::EncodeGpuAfter(60), ENCODE_FALLBACK, 3, 12, 60, 65);
     assert_eq!(
         log_count(GPU_RETRY),
         1,

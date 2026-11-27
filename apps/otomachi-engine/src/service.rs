@@ -687,13 +687,6 @@ impl EngineService {
         } else {
             self.frame_index += 1;
         }
-
-        let usage = if self.replay.capacity() == 0 {
-            0.0
-        } else {
-            (self.replay.len() as f64 / self.replay.capacity() as f64) * 100.0
-        };
-        self.config.performance_governor.update(usage);
     }
 
     /// Apply an event produced by the real capture/encode pipeline.
@@ -765,12 +758,6 @@ impl EngineService {
                     warn!("replay buffer append failed: {err}");
                     return None;
                 }
-                let usage = if self.replay.capacity() == 0 {
-                    0.0
-                } else {
-                    (self.replay.len() as f64 / self.replay.capacity() as f64) * 100.0
-                };
-                self.config.performance_governor.update(usage);
             }
             PipelineEvent::AudioStream(info) => {
                 info!(

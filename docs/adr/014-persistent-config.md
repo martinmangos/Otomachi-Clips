@@ -15,7 +15,7 @@ El engine arrancaba siempre con `EngineConfig::default()`. Los cambios hechos de
 
 3. **Modelo.**
    - `#[serde(default)]` a nivel de struct: los campos omitidos toman el valor de `Default`.
-   - `performance_governor` es `#[serde(skip)]`: es estado de ejecución y no se persiste.
+   - `performance_governor` es `#[serde(skip)]`: es estado de ejecución y no se persiste (campo eliminado el 2026-11-27: el governor no tenía efecto).
    - Campos aditivos: `capture_source_id` (`"monitor:0"`), `audio_enabled` (`true`) y `output_dir` (`Option<PathBuf>`, `None` = `%USERPROFILE%\Videos\OtomachiClips`). Los campos existentes no se renombran.
    - `validate()` también exige una fuente no vacía.
 

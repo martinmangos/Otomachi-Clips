@@ -7,7 +7,6 @@ pub mod config;
 pub mod encoder;
 pub mod error;
 pub mod metadata;
-pub mod performance;
 pub mod state;
 
 pub use capture::{CaptureSource, FrameMeta};
@@ -20,7 +19,6 @@ pub use encoder::{
 };
 pub use error::OtomachiError;
 pub use metadata::ClipMetadata;
-pub use performance::{GovernorState, PerformanceGovernor};
 pub use state::{EngineState, TransitionError};
 
 #[cfg(test)]

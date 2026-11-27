@@ -14,7 +14,7 @@
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
 | M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Reproductor de clips en la biblioteca. Pendiente: miniaturas. |
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
-| M8 — Performance Governor | ✅ Completo | Máquina de estados con histéresis y `allowed_growth`. 4 tests. |
+| M8 — Performance Governor | ❌ Eliminado | Código muerto (`allowed_growth` sin llamadores), borrado el 2026-11-27; sin cambio de comportamiento. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`/`.mp4`, listado, borrado completo (fila + ficheros, restringido a la carpeta de clips) y consulta por id. |
 | M10 — Calidad de producto | 🟡 Parcial | Hotkey global de guardado (ADR-013), configuración TOML persistente (ADR-014), instalador NSIS (ADR-015), autoarranque en registro HKCU y pausa de captura en `Ready` hechos. Bandeja del sistema y parada del motor desde la UI hechas (ADR-019). Pendiente: firma de código, auto-update, telemetría local. |
 
@@ -85,7 +85,6 @@ cargo test --workspace
 | otomachi-media (unit) | 22 |
 | otomachi-media (mp4_real_h264, ffprobe) | 1 |
 | otomachi-audio (unit + wasapi) | 14 |
-| otomachi-performance | 0 (re-export; 4 tests viven en common) |
 | otomachi-ui-components | 2 |
 | otomachi-test-support | 1 |
 
@@ -187,7 +186,7 @@ Bugs resueltos:
 - Pendiente: validar a mano con un juego en pantalla completa exclusiva.
 ## M10 — Configuración persistente (2026-11-23)
 
-- `otomachi-common::config`: `EngineConfig` se guarda y carga como TOML (`load_or_default`, `save`, `LoadOutcome`). `performance_governor` no se persiste. Campos aditivos: `capture_source_id`, `audio_enabled`, `output_dir`. La validación exige una fuente no vacía.
+- `otomachi-common::config`: `EngineConfig` se guarda y carga como TOML (`load_or_default`, `save`, `LoadOutcome`). `performance_governor` se eliminó el 2026-11-27 (estado de ejecución sin efecto). Campos aditivos: `capture_source_id`, `audio_enabled`, `output_dir`. La validación exige una fuente no vacía.
 - Carga: archivo ausente → valores por defecto (no se crea nada). Archivo inválido → se renombra a `config.toml.bak`, WARN y valores por defecto.
 - Guardado: tras `Reconfigure` o `SetSource` con respuesta OK (`EngineService::persist_config`). Escritura atómica (`.tmp` + rename). Un fallo registra WARN y no afecta a la petición.
 - Ruta: `%APPDATA%\OtomachiClips\config.toml` (`otomachi_storage::default_config_path`), CLI `--config`. Prioridad: CLI > archivo > valores por defecto. El dashboard muestra la ruta en Ajustes (`connection_info`; `OTOMACHI_CONFIG` si el motor usa `--config`).
