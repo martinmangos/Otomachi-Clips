@@ -30,6 +30,15 @@
 // below carries a `// SAFETY:` justification.
 #![allow(unsafe_code)]
 
+/// Serializes tests that open hardware encoders: concurrent MFT/NVENC session
+/// creation in one process makes the NVIDIA driver return INVALID_VERSION and
+/// can crash.
+#[cfg(test)]
+pub(crate) fn hw_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 mod aac;
 pub mod fault;
 mod gpu;
@@ -2041,6 +2050,8 @@ impl Drop for MfVideoEncoder {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::await_holding_lock)] // guard is only for cross-test exclusion
+    use super::hw_lock;
     #[test]
     fn cbr_params_use_bits_per_second_and_one_second_buffer() {
         let p = super::cbr_params(16000);
@@ -2477,6 +2488,7 @@ mod tests {
 
     #[test]
     fn lists_video_encoders_per_codec() {
+        let _hw = hw_lock();
         for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
             let list = list_video_encoders(codec).expect("enumeration must not fail");
             if list.is_empty() {
@@ -2522,6 +2534,7 @@ mod tests {
 
     #[test]
     fn encodes_60_frames_720p_hevc_hardware() {
+        let _hw = hw_lock();
         let Some((packets, enc)) = encode_hardware(Codec::Hevc) else {
             return;
         };
@@ -2547,6 +2560,7 @@ mod tests {
 
     #[test]
     fn encodes_60_frames_720p_av1_hardware() {
+        let _hw = hw_lock();
         let Some((packets, enc)) = encode_hardware(Codec::Av1) else {
             return;
         };
@@ -2560,6 +2574,7 @@ mod tests {
 
     #[test]
     fn hevc_av1_without_hardware_are_unsupported_not_software() {
+        let _hw = hw_lock();
         // With a hardware MFT this builds; without one it must be Unsupported.
         for codec in [Codec::Hevc, Codec::Av1] {
             let has_hw = list_video_encoders(codec).is_ok_and(|l| l.iter().any(|e| e.hardware));
@@ -2611,6 +2626,7 @@ mod tests {
 
     #[tokio::test]
     async fn encodes_real_h264_software() {
+        let _hw = hw_lock();
         let mut enc = match MfVideoEncoder::with_preference(settings(640, 360), false) {
             Ok(e) => e,
             Err(e) => {
@@ -2637,6 +2653,7 @@ mod tests {
 
     #[tokio::test]
     async fn encodes_60_frames_720p_hardware_preferred() {
+        let _hw = hw_lock();
         let listed_hw = list_video_encoders(Codec::H264)
             .map(|l| l.iter().any(|e| e.hardware))
             .unwrap_or(false);
@@ -2676,6 +2693,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_mismatched_frame() {
+        let _hw = hw_lock();
         let Ok(mut enc) = MfVideoEncoder::with_preference(settings(640, 360), false) else {
             eprintln!("SKIP: no H.264 MFT available");
             return;
@@ -2688,6 +2706,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "benchmark; run with --release --ignored"]
     async fn bench_software_vs_hardware_1080p_120_frames() {
+        let _hw = hw_lock();
         for (label, prefer_hw) in [("software", false), ("hardware", true)] {
             let mut enc = match MfVideoEncoder::with_preference(settings(1920, 1080), prefer_hw) {
                 Ok(e) => e,

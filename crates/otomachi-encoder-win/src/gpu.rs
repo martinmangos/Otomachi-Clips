@@ -496,6 +496,7 @@ mod tests {
 
     #[test]
     fn hardware_mft_encodes_gpu_textures_without_cpu_conversion() {
+        let _hw = crate::hw_lock();
         use crate::{EncoderSettings, MfVideoEncoder};
         use std::time::Duration;
         let Some((dev, _ctx)) = device() else {

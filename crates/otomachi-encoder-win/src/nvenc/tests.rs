@@ -165,6 +165,7 @@ fn missing_dll_is_unavailable_not_a_panic() {
 
 #[test]
 fn probe_lists_codecs() {
+    let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
     let caps = probe(&api, &dev).expect("probe");
     eprintln!("nvenc api {:?}, codecs {:?}", caps.api_version, caps.codecs);
@@ -175,6 +176,7 @@ fn probe_lists_codecs() {
 
 #[test]
 fn first_packet_is_idr_with_headers() {
+    let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
     let frames = noise_frames(&dev, 1920, 1080, 1);
     for codec in [Codec::H264, Codec::Hevc] {
@@ -194,6 +196,7 @@ fn first_packet_is_idr_with_headers() {
 
 #[test]
 fn av1_is_refused() {
+    let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
     assert!(NvencEncoder::new(&api, config(Codec::Av1, 1280, 720, 60), &dev).is_err());
 }
@@ -229,6 +232,7 @@ fn ffmpeg_frames(path: &PathBuf) -> Option<(bool, usize)> {
 
 #[test]
 fn stream_300_frames_gop_and_decodes() {
+    let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
     let frames = noise_frames(&dev, 1920, 1080, 8);
     for codec in [Codec::H264, Codec::Hevc] {
@@ -277,6 +281,7 @@ fn stream_300_frames_gop_and_decodes() {
 
 #[test]
 fn request_keyframe_forces_idr() {
+    let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
     let frames = noise_frames(&dev, 1280, 720, 1);
     let mut enc = NvencEncoder::new(&api, config(Codec::H264, 1280, 720, 60), &dev).expect("new");
@@ -351,6 +356,7 @@ fn measure(
 #[test]
 #[ignore = "10 s per case; run by hand for the ADR-030 numbers"]
 fn perf_latency_and_bitrate() {
+    let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
     for (codec, fps) in [
         (Codec::H264, 60),
