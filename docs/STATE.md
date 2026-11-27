@@ -368,3 +368,10 @@ Bugs resueltos:
 
 ## Selección de codificador estilo OBS (ADR-026, 2026-11-27)
 - Ajuste "Codificador de vídeo": Automático o un encoder concreto (hardware por adaptador, o software H.264). Campos opcionales nuevos `video_encoder` / `SettingsPatch.encoder` / `EncoderEntry.{id,adapter}`. Tests: ids, plan de resolución con respaldo, ajuste del servicio y clips reales por encoder (RTX 3060). Sin verificar: portátil híbrido, AMD/Intel.
+
+## NVENC directo (ADR-030 fases 0-5, 2026-11-27)
+- `nvenc/` carga `nvEncodeAPI64.dll` en tiempo de ejecución, comprueba la versión de API, duración de sesión NV12 sobre el device D3D11 del adaptador NVIDIA (por LUID), CBR 1 s, GOP = fps, sin B, preset P3/P5/P6 desde `quality_preset`, `codec_config()` Annex-B y `nvEncGetSequenceParams`.
+- `WinVideoEncoder` (fachada `Mf | Nvenc`) sustituye a `MfH264Encoder` en el pipeline. Un id `nvenc:*` o `Auto` con device NVIDIA prueba SDK → MFT → respaldo CPU; `OTOMACHI_NVENC_SDK=0` desactiva el SDK. Log `backend=nvenc-sdk|mf` y "En uso" con `· SDK`; lista de encoders y contratos IPC/MP4 sin cambios. El servicio limpia el replay si cambia el SPS/PPS al cambiar de backend.
+- **check.ps1**: en `2163276` fallaban 4 tests NVENC con `nvEncOpenEncodeSessionEx: INVALID_VERSION (15)` (sesiones hardware creadas en paralelo; misma causa de la access violation intermitente). `hw_lock()` serializa esos tests; 4 repeticiones en verde (38/38).
+- **Medido** con `flip_source` 1080p a 60/120 fps, release, 65 s por caso (RTX 3060, driver 621.24): SDK 60 CPU 0,60 % / 60,0 fps codificados / 0 encodes lentos; MFT 60 0,61 % / 59,9; SDK 120 0,84 % / 119,9; MFT 120 1,03 % / 119,6. Clips de 15 s por ruta: 900/1 800 frames decodificados, duración 15,000-15,004 s, A-V 0-2 ms, sin errores de ffmpeg. Bitrate con color plano queda por debajo del objetivo (CBR no rellena); con ruido está dentro de ±10 %.
+- Sync vs async: p99 real 4,80 ms a 120 fps (4,17 ms de criterio) pero 0 encodes lentos y 119,9 fps de extremo a extremo; no se añade el anillo asíncrono. Sin verificar: portátil híbrido (logs esperados en ADR-030) y AV1 en Ada.

@@ -1,7 +1,7 @@
 # ADR-030: Encoder NVENC directo (SDK) además del MFT de NVIDIA
 
 - **Fecha:** 2026-11-27
-- **Estado:** Aceptado. Fases 0 a 2 implementadas (`crates/otomachi-encoder-win/src/nvenc/`, sin conectar al pipeline); fases 3 a 5 pendientes.
+- **Estado:** Aceptado. Fases 0 a 5 implementadas y verificadas en la RTX 3060 de escritorio. Falta la comprobación en el portátil híbrido (lista al final).
 
 ## Contexto
 
@@ -249,3 +249,62 @@ verde. Los tests reales se saltan solos sin GPU NVIDIA, sin
   `BIND_RENDER_TARGET` para el video processor (ya lo tienen las capturas WGC).
   Las texturas NV12 del anillo (render target + shader resource) se registran
   sin problemas con `pitch = 0`.
+
+## Resultados de las fases 3 a 5 (2026-11-27, RTX 3060, driver 621.24)
+
+**Fallo de `check.ps1` (exit 101) y access violation intermitente.** Reproducido
+en `2163276`: 4 tests NVENC (`probe_lists_codecs`, `first_packet_is_idr_with_headers`,
+`request_keyframe_forces_idr`, `stream_300_frames_gop_and_decodes`) fallan con
+`nvEncOpenEncodeSessionEx: INVALID_VERSION (15)`; los 34 demás pasan. Causa:
+varios tests crean sesiones NVENC/MFT en paralelo en el mismo proceso y el driver
+no accepta esa concurrencia; la misma carrera explica la access violation vista
+dos veces. Arreglo: `hw_lock()` (`Mutex` de proceso en `otomachi-encoder-win`)
+serializa los tests que abren hardware. 4 ejecuciones seguidas (3 con hilos por
+defecto, 1 con `--test-threads=1`): 38 pasan, 0 fallan. No se borró ni se ignoró
+ningún test.
+
+**Integración.** `WinVideoEncoder` (`Mf | Nvenc`) es el tipo que usa `pipeline.rs`;
+`quality_preset` → P3/P5/P6 y CBR de 1 s de `EncoderSettings`. Para un id
+`nvenc:*` o `Auto` sobre un device NVIDIA se intenta SDK → MFT → respaldo CPU ya
+existente. `OTOMACHI_NVENC_SDK=0` fuerza el MFT y `backend=` en el log distingue
+`nvenc-sdk` de `mf`; la línea "En uso" añade `· SDK`. La lista de encoders no
+cambia (las entradas NVENC ya venían del MFT). Si cambia el SPS/PPS al caer al
+MFT, el servicio vacía el buffer (`changed_codec_config_clears_the_replay_buffer`).
+`gpu_fallback_real.rs` fija `OTOMACHI_NVENC_SDK=0` para no mezclar dos SPS/PPS en
+un solo clip; el inyector `encode_gpu` también cubre el backend SDK.
+
+**Medición fase 5**, 1920x1080, `flip_source` a pantalla completa, 65 s por caso,
+engine release, una línea `pipeline stats` por caso, clip guardado de 15 s y
+verificado con ffprobe/ffmpeg:
+
+| Caso | CPU engine | capturados | codificados | repetidos | descartados | encodes lentos/s | kbps medidos (objetivo) | clip (duración / frames / A-V) |
+|---|---|---|---|---|---|---|---|---|
+| SDK 60 | 0,60 % | 64,4 | 60,0 | 0,3 | 4,7 | 0 | 1 673 (8 000) | 15,004 s / 900 decodificados / 0 ms |
+| MFT 60 | 0,61 % | 64,1 | 59,9 | 0,1 | 4,4 | 0 | 1 702 (8 000) | 15,000 s / 900 / 0 ms |
+| SDK 120 | 0,84 % | 143,7 | 119,9 | 0 | 23,8 | 0 | 3 802 (16 000) | 15,000 s / 1 800 / 1 ms |
+| MFT 120 | 1,03 % | 143,3 | 119,6 | 0 | 23,7 | 0 | 3 724 (16 000) | 15,002 s / 1 800 / 2 ms |
+
+El `nb_frames` del contenedor (949/1 887) cuenta también el pre-roll recortado por
+`elst`; `-count_frames` da 900/1 800, exactamente fps × 15 s. `ffmpeg -f null -`
+decodifica los cuatro clips sin errores. El bitrate no llega al objetivo porque
+`flip_source` pinta un color plano por frame: CBR no rellena con bits de relleno
+cuando la escena es trivial. Con ruido (peor caso, fase 2) sí está dentro de ±10 %
+del objetivo (14 400–17 600 kb/s para 16 000).
+
+**Sync frente a async.** Con el contenido real de `flip_source` (test ignorado
+`perf_latency_flip_source`): H.264 1080p60 p50 4,58 ms / p99 4,85 ms; 1080p120
+p50 4,51 ms / p99 4,80 ms. El p99 sigue algo por encima del criterio de 4,17 ms,
+pero de extremo a extremo se sostienen 119,9 fps codificados a 120 con 0 encodes
+lentos y sin pérdida de paquetes; el anillo asíncrono no aporta aquí y se deja
+fuera. Revisar si aparecen frames perdidos con otra escena o GPU.
+
+**Log esperado en el portátil híbrido** al elegir `nvenc:h264:<luid>` de la 3050:
+```
+nvenc sdk selected on this capture adapter luid=0x... adapter="NVIDIA GeForce RTX 3050 Laptop GPU" choice=Hardware { luid: ... }
+nvenc sdk ready backend="nvenc-sdk" api=13.1 adapter="NVIDIA GeForce RTX 3050 Laptop GPU" luid=0x... codec="H.264" preset=P5 size=1920x1080 fps=60 bitrate_kbps=8000
+capture device created on the selected encoder's adapter luid=0x...
+encoded stream started backend="NVENC SDK H.264" hardware=true
+```
+Con `OTOMACHI_NVENC_SDK=0` aparece `nvenc sdk disabled` / `video encoder ready
+backend="mf"` y, si el MFT falla, el aviso de respaldo a Auto. `Auto` no cambia
+de adaptador: en la iGPU sigue saliendo el MFT de AMD.

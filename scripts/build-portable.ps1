@@ -4,7 +4,11 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '..'
 Set-Location $root
 
+# cargo writes progress to stderr; only the exit code decides (function-local setting).
+$oldPref = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 cargo build --release -p otomachi-engine -p otomachi-desktop
+$ErrorActionPreference = $oldPref
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 $out = Join-Path $root 'dist\OtomachiClips-portable'
