@@ -80,6 +80,8 @@ const FRAME_POOL_SIZE: i32 = 4;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// Polling interval while waiting for a frame.
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
+/// Bound on the synchronous WinRT `Close()` calls in `stop()` (ADR-030).
+const WGC_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Refresh rate in Hz of the primary display mode, if Windows reports one.
 #[must_use]
@@ -1168,10 +1170,25 @@ impl Capture for WgcCapture {
 
     async fn stop(&mut self) -> Result<(), OtomachiError> {
         if let Some(s) = self.session.take() {
-            let _ = s.session.Close();
-            let _ = s.pool.Close();
-            drop(s.item);
-            info!("WGC stopped");
+            // `Close()` is synchronous and, after a hardware encoder has just
+            // released the shared D3D11 device, can block indefinitely (seen
+            // with the NVENC SDK path). Bound the wait: the pipeline thread must
+            // always be able to stop, even if WinRT keeps closing in background.
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = s.session.Close();
+                let _ = s.pool.Close();
+                drop(s.item);
+                let _ = done_tx.send(());
+            });
+            if done_rx.recv_timeout(WGC_CLOSE_TIMEOUT).is_err() {
+                warn!(
+                    timeout_ms = WGC_CLOSE_TIMEOUT.as_millis(),
+                    "WGC stop timed out; the session is closing in the background"
+                );
+            } else {
+                info!("WGC stopped");
+            }
         }
         Ok(())
     }
