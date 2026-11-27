@@ -11,3 +11,6 @@ OtomachiClips es un proyecto personal, sin fines comerciales, para compartir con
 
 ## Sonidos
 - Voces al guardar un clip: **exVOICE de Otomachi Una** (VOCALOID), © MTK / Internet Co., Ltd. Obtenidas de la colección "exVOICE Collection" en archive.org. Solo se incluyen los 8 sonidos que usa la app (`apps/otomachi-desktop/sounds/`), subidos con permiso comunicado al autor del proyecto por Discord. `scripts/import-sounds.ps1` los vuelve a generar desde el pack original.
+
+## Desarrollo
+- **Martin Chu** (martinmangos) y **Francisco Jiménez** (Jimieee).
