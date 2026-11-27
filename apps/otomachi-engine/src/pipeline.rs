@@ -1767,9 +1767,9 @@ mod tests {
         drop(tx);
         forwarder.await.unwrap();
 
-        // 2 packets out of a 150-packet buffer (5 s x 30 fps) = 1.3 %.
+        // 2 packets out of a 180-packet buffer ((5 + 1) s x 30 fps) = 1.1 %.
         let usage = service.lock().await.status().buffer_usage_percent;
-        assert_eq!(usage, 1.3);
+        assert_eq!(usage, 1.1);
     }
 
     /// Runs the pipeline's pacing decisions against a vblank source: refresh

@@ -35,6 +35,10 @@
 //! so each video GOP is followed by the audio that covers the same time span
 //! and the video chunks stay contiguous.
 //!
+//! Pre-roll: [`Mp4Writer::set_preroll`] declares that the first `preroll` of
+//! the media is lead-in (the GOP before the requested start). Each track then
+//! gets `edts/elst` skipping it, and `mvhd`/`tkhd` carry the presented length.
+//!
 //! Requirements on the input (ADR-008):
 //! - decode order equals presentation order (no B-frames), so `ctts` is not
 //!   written and `pts` must be non-decreasing;
@@ -141,6 +145,8 @@ pub struct Mp4Writer<W: Write + Seek> {
     samples: Vec<SampleRecord>,
     chunks: Vec<ChunkRecord>,
     audio: Option<AudioTrack>,
+    /// Lead-in hidden by an edit list in every track (0 = no `edts`).
+    preroll_ns: i64,
 }
 
 impl<W: Write + Seek> Mp4Writer<W> {
@@ -204,7 +210,15 @@ impl<W: Write + Seek> Mp4Writer<W> {
             samples: Vec::new(),
             chunks: Vec::new(),
             audio: None,
+            preroll_ns: 0,
         })
+    }
+
+    /// Hides the first `preroll` of every track with an edit list, so players
+    /// start (and measure the length) at the requested instant while the
+    /// decoder still gets the keyframe before it.
+    pub fn set_preroll(&mut self, preroll: Duration) {
+        self.preroll_ns = i64::try_from(preroll.as_nanos()).unwrap_or(i64::MAX);
     }
 
     /// Number of video samples written so far.
@@ -435,7 +449,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
     }
 
     fn build_moov(&self, deltas: &[u32], total_ticks: u64) -> Result<Vec<u8>, OtomachiError> {
-        let video_ms = ticks_to_ms(total_ticks, MEDIA_TIMESCALE);
+        let preroll = self.preroll_ns > 0;
+        let video_skip = nanos_to_ticks(i128::from(self.preroll_ns.max(0))).max(0) as u64;
+        let video_ms = ticks_to_ms(total_ticks.saturating_sub(video_skip), MEDIA_TIMESCALE);
         let media_duration = u32::try_from(total_ticks).unwrap_or(u32::MAX);
 
         let video_stbl = sample_table(
@@ -458,6 +474,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             b"trak",
             &[
                 tkhd_box(VIDEO_TRACK_ID, video_ms, self.width, self.height, 0),
+                edts_box(preroll, video_ms, video_skip),
                 video_mdia,
             ]
             .concat(),
@@ -470,7 +487,9 @@ impl<W: Write + Seek> Mp4Writer<W> {
             let rate = audio.config.sample_rate;
             let audio_deltas = sample_deltas(&audio.samples);
             let audio_ticks: u64 = audio_deltas.iter().map(|&d| u64::from(d)).sum();
-            let audio_ms = ticks_to_ms(audio_ticks, rate);
+            let audio_skip =
+                nanos_to_ticks_at(i128::from(self.preroll_ns.max(0)), rate).max(0) as u64;
+            let audio_ms = ticks_to_ms(audio_ticks.saturating_sub(audio_skip), rate);
             let audio_stbl = sample_table(
                 stsd_audio_box(&audio.config),
                 &audio.samples,
@@ -489,7 +508,12 @@ impl<W: Write + Seek> Mp4Writer<W> {
             );
             traks.extend(boxed(
                 b"trak",
-                &[tkhd_box(AUDIO_TRACK_ID, audio_ms, 0, 0, 0x0100), audio_mdia].concat(),
+                &[
+                    tkhd_box(AUDIO_TRACK_ID, audio_ms, 0, 0, 0x0100),
+                    edts_box(preroll, audio_ms, audio_skip),
+                    audio_mdia,
+                ]
+                .concat(),
             ));
             movie_ms = movie_ms.max(audio_ms);
             next_track_id = AUDIO_TRACK_ID + 1;
@@ -638,6 +662,19 @@ fn tkhd_box(track_id: u32, duration_ms: u32, width: u16, height: u16, volume: u1
     b.extend_from_slice(&(u32::from(height) << 16).to_be_bytes());
     // flags: track_enabled | track_in_movie
     full_box(b"tkhd", 0, 0x0000_0003, &b)
+}
+
+/// `edts/elst` with one edit: skip `media_time` ticks of the track and play
+/// `duration_ms` (movie timescale). Empty when there is no pre-roll.
+fn edts_box(enabled: bool, duration_ms: u32, media_time: u64) -> Vec<u8> {
+    if !enabled {
+        return Vec::new();
+    }
+    let mut b = 1u32.to_be_bytes().to_vec(); // entry_count
+    b.extend_from_slice(&duration_ms.to_be_bytes());
+    b.extend_from_slice(&u32::try_from(media_time).unwrap_or(u32::MAX).to_be_bytes());
+    b.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // media_rate 1.0
+    boxed(b"edts", &full_box(b"elst", 0, 0, &b))
 }
 
 /// `mdhd` with the given media timescale.
@@ -1587,6 +1624,54 @@ mod tests {
             assert!(!child(&entry_box.1[78..], record).is_empty());
             // entry_count 1, sync sample 1 only.
             assert_eq!(&child(stbl, b"stss")[4..], &[0, 0, 0, 1, 0, 0, 0, 1]);
+        }
+    }
+
+    #[test]
+    fn preroll_writes_elst_in_both_tracks_and_trims_the_durations() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), 640, 360, &codec_config()).unwrap();
+        w.add_audio_track(audio_config()).unwrap();
+        w.set_preroll(Duration::from_millis(500));
+        for v in 0..60usize {
+            let key = v % 30 == 0;
+            let pts = v as i64 * FRAME_NS;
+            w.write_sample(
+                &sample_au(v, key),
+                pts,
+                Duration::from_nanos(FRAME_NS as u64),
+                key,
+            )
+            .unwrap();
+        }
+        for a in 0..100usize {
+            w.write_audio_sample(
+                &[1, 2, 3, 4],
+                a as i64 * AAC_FRAME_NS,
+                Duration::from_nanos(AAC_FRAME_NS as u64),
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        let tracks = traks(&bytes);
+        // (movie ms, media_time) per track: 60 frames = 2000 ms, 100 AAC frames = 2133 ms.
+        for (trak, media_time, ms) in [(&tracks[0], 45_000, 1500), (&tracks[1], 24_000, 1633)] {
+            assert_eq!(names(trak), ["tkhd", "edts", "mdia"]);
+            let elst = child(child(trak, b"edts"), b"elst");
+            assert_eq!(u32_at(elst, 4), 1, "entry_count");
+            assert_eq!(u32_at(elst, 8), ms, "segment_duration");
+            assert_eq!(u32_at(elst, 12), media_time, "media_time");
+            assert_eq!(u32_at(elst, 16), 0x0001_0000, "media_rate");
+            assert_eq!(u32_at(child(trak, b"tkhd"), 20), ms, "tkhd duration");
+        }
+        let mvhd = child(child(&bytes, b"moov"), b"mvhd");
+        assert_eq!(u32_at(mvhd, 16), 1633);
+    }
+
+    #[test]
+    fn no_preroll_writes_no_edts() {
+        let bytes = write_av(60, 30, 100);
+        for trak in traks(&bytes) {
+            assert_eq!(names(&trak), ["tkhd", "mdia"]);
         }
     }
 }

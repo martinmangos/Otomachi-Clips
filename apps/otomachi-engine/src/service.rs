@@ -28,6 +28,11 @@ use crate::pipeline::{CaptureRunner, PipelineEvent};
 
 /// Upper bound of AAC frames per second (48 kHz / 1024 = 46.9). Sizes the audio ring.
 const AAC_FRAMES_PER_SECOND_MAX: usize = 50;
+/// How far before the clip start the snapshot looks for a keyframe: one GOP
+/// (1 s, ADR-008) plus margin.
+const KEYFRAME_LOOKBACK_NS: u64 = 2_000_000_000;
+/// Most the clip start is moved earlier to make up for a video tail dropped to match the audio.
+const MAX_TAIL_COMPENSATION_NS: i64 = 100_000_000;
 
 /// Size of a simulated compressed frame (2 KiB). Real H.264 packets will vary.
 const SIMULATED_PACKET_BYTES: usize = 2048;
@@ -1026,9 +1031,12 @@ impl EngineService {
         let end = Timestamp::now();
         let start = end.saturating_sub(Timestamp::from_nanos(u64::from(requested) * 1_000_000_000));
 
+        // Start one keyframe interval early: the clip begins at the last keyframe
+        // at or before `start` and an edit list hides the lead-in (ADR-008).
+        let early = start.saturating_sub(Timestamp::from_nanos(KEYFRAME_LOOKBACK_NS));
         let export = self
             .replay
-            .snapshot(start, end)
+            .snapshot(early, end)
             .map_err(|e| OtomachiError::Replay(e.to_string()))?;
 
         let created_ns = SystemTime::now()
@@ -1040,7 +1048,12 @@ impl EngineService {
         let file_path = self.output_dir.join(&file_name);
 
         // ADR-008: a clip must start at a keyframe.
-        let packets = trim_to_first_keyframe(export.packets);
+        let start_idx = export
+            .packets
+            .iter()
+            .position(|p| p.timestamp >= start)
+            .unwrap_or(export.packets.len().saturating_sub(1));
+        let (packets, lead) = cut_at_keyframe(export.packets, start_idx);
         if packets.is_empty() {
             return Err(OtomachiError::Replay(
                 "no keyframe in the requested range yet; try again in a moment".to_string(),
@@ -1060,6 +1073,8 @@ impl EngineService {
 
         // The playable export is MP4 (same stem). Simulated packets are not
         // decodable H.264, so that mode has no MP4 and keeps the `.clip`.
+        let mut kept = packets.len();
+        let mut preroll_ns = 0i64;
         let media_path = if self.real_pipeline {
             let Some((width, height)) = self.stream_resolution else {
                 remove_quiet(&file_path);
@@ -1069,6 +1084,12 @@ impl EngineService {
             };
             let mp4_path = file_path.with_extension("mp4");
             let (mp4_video, audio) = self.av_window(&packets);
+            kept = mp4_video.len();
+            preroll_ns = clip_preroll_ns(
+                &packets[..kept],
+                lead.min(kept - 1),
+                i64::from(requested) * 1_000_000_000,
+            );
             // Video-only clip when audio is absent or produced no frames in the window.
             let track = self.audio_config.as_ref().filter(|_| !audio.is_empty());
             if track.is_none() && self.audio_config.is_some() {
@@ -1081,6 +1102,7 @@ impl EngineService {
                 self.stream_codec,
                 codec_config,
                 mp4_video,
+                preroll_ns,
                 track.map(|config| (config, audio.as_slice())),
             ) {
                 remove_quiet(&file_path); // no orphaned `.clip` without an MP4
@@ -1108,8 +1130,11 @@ impl EngineService {
 
         let metadata = ClipMetadata {
             id: format!("{created_ns:x}"),
-            start_timestamp: packets.first().map_or(0, |p| p.timestamp.as_nanos()),
-            end_timestamp: packets.last().map_or(0, |p| p.timestamp.as_nanos()),
+            // The presented clip: the lead-in before `start` is not part of it.
+            start_timestamp: packets
+                .get(lead.min(kept - 1))
+                .map_or(0, |p| p.timestamp.as_nanos()),
+            end_timestamp: packets[..kept].last().map_or(0, |p| p.timestamp.as_nanos()),
             file_path: media_path.to_string_lossy().into_owned(),
             resolution,
             fps: self.config.target_fps,
@@ -1131,13 +1156,12 @@ impl EngineService {
             "replay saved"
         );
 
-        let span_ns = match (packets.first(), packets.last()) {
-            (Some(first), Some(last)) => last
-                .pts
+        let span_ns = packets[..kept].last().map_or(0, |last| {
+            last.pts
                 .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX))
-                .saturating_sub(first.pts),
-            _ => 0,
-        };
+                .saturating_sub(packets[0].pts)
+                .saturating_sub(preroll_ns)
+        });
 
         Ok(SavedClip {
             id: metadata.id,
@@ -1633,7 +1657,9 @@ fn real_audio_devices() -> Vec<AudioDeviceEntry> {
 
 fn replay_capacity(config: &EngineConfig) -> usize {
     // At least a few seconds of packets even for tiny test configs.
-    (config.replay_duration_seconds as usize)
+    // One keyframe interval (1 s) more than the replay window: a full-length
+    // clip still finds the keyframe before its start.
+    (config.replay_duration_seconds as usize + 1)
         .saturating_mul(config.target_fps as usize)
         .max(30)
 }
@@ -1642,7 +1668,7 @@ fn replay_capacity(config: &EngineConfig) -> usize {
 fn audio_capacity(config: &EngineConfig) -> usize {
     (config.replay_duration_seconds as usize)
         .saturating_mul(AAC_FRAMES_PER_SECOND_MAX)
-        .saturating_add(64)
+        .saturating_add(AAC_FRAMES_PER_SECOND_MAX + 64) // + the lead-in GOP
 }
 
 fn sanitize_name(name: &str) -> String {
@@ -1671,15 +1697,46 @@ const CLIP_VERSION: u32 = 2;
 /// Temp suffix of a file that is still being written.
 const PART_SUFFIX: &str = ".part";
 
-/// Drops everything before the first keyframe (ADR-008).
+/// Cuts `packets` at the last keyframe at or before `start_idx` (the first
+/// packet of the requested range) so the clip decodes from its first frame
+/// and still covers the whole range (ADR-008). Returns the cut packets and
+/// how many lead-in packets precede `start_idx`.
 ///
-/// Returns an empty vector if there is no keyframe.
-pub fn trim_to_first_keyframe(mut packets: Vec<CompressedPacket>) -> Vec<CompressedPacket> {
-    match packets.iter().position(|p| p.is_keyframe) {
-        Some(0) => packets,
-        Some(i) => packets.split_off(i),
-        None => Vec::new(),
+/// With no keyframe at or before `start_idx` the first later keyframe is used
+/// and the lead-in is 0 (the clip starts a little late). Empty without any keyframe.
+pub fn cut_at_keyframe(
+    mut packets: Vec<CompressedPacket>,
+    start_idx: usize,
+) -> (Vec<CompressedPacket>, usize) {
+    let upto = start_idx.min(packets.len().saturating_sub(1));
+    let key = packets
+        .get(..=upto)
+        .and_then(|head| head.iter().rposition(|p| p.is_keyframe))
+        .or_else(|| packets.iter().position(|p| p.is_keyframe));
+    match key {
+        Some(k) => {
+            let lead = start_idx.saturating_sub(k).min(packets.len() - 1 - k);
+            (packets.split_off(k), lead)
+        }
+        None => (Vec::new(), 0),
     }
+}
+
+/// Lead-in an edit list hides: the pts distance from the first packet to
+/// packet `lead`, reduced by however much shorter than `want_ns` the clip would
+/// be (the tail dropped to match the audio), so it is `want_ns` long when the
+/// extra lead-in exists.
+fn clip_preroll_ns(packets: &[CompressedPacket], lead: usize, want_ns: i64) -> i64 {
+    let last = &packets[packets.len() - 1];
+    let end = last
+        .pts
+        .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX));
+    let shortfall = want_ns.saturating_sub(end.saturating_sub(packets[lead].pts));
+    packets[lead]
+        .pts
+        .saturating_sub(packets[0].pts)
+        .saturating_sub(shortfall.clamp(0, MAX_TAIL_COMPENSATION_NS))
+        .max(0)
 }
 
 /// Writes a `.clip` v2 file:
@@ -1774,6 +1831,7 @@ fn remove_stale_parts(dir: &Path) {
 /// failure so no broken `.mp4` is left in the library folder.
 /// Writes the `.mp4`. With `audio`, adds the AAC track; its frames are merged
 /// with the video by pts (video first on ties), as the muxer expects.
+#[allow(clippy::too_many_arguments)] // one call site per input; a struct would only move them
 fn write_mp4_file(
     path: &Path,
     width: u32,
@@ -1781,6 +1839,7 @@ fn write_mp4_file(
     codec: Codec,
     codec_config: &[u8],
     packets: &[CompressedPacket],
+    preroll_ns: i64,
     audio: Option<(&AudioTrackConfig, &[CompressedPacket])>,
 ) -> Result<(), OtomachiError> {
     let part = part_path(path);
@@ -1795,6 +1854,7 @@ fn write_mp4_file(
             codec,
             codec_config,
         )?;
+        writer.set_preroll(Duration::from_nanos(preroll_ns.max(0) as u64));
         let audio_frames: &[CompressedPacket] = match audio {
             Some((config, frames)) => {
                 writer.add_audio_track(config.clone())?;
@@ -2545,20 +2605,28 @@ mod tests {
         CompressedPacket::new(Instant::now(), pts, Duration::from_millis(33), data, key)
     }
 
+    fn pkts(n: i64, is_key: impl Fn(i64) -> bool) -> Vec<CompressedPacket> {
+        (0..n).map(|i| pkt(i, is_key(i), vec![i as u8])).collect()
+    }
+
     #[test]
-    fn trim_drops_leading_non_keyframes() {
-        let v = vec![
-            pkt(0, false, vec![1]),
-            pkt(1, false, vec![2]),
-            pkt(2, true, vec![3]),
-            pkt(3, false, vec![4]),
-        ];
-        let t = trim_to_first_keyframe(v);
-        assert_eq!(t.len(), 2);
-        assert!(t[0].is_keyframe);
-        assert_eq!(t[0].pts, 2);
-        assert!(trim_to_first_keyframe(vec![pkt(0, false, vec![1])]).is_empty());
-        assert_eq!(trim_to_first_keyframe(vec![pkt(0, true, vec![1])]).len(), 1);
+    fn cut_starts_at_the_last_keyframe_at_or_before_start() {
+        // Keyframes at 1 and 5; the requested range starts at index 7.
+        let (t, lead) = cut_at_keyframe(pkts(10, |i| i == 1 || i == 5), 7);
+        assert_eq!((t[0].pts, t.len(), lead), (5, 5, 2));
+    }
+
+    #[test]
+    fn cut_without_an_earlier_keyframe_takes_the_next_one() {
+        let (t, lead) = cut_at_keyframe(pkts(6, |i| i == 4), 2);
+        assert_eq!((t[0].pts, lead), (4, 0));
+        assert!(cut_at_keyframe(pkts(1, |_| false), 0).0.is_empty());
+    }
+
+    #[test]
+    fn cut_with_start_on_a_keyframe_has_no_lead_in() {
+        let (t, lead) = cut_at_keyframe(pkts(6, |i| i % 3 == 0), 3);
+        assert_eq!((t[0].pts, t.len(), lead), (3, 3, 0));
     }
 
     #[test]
@@ -2786,6 +2854,7 @@ mod tests {
             Codec::H264,
             &codec_config,
             &video,
+            0,
             Some((&config, &audio)),
         )
         .unwrap();
@@ -2802,6 +2871,7 @@ mod tests {
             Codec::H264,
             &codec_config,
             &video,
+            0,
             None,
         )
         .unwrap();
@@ -2842,6 +2912,7 @@ mod tests {
                 Codec::H264,
                 &[0, 0, 0, 1, 0x65],
                 &packets,
+                0,
                 None
             )
             .is_err()
@@ -3243,7 +3314,7 @@ mod tests {
     #[test]
     fn replay_duration_change_resizes_and_clears_the_buffer() {
         let dir = tempfile::tempdir().unwrap();
-        let mut service = EngineService::new(small_config(), dir.path()).unwrap(); // 5 s * 30 fps
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap(); // (5 + 1) s * 30 fps
         service.start_replay().unwrap();
         for _ in 0..200 {
             service.record_tick();
@@ -3262,7 +3333,7 @@ mod tests {
         for _ in 0..200 {
             service.record_tick();
         }
-        assert_eq!(service.status().buffer_usage_percent, 66.7); // 200 of 300
+        assert_eq!(service.status().buffer_usage_percent, 60.6); // 200 of 330 ((10 + 1) s x 30 fps)
     }
 
     #[test]

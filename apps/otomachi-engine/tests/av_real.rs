@@ -4,7 +4,9 @@
 //! ffprobe/ffmpeg are not in PATH.
 //!
 //! `OTOMACHI_IT_SECS` overrides the capture duration (default 3 s) and
-//! `OTOMACHI_IT_FPS` the target frame rate (default: config default).
+//! `OTOMACHI_IT_FPS` the target frame rate (default: config default) and
+//! `OTOMACHI_IT_SAVE_SECS` the length requested from the buffer (default: the
+//! capture duration; use capture >= save + 2 to also check the exact length).
 #![cfg(windows)]
 
 use std::process::Command;
@@ -58,9 +60,14 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(3);
 
+    let save_secs: u32 = std::env::var("OTOMACHI_IT_SAVE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(secs as u32);
+
     let dir = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::default();
-    config.replay_duration_seconds = (secs as u32).max(10);
+    config.replay_duration_seconds = (secs as u32).max(save_secs).max(10);
     if let Some(fps) = std::env::var("OTOMACHI_IT_FPS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -123,7 +130,7 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
     }
     // Save while the pipeline is still running, as the hotkey does: the audio
     // path lags the video by its encoder latency at this instant.
-    let saved = service.save_replay("av", secs as u32).await.unwrap();
+    let saved = service.save_replay("av", save_secs).await.unwrap();
     assert_eq!(saved.path.extension().and_then(|e| e.to_str()), Some("mp4"));
 
     handle.stop();
@@ -200,6 +207,69 @@ async fn real_pipeline_saves_h264_and_aac_in_sync() {
         start_gap_ms <= 25.0,
         "A/V start offset {start_gap_ms:.1} ms"
     );
+
+    // Exact length (edit list hides the lead-in GOP): only when the buffer held
+    // more than the request, otherwise the clip is legitimately shorter.
+    if secs >= u64::from(save_secs) + 2 {
+        let want = f64::from(save_secs);
+        let frame = 1.0 / f64::from(fps);
+        let format = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&saved.path)
+            .output()
+            .unwrap();
+        let total: f64 = String::from_utf8_lossy(&format.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        let counted = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-count_frames",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=nb_read_frames",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&saved.path)
+            .output()
+            .unwrap();
+        let frames: f64 = String::from_utf8_lossy(&counted.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        eprintln!(
+            "length: format {total:.3} s (want {want}), video frames {frames} (capture rate {:.1}/s), saved {:.3} s",
+            video_packets as f64 / secs as f64,
+            saved.duration_seconds
+        );
+        // The tail may be trimmed to the audio end (<= ~2 AAC frames) on top of 1 frame.
+        assert!(
+            (total - want).abs() <= frame + 0.05,
+            "clip is {total:.3} s, not {want} s"
+        );
+        // Never more frames than the target rate allows; fewer only when the display
+        // (e.g. 60 Hz at 120 fps) delivers less.
+        assert!(
+            frames <= want * f64::from(fps) + 1.0,
+            "{frames} frames in {want} s"
+        );
+        assert!(
+            frames >= want * f64::from(fps) * 0.5,
+            "{frames} frames in {want} s"
+        );
+        assert!((dv - want).abs() <= frame + 0.05 && (da - want).abs() <= 0.05 + frame);
+    }
 
     let decode = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
