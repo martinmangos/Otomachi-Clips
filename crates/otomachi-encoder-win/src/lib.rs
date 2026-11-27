@@ -147,6 +147,8 @@ pub struct EncoderInfo {
     pub adapter_luid: Option<u64>,
     /// Description of that GPU.
     pub adapter_name: Option<String>,
+    /// Every LUID DXGI gives the same physical GPU (`adapter_luid` is the first).
+    pub aliases: Vec<u64>,
 }
 
 impl EncoderInfo {
@@ -183,6 +185,29 @@ impl EncoderInfo {
     }
 }
 
+impl EncoderInfo {
+    /// Does a stored id name this encoder, either by its own id or by another
+    /// LUID of the same GPU (ids written by builds that listed the GPU twice)?
+    #[must_use]
+    pub fn matches(&self, codec: Codec, id: &str) -> bool {
+        let Some(own) = self.id(codec) else {
+            return false;
+        };
+        if own == id {
+            return true;
+        }
+        let (Some(a), Some(b)) = (
+            otomachi_common::EncoderId::parse(id),
+            otomachi_common::EncoderId::parse(&own),
+        ) else {
+            return false;
+        };
+        a.vendor == b.vendor
+            && a.codec == b.codec
+            && a.luid.is_some_and(|l| self.aliases.contains(&l))
+    }
+}
+
 /// Which encoder `MfVideoEncoder` must use (OBS-style selection, ADR-026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EncoderChoice {
@@ -202,7 +227,7 @@ pub enum EncoderChoice {
 pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiError> {
     let _mf = MfRuntime::start()?;
     let adapters = video_adapters();
-    let pairs: Vec<(u64, u32)> = adapters.iter().map(|a| (a.luid, a.vendor)).collect();
+    let ads: Vec<Ad> = adapters.iter().map(GpuAdapter::ad).collect();
     let mut out = Vec::new();
     let name_of = |act: &IMFActivate| {
         allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
@@ -210,10 +235,14 @@ pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiErr
     };
     // Hardware: enumerated once (MFTEnum2's LUID filter is ignored by drivers, so
     // a per-adapter query returns every MFT for every GPU); each MFT is then
-    // paired only with the adapter(s) it really runs on.
+    // paired only with the GPU(s) it really runs on. Several MFTs of one GPU
+    // (two driver registrations) and several LUIDs of one GPU are one entry.
     let hw = MfVideoEncoder::enumerate(codec, hardware_enum_flags(), None)?;
     let keys: Vec<MftKey> = hw.iter().map(mft_key).collect();
-    for (i, luid) in pair_mfts(&keys, &pairs) {
+    let groups = pair_mfts(&keys, &ads);
+    log_enumeration(codec, &adapters, &hw, &keys, &groups);
+    for (idx, luid) in groups {
+        let i = idx[0];
         let ad = luid.and_then(|l| adapters.iter().find(|a| a.luid == l));
         let vendor_id = allocated_string(&hw[i], &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
         let mut vendor = vendor_id
@@ -228,6 +257,7 @@ pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiErr
             vendor,
             adapter_luid: luid,
             adapter_name: ad.map(|a| a.name.clone()),
+            aliases: luid.map(|l| gpu_luids(&ads, l)).unwrap_or_default(),
         });
     }
     // Software MFTs.
@@ -249,6 +279,7 @@ pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiErr
             vendor: Vendor::Software,
             adapter_luid: None,
             adapter_name: None,
+            aliases: Vec::new(),
         });
     }
     // One entry per selection id.
@@ -264,8 +295,66 @@ pub fn list_video_encoders(codec: Codec) -> Result<Vec<EncoderInfo>, OtomachiErr
     Ok(out)
 }
 
+/// Logs the raw enumeration once per codec (the DXGI adapters once overall), so
+/// a wrong encoder list can be diagnosed from the log.
+fn log_enumeration(
+    codec: Codec,
+    adapters: &[GpuAdapter],
+    hw: &[IMFActivate],
+    keys: &[MftKey],
+    groups: &[(Vec<usize>, Option<u64>)],
+) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static LOGGED: AtomicU8 = AtomicU8::new(0);
+    let bit = match codec {
+        Codec::H264 => 1,
+        Codec::Hevc => 2,
+        Codec::Av1 => 4,
+    };
+    let before = LOGGED.fetch_or(bit | 8, Ordering::Relaxed);
+    if before & bit != 0 {
+        return;
+    }
+    if before & 8 == 0 {
+        for a in adapters {
+            tracing::info!(
+                name = %a.name,
+                vendor = format_args!("{:#06x}", a.vendor),
+                device = format_args!("{:#06x}", a.device),
+                subsys = format_args!("{:#010x}", a.subsys),
+                luid = format_args!("{:#x}", a.luid),
+                flags = a.flags,
+                "encoder-enum: DXGI adapter"
+            );
+        }
+    }
+    for (act, key) in hw.iter().zip(keys) {
+        // SAFETY: CLSID query on an activation object from MFTEnumEx.
+        let clsid = unsafe { act.GetGUID(&MFT_TRANSFORM_CLSID_Attribute) }.ok();
+        tracing::info!(
+            codec = codec_label(codec),
+            name = %allocated_string(act, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default(),
+            clsid = ?clsid,
+            vendor_attr = %allocated_string(act, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).unwrap_or_default(),
+            adapter_luid = ?key.0.map(|l| format!("{l:#x}")),
+            "encoder-enum: hardware MFT"
+        );
+    }
+    for (idx, luid) in groups {
+        tracing::info!(
+            codec = codec_label(codec),
+            luid = ?luid.map(|l| format!("{l:#x}")),
+            mfts = ?idx,
+            "encoder-enum: grouped entry"
+        );
+    }
+}
+
 /// `(MFT_ENUM_ADAPTER_LUID, PCI vendor from MFT_ENUM_HARDWARE_VENDOR_ID)` of an MFT.
 type MftKey = (Option<u64>, Option<u32>);
+
+/// `(luid, pci vendor, device id << 32 | subsystem id)` of a DXGI adapter.
+type Ad = (u64, u32, u64);
 
 fn mft_key(a: &IMFActivate) -> MftKey {
     // SAFETY: attribute query on a valid activation object.
@@ -275,32 +364,67 @@ fn mft_key(a: &IMFActivate) -> MftKey {
     (luid, vendor)
 }
 
-/// Adapters (`(luid, pci vendor)`) a hardware MFT runs on: its reported LUID, or
-/// else every adapter of its vendor. Never an adapter of another vendor.
-fn mft_adapters(mft: MftKey, adapters: &[(u64, u32)]) -> Vec<u64> {
-    adapters
-        .iter()
-        .filter(|&&(l, v)| on_adapter(mft, l, v))
-        .map(|&(l, _)| l)
-        .collect()
+/// Every LUID of the physical GPU `luid` belongs to (same vendor, device and
+/// subsystem id), in DXGI order; `[luid]` when it is unknown.
+fn gpu_luids(ads: &[Ad], luid: u64) -> Vec<u64> {
+    match ads.iter().find(|a| a.0 == luid) {
+        Some(me) => ads
+            .iter()
+            .filter(|a| a.1 == me.1 && a.2 == me.2)
+            .map(|a| a.0)
+            .collect(),
+        None => vec![luid],
+    }
 }
 
-/// `(index into mfts, adapter LUID)` pairs, one per (vendor, adapter): the same
-/// MFT enumerated twice collapses. An MFT with no adapter is kept once, unpaired.
-fn pair_mfts(mfts: &[MftKey], adapters: &[(u64, u32)]) -> Vec<(usize, Option<u64>)> {
-    let mut out: Vec<(usize, Option<u64>)> = Vec::new();
+/// The first LUID of the GPU (the one DXGI lists first, which owns the display).
+fn canon_luid(ads: &[Ad], luid: u64) -> u64 {
+    gpu_luids(ads, luid)[0]
+}
+
+/// Canonical LUIDs of the GPUs a hardware MFT runs on: its reported LUID, or
+/// else (no LUID, or one DXGI does not know) every GPU of its vendor. Never a
+/// GPU of another vendor.
+fn mft_adapters(mft: MftKey, ads: &[Ad]) -> Vec<u64> {
+    let mut found: Vec<u64> = match mft {
+        (Some(l), _) if ads.iter().any(|a| a.0 == l) => vec![canon_luid(ads, l)],
+        (_, Some(v)) => ads
+            .iter()
+            .filter(|a| a.1 == v)
+            .map(|a| canon_luid(ads, a.0))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut seen = Vec::new();
+    found.retain(|l| {
+        let new = !seen.contains(l);
+        seen.push(*l);
+        new
+    });
+    found
+}
+
+/// `(indices into mfts, canonical adapter LUID)` groups, one per GPU (or, for
+/// an MFT with no adapter, per vendor): every MFT of the GPU stays in the group
+/// so activation can try them in order.
+fn pair_mfts(mfts: &[MftKey], ads: &[Ad]) -> Vec<(Vec<usize>, Option<u64>)> {
+    let mut out: Vec<(Vec<usize>, Option<u64>)> = Vec::new();
     let mut keys: Vec<(Option<u32>, Option<u64>)> = Vec::new();
     for (i, &m) in mfts.iter().enumerate() {
-        let found = mft_adapters(m, adapters);
+        let found = mft_adapters(m, ads);
         let luids: Vec<Option<u64>> = if found.is_empty() {
             vec![None]
         } else {
             found.into_iter().map(Some).collect()
         };
         for l in luids {
-            if !keys.contains(&(m.1, l)) {
-                keys.push((m.1, l));
-                out.push((i, l));
+            let key = (if l.is_none() { m.1 } else { None }, l);
+            match keys.iter().position(|k| *k == key) {
+                Some(g) => out[g].0.push(i),
+                None => {
+                    keys.push(key);
+                    out.push((vec![i], l));
+                }
             }
         }
     }
@@ -325,6 +449,9 @@ fn video_adapters() -> Vec<GpuAdapter> {
                 luid: (u64::from(d.AdapterLuid.HighPart as u32) << 32)
                     | u64::from(d.AdapterLuid.LowPart),
                 vendor: d.VendorId,
+                device: d.DeviceId,
+                subsys: d.SubSysId,
+                flags: d.Flags,
                 name: String::from_utf16_lossy(&d.Description[..len]),
             })
         })
@@ -358,7 +485,20 @@ fn vendor_from_id(id: &str) -> Vendor {
 struct GpuAdapter {
     luid: u64,
     vendor: u32,
+    device: u32,
+    subsys: u32,
+    flags: u32,
     name: String,
+}
+
+impl GpuAdapter {
+    fn ad(&self) -> Ad {
+        (
+            self.luid,
+            self.vendor,
+            (u64::from(self.device) << 32) | u64::from(self.subsys),
+        )
+    }
 }
 
 fn gpu_adapter(device: &ID3D11Device) -> Option<GpuAdapter> {
@@ -370,6 +510,9 @@ fn gpu_adapter(device: &ID3D11Device) -> Option<GpuAdapter> {
         luid: (u64::from(desc.AdapterLuid.HighPart as u32) << 32)
             | u64::from(desc.AdapterLuid.LowPart),
         vendor: desc.VendorId,
+        device: desc.DeviceId,
+        subsys: desc.SubSysId,
+        flags: 0,
         name: String::from_utf16_lossy(&desc.Description[..len]),
     })
 }
@@ -1174,12 +1317,11 @@ impl MfVideoEncoder {
                         (Some(d), None) => prefer_adapter(acts, d),
                         // Drivers ignore the enumeration LUID: keep only this GPU's MFTs.
                         (_, Some(luid)) => {
-                            let pairs: Vec<(u64, u32)> = video_adapters()
-                                .iter()
-                                .map(|a| (a.luid, a.vendor))
-                                .collect();
+                            let ads: Vec<Ad> =
+                                video_adapters().iter().map(GpuAdapter::ad).collect();
+                            let want = canon_luid(&ads, luid);
                             acts.into_iter()
-                                .filter(|a| mft_adapters(mft_key(a), &pairs).contains(&luid))
+                                .filter(|a| mft_adapters(mft_key(a), &ads).contains(&want))
                                 .collect()
                         }
                         _ => acts,
@@ -1883,7 +2025,7 @@ mod tests {
     #[test]
     fn hybrid_laptop_pairs_each_mft_once() {
         let (a, n) = (0xA_u64, 0xB_u64);
-        let adapters = [(a, 0x1002u32), (n, 0x10DE)];
+        let ads: [Ad; 2] = [(a, 0x1002, 1), (n, 0x10DE, 2)];
         // AMD h264 twice (once with LUID), NVENC h264 twice (vendor only / LUID).
         let mfts: Vec<MftKey> = vec![
             (None, Some(0x1002)),
@@ -1892,22 +2034,68 @@ mod tests {
             (Some(n), Some(0x10DE)),
             (None, Some(0x1002)),
         ];
-        let got = pair_mfts(&mfts, &adapters);
-        let luids: Vec<_> = got.iter().map(|&(i, l)| (mfts[i].1, l)).collect();
+        let got = pair_mfts(&mfts, &ads);
+        let luids: Vec<_> = got.iter().map(|(i, l)| (mfts[i[0]].1, *l)).collect();
         assert_eq!(luids, [(Some(0x1002), Some(a)), (Some(0x10DE), Some(n))]);
-        // AV1: AMD only, so one entry, on the Radeon.
+        // Every MFT of a GPU stays behind its single entry.
+        assert_eq!(got[0].0, [0, 1, 4]);
+        assert_eq!(got[1].0, [2, 3]);
         assert_eq!(
-            pair_mfts(&[(None, Some(0x1002))], &adapters),
-            [(0, Some(a))]
+            pair_mfts(&[(None, Some(0x1002))], &ads),
+            [(vec![0], Some(a))]
         );
-        // Single GPU unchanged; unknown vendor stays unpaired once.
         assert_eq!(
-            pair_mfts(&[(None, Some(0x10DE))], &[(n, 0x10DE)]),
-            [(0, Some(n))]
+            pair_mfts(&[(None, Some(0x10DE))], &[(n, 0x10DE, 2)]),
+            [(vec![0], Some(n))]
         );
-        assert_eq!(pair_mfts(&[(None, Some(0x8086))], &adapters), [(0, None)]);
+        assert_eq!(pair_mfts(&[(None, Some(0x8086))], &ads), [(vec![0], None)]);
         // Never cross vendors.
-        assert!(mft_adapters((None, Some(0x1002)), &adapters) == [a]);
+        assert!(mft_adapters((None, Some(0x1002)), &ads) == [a]);
+    }
+
+    /// Ryzen 8845HS + RTX 3050 laptop: two AMD MFTs per codec with different
+    /// CLSIDs (same key) must list once; so must the Radeon exposed as two LUIDs.
+    #[test]
+    fn duplicate_amd_entries_collapse() {
+        let (a1, a2, n) = (0xA_u64, 0xC_u64, 0xB_u64);
+        // Two AMD MFTs (vendor only) + one NVENC MFT, per codec.
+        let mfts: Vec<MftKey> = vec![
+            (None, Some(0x1002)),
+            (None, Some(0x1002)),
+            (None, Some(0x10DE)),
+        ];
+        // One Radeon, one RTX.
+        let one = [(a1, 0x1002, 7), (n, 0x10DE, 9)];
+        let got = pair_mfts(&mfts, &one);
+        assert_eq!(got, [(vec![0, 1], Some(a1)), (vec![2], Some(n))]);
+        // One Radeon exposed as two LUIDs with the same DeviceId/SubSysId.
+        let two = [(a1, 0x1002, 7), (a2, 0x1002, 7), (n, 0x10DE, 9)];
+        assert_eq!(pair_mfts(&mfts, &two), got);
+        // MFTs reporting either LUID land in the same group.
+        let by_luid: Vec<MftKey> = vec![(Some(a1), Some(0x1002)), (Some(a2), Some(0x1002))];
+        assert_eq!(pair_mfts(&by_luid, &two), [(vec![0, 1], Some(a1))]);
+        // A LUID DXGI does not know falls back to the vendor's GPU.
+        assert_eq!(
+            pair_mfts(&[(Some(0xFF), Some(0x10DE))], &two),
+            [(vec![0], Some(n))]
+        );
+        // Truly different GPUs (other DeviceId) stay apart.
+        let diff = [(a1, 0x1002, 7), (a2, 0x1002, 8)];
+        assert_eq!(pair_mfts(&mfts[..1], &diff).len(), 2);
+        // Old stored ids resolve through the alias list.
+        assert_eq!(gpu_luids(&two, a2), [a1, a2]);
+        let info = EncoderInfo {
+            name: "x".into(),
+            hardware: true,
+            vendor: Vendor::Amf,
+            adapter_luid: Some(a1),
+            adapter_name: None,
+            aliases: vec![a1, a2],
+        };
+        assert!(info.matches(Codec::H264, &info.id(Codec::H264).unwrap()));
+        assert!(info.matches(Codec::H264, "amd:h264:000000000000000c"));
+        assert!(!info.matches(Codec::H264, "amd:hevc:000000000000000c"));
+        assert!(!info.matches(Codec::H264, "nvenc:h264:000000000000000c"));
     }
 
     #[test]

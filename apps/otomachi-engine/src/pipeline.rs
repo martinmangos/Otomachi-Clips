@@ -1165,12 +1165,15 @@ mod win {
         let (plan, plan_warning) = if config.encoder == "auto" {
             (EncoderPlan::Auto, None)
         } else {
-            let ids: Vec<String> = list_video_encoders(config.codec)
-                .unwrap_or_default()
+            let list = list_video_encoders(config.codec).unwrap_or_default();
+            let ids: Vec<String> = list.iter().filter_map(|e| e.id(config.codec)).collect();
+            // An id written when the same GPU was listed under another LUID still resolves.
+            let wanted = list
                 .iter()
-                .filter_map(|e| e.id(config.codec))
-                .collect();
-            plan_encoder(&config.encoder, &ids)
+                .find(|e| e.matches(config.codec, &config.encoder))
+                .and_then(|e| e.id(config.codec))
+                .unwrap_or_else(|| config.encoder.clone());
+            plan_encoder(&wanted, &ids)
         };
         if let Some(message) = plan_warning {
             warn!("{message}");

@@ -428,13 +428,13 @@ function encoderLabel(e) {
   return `Hardware (${VENDOR_LABELS[e.vendor] || e.name}, ${codec})`;
 }
 
-/* "Automático" plus one option per selectable encoder; the adapter is appended only when two GPUs offer the same label. */
+/* "Automático" plus one option per selectable encoder; the GPU name is appended to hardware entries when the PC has several GPUs. */
 function renderCodecSelect() {
   const select = $("s-codec");
   const current = state.config?.video_encoder || "auto";
   const entries = state.encoders.filter((e) => e.id);
-  const counts = {};
-  for (const e of entries) counts[encoderLabel(e)] = (counts[encoderLabel(e)] || 0) + 1;
+  /* Name the GPU on every hardware entry when the PC has more than one. */
+  const multiGpu = new Set(entries.filter((e) => e.hardware && e.adapter).map((e) => e.adapter)).size > 1;
   select.innerHTML = "";
   const add = (value, text) => {
     const option = document.createElement("option");
@@ -445,7 +445,7 @@ function renderCodecSelect() {
   add("auto", "Automático (recomendado)");
   for (const e of entries) {
     const label = encoderLabel(e);
-    add(e.id, counts[label] > 1 && e.adapter ? `${label} — ${e.adapter}` : label);
+    add(e.id, multiGpu && e.hardware && e.adapter ? `${label} — ${e.adapter}` : label);
   }
   if (!entries.some((e) => e.id === current) && current !== "auto") add(current, "Encoder no disponible (se usa el automático)");
   select.value = current;
