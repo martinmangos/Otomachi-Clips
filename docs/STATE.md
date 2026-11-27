@@ -15,7 +15,7 @@
 | M4 — Replay buffer | ✅ | Buffer circular con índice temporal y snapshots. |
 | M5 — Motor persistente e IPC | ✅ | Named Pipes con framing. |
 | M6 — UI | ✅ | WinUI 3 con Native AOT (ADR-029). Comprobaciones a mano en `winui-verificacion.md`. |
-| M7 — Multi-GPU | 🟡 | NVIDIA e Intel probadas; falta AMD. |
+| M7 — Multi-GPU | 🟡 | NVIDIA e Intel probadas. [ADR-031](adr/031-hardware-encoding-by-adapter.md) planifica con prioridad urgente la selección por adaptador y la validación en AMD y laptops híbridas. |
 | M8 — Performance Governor | ✅ | Máquina de estados con histéresis. |
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
@@ -70,6 +70,6 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-1. Medir con un juego real en la laptop Intel (`benchmark.ps1`).
+1. Iniciar [ADR-031](adr/031-hardware-encoding-by-adapter.md) con diagnóstico del adaptador, mediciones en un juego real y migración de la selección del encoder por LUID.
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.
