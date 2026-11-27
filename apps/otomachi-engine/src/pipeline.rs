@@ -1176,6 +1176,90 @@ mod win {
         out_height: u32,
     }
 
+    const GPU_RETRY_FIRST: Duration = Duration::from_secs(30);
+    const GPU_RETRY_MAX: Duration = Duration::from_secs(300);
+    const GPU_RETRY_ATTEMPTS: u32 = 5;
+    const GPU_RETRY_HEALTHY: Duration = Duration::from_secs(60);
+
+    /// Backoff state for restoring the GPU frame path after a transient
+    /// `encode_gpu` failure. Pure: callers pass the `Instant`s, no COM or sleeps.
+    #[derive(Debug)]
+    pub(super) struct GpuRetry {
+        next_at: Option<Instant>,
+        backoff: Duration,
+        attempts: u32,
+        exhausted: bool,
+        healthy_since: Option<Instant>,
+    }
+
+    impl GpuRetry {
+        pub(super) fn new() -> Self {
+            Self {
+                next_at: None,
+                backoff: GPU_RETRY_FIRST,
+                attempts: 0,
+                exhausted: false,
+                healthy_since: None,
+            }
+        }
+
+        /// Schedules the next retry. Returns true only on the failure that
+        /// exhausts the budget, so the caller can warn once.
+        pub(super) fn on_failure(&mut self, now: Instant) -> bool {
+            if self.exhausted {
+                return false;
+            }
+            if self.attempts >= GPU_RETRY_ATTEMPTS {
+                self.exhausted = true;
+                self.next_at = None;
+                self.healthy_since = None;
+                return true;
+            }
+            self.next_at = Some(now + self.backoff);
+            self.backoff = (self.backoff * 2).min(GPU_RETRY_MAX);
+            self.attempts += 1;
+            self.healthy_since = None;
+            false
+        }
+
+        pub(super) fn due(&self, now: Instant) -> bool {
+            self.next_at.is_some_and(|at| now >= at)
+        }
+
+        /// Consumes a due retry so it is not attempted twice.
+        pub(super) fn take_due(&mut self, now: Instant) -> bool {
+            let due = self.due(now);
+            if due {
+                self.next_at = None;
+            }
+            due
+        }
+
+        /// Resets the budget after 60 s of healthy GPU encoding.
+        pub(super) fn on_healthy(&mut self, now: Instant) {
+            if self.exhausted {
+                return;
+            }
+            match self.healthy_since {
+                None => self.healthy_since = Some(now),
+                Some(since) if now >= since + GPU_RETRY_HEALTHY => {
+                    self.attempts = 0;
+                    self.backoff = GPU_RETRY_FIRST;
+                    self.healthy_since = None;
+                    self.next_at = None;
+                }
+                Some(_) => {}
+            }
+        }
+
+        /// The encoder cannot use the GPU at all (site A): never retry.
+        pub(super) fn disable(&mut self) {
+            self.exhausted = true;
+            self.next_at = None;
+            self.healthy_since = None;
+        }
+    }
+
     /// Leaves the GPU frame path: later frames come to the CPU, and the held
     /// frame (whose pixels stayed in VRAM) is read back so it can be encoded
     /// and repeated.
@@ -1308,6 +1392,7 @@ mod win {
         );
         let initial_wait = repeat_timeout(config.fps);
         let mut encoder: Option<WinVideoEncoder> = None;
+        let mut gpu_retry = GpuRetry::new();
         // Sent right before the encoder's first packet: some MFTs (Intel Quick
         // Sync) only expose the codec config once they have produced output.
         let mut pending_stream: Option<StreamInfo> = None;
@@ -1377,6 +1462,23 @@ mod win {
                         enc.request_keyframe();
                     }
                     last_stats = (Instant::now(), stats.snapshot());
+                }
+                // Transient GPU failures are retried after a backoff. Drain the
+                // CPU encoder first, then force a new encoder on the GPU device
+                // (the same mechanism as a resolution change). `held` is cleared
+                // so its CPU pixels are never fed to `encode_gpu`, and the next
+                // fresh capture frame arrives as a texture.
+                if gpu_path_allowed
+                    && !capture.gpu_frames()
+                    && capture.d3d_device().is_some()
+                    && gpu_retry.take_due(Instant::now())
+                {
+                    if let Some(mut old) = encoder.take() {
+                        drain_and_send(&mut pending_stream, &mut old, tx, stop, stats);
+                    }
+                    held = None;
+                    capture.set_gpu_frames(true);
+                    info!("GPU frame path restored; recreating the encoder on the capture device");
                 }
                 if last_stats.0.elapsed() >= super::STATS_LOG_INTERVAL {
                     let now = stats.snapshot();
@@ -1518,6 +1620,8 @@ mod win {
                     )?;
                     if capture.gpu_frames() && !enc.gpu_active() {
                         warn!(backend = %enc.backend_name(), "GPU frame path unavailable; using the CPU path");
+                        // Site A is permanent for this pipeline session.
+                        gpu_retry.disable();
                         leave_gpu_path(&mut capture, h)?;
                     }
                     if let Err(message) = check_encoder_allowed(
@@ -1583,29 +1687,18 @@ mod win {
                         Ok(p) => p,
                         Err(e) => {
                             warn!(error = %e, "GPU encode failed; switching to the CPU path");
-                            // The NV12 ring holds the previous frame: send it
-                            // before dropping the encoder so no frame is lost.
+                            // `drain_sync` submits the frame pending in the NV12
+                            // ring before draining the MFT, so no frame is lost.
                             if let Some(mut old) = encoder.take() {
-                                match old.flush_gpu_readback() {
-                                    Ok(pending) => {
-                                        if !pending.is_empty()
-                                            && !send_stream(&mut pending_stream, &old, tx, stop)
-                                        {
-                                            return Ok(());
-                                        }
-                                        for p in pending {
-                                            stats.packets.fetch_add(1, Ordering::Relaxed);
-                                            stats
-                                                .bytes
-                                                .fetch_add(p.data.len() as u64, Ordering::Relaxed);
-                                            if !send(tx, PipelineEvent::Packet(p), stop) {
-                                                return Ok(());
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        warn!(error = %e, "pending NV12 frame could not be flushed");
-                                    }
+                                drain_and_send(&mut pending_stream, &mut old, tx, stop, stats);
+                            }
+                            if gpu_path_allowed && capture.d3d_device().is_some() {
+                                if gpu_retry.on_failure(Instant::now()) {
+                                    warn!(
+                                        "GPU frame path retries exhausted; staying on the CPU path"
+                                    );
+                                } else {
+                                    info!("GPU frame path retry scheduled");
                                 }
                             }
                             leave_gpu_path(&mut capture, h)?;
@@ -1616,6 +1709,9 @@ mod win {
                     enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)?
                 };
                 stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
+                if capture.gpu_frames() {
+                    gpu_retry.on_healthy(started);
+                }
                 if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
                     stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1661,6 +1757,7 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn failed_explicit_encoder_falls_back_to_auto_once() {
@@ -2104,5 +2201,45 @@ mod tests {
         let t = repeat_timeout(60);
         assert!(t >= Duration::from_micros(24_900) && t <= Duration::from_micros(25_100));
         assert!(repeat_timeout(240) >= Duration::from_millis(5));
+    }
+
+    #[test]
+    fn gpu_retry_backoff_is_30_60_120_240_300_then_exhausted() {
+        use super::win::GpuRetry;
+        let mut now = Instant::now();
+        let mut retry = GpuRetry::new();
+        for wait in [30u64, 60, 120, 240, 300] {
+            assert!(!retry.on_failure(now));
+            assert!(!retry.due(now + Duration::from_secs(wait - 1)), "{wait}s");
+            assert!(retry.due(now + Duration::from_secs(wait)), "{wait}s");
+            assert!(retry.take_due(now + Duration::from_secs(wait)), "{wait}s");
+            assert!(!retry.due(now + Duration::from_secs(wait)), "consumed");
+            now += Duration::from_secs(wait);
+        }
+        // The sixth failure ends the budget and is warned about only once.
+        assert!(retry.on_failure(now));
+        assert!(!retry.due(now + Duration::from_secs(600)));
+        assert!(!retry.on_failure(now + Duration::from_secs(600)));
+    }
+
+    #[test]
+    fn gpu_retry_resets_after_60s_healthy_and_stays_off_when_disabled() {
+        use super::win::GpuRetry;
+        let t = Instant::now();
+        let mut retry = GpuRetry::new();
+        retry.on_failure(t); // 30 s backoff pending
+        retry.on_healthy(t);
+        retry.on_healthy(t + Duration::from_secs(59));
+        assert!(retry.due(t + Duration::from_secs(30)), "not reset yet");
+        let healthy = t + Duration::from_secs(60);
+        retry.on_healthy(healthy);
+        assert!(!retry.due(t + Duration::from_secs(300)), "budget reset");
+        assert!(!retry.on_failure(healthy));
+        assert!(retry.due(healthy + Duration::from_secs(30)), "back to 30 s");
+
+        let mut disabled = GpuRetry::new();
+        disabled.disable(); // site A: no GPU path at all
+        assert!(!disabled.on_failure(t));
+        assert!(!disabled.due(t + Duration::from_secs(600)));
     }
 }

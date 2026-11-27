@@ -18,6 +18,7 @@ use otomachi_engine::service::EngineService;
 
 const CPU_FALLBACK: &str = "GPU frame path unavailable; using the CPU path";
 const ENCODE_FALLBACK: &str = "GPU encode failed; switching to the CPU path";
+const GPU_RETRY: &str = "GPU frame path restored; recreating the encoder";
 
 /// Faults are process-global: one case at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -69,7 +70,14 @@ fn tool(name: &str, args: &[&str], path: &std::path::Path) -> Option<std::proces
 /// Runs the real pipeline for `secs` with `fault` armed and returns once the
 /// clip saved across the switch has been checked. `expect_log` is the single
 /// fallback line the fault must produce; `streams` the Stream events expected.
-fn run_case(fault: Fault, expect_log: &str, streams: usize, max_gap_frames: i64) {
+fn run_case(
+    fault: Fault,
+    expect_log: &str,
+    streams: usize,
+    max_gap_frames: i64,
+    secs: u64,
+    replay_secs: u32,
+) {
     let _guard = lock_and_capture_logs();
     // These cases exercise the MFT's GPU path and its CPU fallback; the NVENC SDK
     // would swap SPS/PPS mid-clip (the service then clears the buffer, see
@@ -84,14 +92,14 @@ fn run_case(fault: Fault, expect_log: &str, streams: usize, max_gap_frames: i64)
         .enable_all()
         .build()
         .unwrap();
-    rt.block_on(case(expect_log, streams, max_gap_frames));
+    rt.block_on(case(expect_log, streams, max_gap_frames, secs, replay_secs));
     fault::clear();
 }
 
-async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
+async fn case(expect_log: &str, streams: usize, max_gap_frames: i64, secs: u64, replay_secs: u32) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::default();
-    config.replay_duration_seconds = 10;
+    config.replay_duration_seconds = replay_secs;
     let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
     let mut service = EngineService::new(config, dir.path()).unwrap();
     service.set_real_pipeline("monitor:0");
@@ -119,7 +127,7 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
         1,
     );
 
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(secs);
     let (mut pts, mut stream_events) = (Vec::new(), 0usize);
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         let next = async { rx.recv().await.map(|(_, event)| event) };
@@ -182,7 +190,7 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
     );
 
     // The clip from across the switch decodes and holds every packet.
-    let saved = service.save_replay("fallback", 10).await.unwrap();
+    let saved = service.save_replay("fallback", replay_secs).await.unwrap();
     let first = pts[0];
     let last = pts[pts.len() - 1];
     let Some(probe) = tool(
@@ -233,17 +241,30 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
 
 #[test]
 fn d3d_manager_rejected_falls_back_to_cpu() {
-    run_case(Fault::D3dManager, CPU_FALLBACK, 1, 2);
+    run_case(Fault::D3dManager, CPU_FALLBACK, 1, 2, 4, 10);
 }
 
 #[test]
 fn video_processor_failure_falls_back_to_cpu() {
-    run_case(Fault::VideoProcessor, CPU_FALLBACK, 1, 2);
+    run_case(Fault::VideoProcessor, CPU_FALLBACK, 1, 2, 4, 10);
 }
 
 #[test]
 fn encode_gpu_failure_midstream_falls_back_to_cpu() {
     // A second encoder (CPU path) replaces the first: a new Stream, same size.
     // Re-creating the MFT leaves a hole of ~8 frames at 60 fps (~130 ms).
-    run_case(Fault::EncodeGpuAfter(60), ENCODE_FALLBACK, 2, 12);
+    run_case(Fault::EncodeGpuAfter(60), ENCODE_FALLBACK, 2, 12, 4, 10);
+}
+
+#[test]
+fn encode_gpu_failure_restores_the_gpu_path_without_losing_frames() {
+    // One transient failure: CPU fallback, then the first retry at 30 s. The
+    // clip must span both switches with every packet present.
+    run_case(Fault::EncodeGpuAfter(60), ENCODE_FALLBACK, 3, 12, 35, 40);
+    assert_eq!(
+        log_count(GPU_RETRY),
+        1,
+        "GPU retry not logged once:\n{}",
+        String::from_utf8_lossy(&LOG.lock().unwrap())
+    );
 }
