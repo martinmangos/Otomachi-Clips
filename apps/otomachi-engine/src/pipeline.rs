@@ -1360,6 +1360,11 @@ mod win {
                         origin_ns.store(i64::MIN, Ordering::SeqCst);
                         t0 = None;
                         held = None;
+                        // A pending NV12 frame belongs to the old timeline; the
+                        // replay buffer is cleared, so drop it on resume.
+                        if let Some(enc) = encoder.as_mut() {
+                            enc.discard_gpu_readback();
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
@@ -1578,7 +1583,31 @@ mod win {
                         Ok(p) => p,
                         Err(e) => {
                             warn!(error = %e, "GPU encode failed; switching to the CPU path");
-                            encoder = None;
+                            // The NV12 ring holds the previous frame: send it
+                            // before dropping the encoder so no frame is lost.
+                            if let Some(mut old) = encoder.take() {
+                                match old.flush_gpu_readback() {
+                                    Ok(pending) => {
+                                        if !pending.is_empty()
+                                            && !send_stream(&mut pending_stream, &old, tx, stop)
+                                        {
+                                            return Ok(());
+                                        }
+                                        for p in pending {
+                                            stats.packets.fetch_add(1, Ordering::Relaxed);
+                                            stats
+                                                .bytes
+                                                .fetch_add(p.data.len() as u64, Ordering::Relaxed);
+                                            if !send(tx, PipelineEvent::Packet(p), stop) {
+                                                return Ok(());
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        warn!(error = %e, "pending NV12 frame could not be flushed");
+                                    }
+                                }
+                            }
                             leave_gpu_path(&mut capture, h)?;
                             continue;
                         }

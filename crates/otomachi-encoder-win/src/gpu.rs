@@ -9,6 +9,7 @@
 
 use otomachi_common::OtomachiError;
 use std::mem::ManuallyDrop;
+use std::time::Duration;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ,
@@ -327,14 +328,68 @@ impl GpuConverter {
     }
 }
 
-/// Converts BGRA to NV12 on the GPU and reads only the NV12 back to system
-/// memory for the synchronous software MFT. The staging texture is reused
-/// between frames; it is recreated only when the output size changes.
+/// NV12 bytes with the timestamps of the BGRA frame they came from. With the
+/// two-slot readback ring this frame is one behind the current input.
+pub(crate) struct Nv12Frame {
+    pub(crate) nv12: Vec<u8>,
+    pub(crate) pts_ns: i64,
+    pub(crate) duration: Duration,
+}
+
+struct StagingSlot {
+    texture: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    pts_ns: i64,
+    duration: Duration,
+    pending: bool,
+}
+
+/// Reads a mapped NV12 staging texture into tightly packed CPU memory.
+/// `Unmap` runs on every path after a successful `Map`.
+fn read_nv12(
+    ctx: &ID3D11DeviceContext,
+    staging: &ID3D11Texture2D,
+    out_w: u32,
+    out_h: u32,
+) -> Result<Vec<u8>, OtomachiError> {
+    let (width, rows) = (out_w as usize, out_h as usize * 3 / 2);
+    // SAFETY: `staging` is valid and the mapped memory covers `RowPitch * rows`;
+    // it is unmapped before returning on every path after a successful Map.
+    unsafe {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .map_err(|e| gpu_err("Map(NV12 staging)", &e))?;
+        let pitch = mapped.RowPitch as usize;
+        let result = if mapped.pData.is_null() || pitch < width {
+            Err(OtomachiError::Encoding(format!(
+                "GPU path: bad NV12 staging map (pitch {pitch}, width {width})"
+            )))
+        } else {
+            let all = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * rows);
+            let mut packed = Vec::with_capacity(width * rows);
+            for row in all.chunks_exact(pitch).take(rows) {
+                packed.extend_from_slice(&row[..width]);
+            }
+            Ok(packed)
+        };
+        ctx.Unmap(staging, 0);
+        result
+    }
+}
+
+/// Converts BGRA to NV12 on the GPU for the synchronous software MFT. Two
+/// staging textures alternate: frame N is converted and copied into one slot
+/// while the previous frame is mapped out of the other, so the CPU does not
+/// wait for the conversion it just queued. Returns the previous frame (with
+/// its own timestamps), or `None` on the first frame.
 pub(crate) struct Nv12Readback {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     converter: GpuConverter,
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    staging: [Option<StagingSlot>; 2],
+    /// Slot for the next `CopyResource`.
+    next: usize,
 }
 
 impl Nv12Readback {
@@ -350,86 +405,138 @@ impl Nv12Readback {
             device: device.clone(),
             ctx,
             converter: GpuConverter::new(device, out_w, out_h)?,
-            staging: None,
+            staging: [None, None],
+            next: 0,
         })
     }
 
-    /// Converts the top-left `w`x`h` region of `src` into tightly packed NV12
-    /// (`out_w`x`out_h`) and copies it to CPU memory.
+    /// Leaves the ring empty (dropping any pending frame) and creates both
+    /// staging textures for `out_w`x`out_h`.
+    fn recreate_staging(&mut self, out_w: u32, out_h: u32) -> Result<(), OtomachiError> {
+        self.staging = [None, None];
+        self.next = 0;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: out_w,
+            Height: out_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        for slot in &mut self.staging {
+            let mut texture = None;
+            // SAFETY: valid descriptor and out-pointer.
+            unsafe {
+                self.device
+                    .CreateTexture2D(&desc, None, Some(&mut texture))
+                    .map_err(|e| gpu_err("CreateTexture2D(NV12 staging)", &e))?;
+            }
+            *slot = Some(StagingSlot {
+                texture: texture.ok_or_else(|| {
+                    OtomachiError::Encoding("GPU path: null NV12 staging texture".into())
+                })?,
+                width: out_w,
+                height: out_h,
+                pts_ns: 0,
+                duration: Duration::ZERO,
+                pending: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// Queues the even crop of `src` into the free staging slot and returns the
+    /// NV12 of the previous frame, read back synchronously if it is ready.
     pub(crate) fn convert(
         &mut self,
         src: &ID3D11Texture2D,
         w: u32,
         h: u32,
-    ) -> Result<Vec<u8>, OtomachiError> {
+        pts_ns: i64,
+        duration: Duration,
+    ) -> Result<Option<Nv12Frame>, OtomachiError> {
         let texture = self.converter.convert(src, w, h)?;
         let (out_w, out_h) = (self.converter.out_w, self.converter.out_h);
-        if self
-            .staging
-            .as_ref()
-            .is_none_or(|(_, sw, sh)| *sw != out_w || *sh != out_h)
-        {
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: out_w,
-                Height: out_h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_NV12,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut staging = None;
-            // SAFETY: valid descriptor and out-pointer.
-            unsafe {
-                self.device
-                    .CreateTexture2D(&desc, None, Some(&mut staging))
-                    .map_err(|e| gpu_err("CreateTexture2D(NV12 staging)", &e))?;
-            }
-            self.staging = Some((
-                staging.ok_or_else(|| {
-                    OtomachiError::Encoding("GPU path: null NV12 staging texture".into())
-                })?,
-                out_w,
-                out_h,
-            ));
+        // A size change discards the pending frame and rebuilds both slots.
+        if self.staging.iter().any(|slot| {
+            slot.as_ref()
+                .is_none_or(|s| s.width != out_w || s.height != out_h)
+        }) {
+            self.recreate_staging(out_w, out_h)?;
         }
-        let staging = &self
-            .staging
+        let write = self.next;
+        let read = (write + 1) % self.staging.len();
+        let copy_to = self.staging[write]
             .as_ref()
             .ok_or_else(|| OtomachiError::Encoding("GPU path: missing staging texture".into()))?
-            .0;
-        let (width, rows) = (out_w as usize, out_h as usize * 3 / 2);
-        // SAFETY: both textures are valid and share size/format. The mapped
-        // memory covers `RowPitch * rows`; it is unmapped before returning on
-        // every path after a successful Map.
-        unsafe {
-            self.ctx.CopyResource(staging, &texture);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx
-                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .map_err(|e| gpu_err("Map(NV12 staging)", &e))?;
-            let pitch = mapped.RowPitch as usize;
-            let result = if mapped.pData.is_null() || pitch < width {
-                Err(OtomachiError::Encoding(format!(
-                    "GPU path: bad NV12 staging map (pitch {pitch}, width {width})"
-                )))
-            } else {
-                let all = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * rows);
-                let mut packed = Vec::with_capacity(width * rows);
-                for row in all.chunks_exact(pitch).take(rows) {
-                    packed.extend_from_slice(&row[..width]);
-                }
-                Ok(packed)
-            };
-            self.ctx.Unmap(staging, 0);
-            result
+            .texture
+            .clone();
+        // SAFETY: both textures are valid; work on the shared context is ordered.
+        unsafe { self.ctx.CopyResource(&copy_to, &texture) };
+        let slot = self.staging[write]
+            .as_mut()
+            .ok_or_else(|| OtomachiError::Encoding("GPU path: missing staging texture".into()))?;
+        slot.pts_ns = pts_ns;
+        slot.duration = duration;
+        slot.pending = true;
+        self.next = read;
+
+        if !self.staging[read].as_ref().is_some_and(|slot| slot.pending) {
+            return Ok(None);
         }
+        let previous = self.staging[read].as_ref().expect("checked above");
+        let nv12 = read_nv12(&self.ctx, &previous.texture, out_w, out_h)?;
+        let frame = Nv12Frame {
+            nv12,
+            pts_ns: previous.pts_ns,
+            duration: previous.duration,
+        };
+        self.staging[read].as_mut().expect("checked above").pending = false;
+        Ok(Some(frame))
+    }
+
+    /// Reads the frame still waiting in the ring, with no new conversion queued.
+    /// Used before draining so no input frame is lost.
+    pub(crate) fn finish(&mut self) -> Result<Option<Nv12Frame>, OtomachiError> {
+        let Some(index) = self
+            .staging
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|s| s.pending))
+        else {
+            return Ok(None);
+        };
+        let (out_w, out_h) = (self.converter.out_w, self.converter.out_h);
+        let texture = self.staging[index]
+            .as_ref()
+            .expect("found above")
+            .texture
+            .clone();
+        let nv12 = read_nv12(&self.ctx, &texture, out_w, out_h)?;
+        let slot = self.staging[index].as_mut().expect("found above");
+        let frame = Nv12Frame {
+            nv12,
+            pts_ns: slot.pts_ns,
+            duration: slot.duration,
+        };
+        slot.pending = false;
+        self.next = 0;
+        Ok(Some(frame))
+    }
+
+    /// Drops the pending frame without reading it. Used when the timeline is
+    /// reset on pause: its old pts must not leak into the new timeline.
+    pub(crate) fn discard_pending(&mut self) {
+        for slot in self.staging.iter_mut().flatten() {
+            slot.pending = false;
+        }
+        self.next = 0;
     }
 }
 
@@ -722,16 +829,27 @@ mod tests {
                 return;
             }
         };
-        let nv12 = reader
-            .convert(&tex, size as u32, size as u32)
+        let step = Duration::from_nanos(1_000_000_000 / 60);
+        let step_ns = i64::try_from(step.as_nanos()).expect("pts");
+        let first = reader
+            .convert(&tex, size as u32, size as u32, 0, step)
             .expect("convert");
-        assert_eq!(nv12.len(), size * size * 3 / 2);
-        assert_close(&nv12, &bgra_to_nv12(&bgra, size, size), size, 4);
-        // A second frame reuses the staging texture instead of recreating it.
-        let again = reader
-            .convert(&tex, size as u32, size as u32)
-            .expect("second convert");
-        assert_eq!(again, nv12);
+        assert!(first.is_none(), "the first frame stays in the ring");
+        let second = reader
+            .convert(&tex, size as u32, size as u32, step_ns, step)
+            .expect("second convert")
+            .expect("previous frame");
+        assert_eq!(second.pts_ns, 0, "the returned frame is one behind");
+        assert_eq!(second.duration, step);
+        assert_eq!(second.nv12.len(), size * size * 3 / 2);
+        assert_close(&second.nv12, &bgra_to_nv12(&bgra, size, size), size, 4);
+        // A third frame reuses the staging slot instead of recreating it.
+        let third = reader
+            .convert(&tex, size as u32, size as u32, 2 * step_ns, step)
+            .expect("third convert")
+            .expect("previous frame");
+        assert_eq!(third.pts_ns, step_ns);
+        assert_eq!(third.nv12, second.nv12);
     }
 
     #[test]
@@ -767,17 +885,70 @@ mod tests {
             return;
         }
         assert!(!enc.is_hardware());
-        let step = std::time::Duration::from_nanos(1_000_000_000 / 60);
+        // MF timestamps use 100 ns ticks; align inputs to compare them exactly.
+        let step = Duration::from_nanos(1_000_000_000 / 60 / 100 * 100);
+        let step_ns = i64::try_from(step.as_nanos()).expect("pts");
         let mut packets = Vec::new();
+        let mut expected_pts = Vec::new();
         for i in 0..3 {
-            let pts = i64::try_from(step.as_nanos() * i as u128).expect("pts");
+            let pts = step_ns * i;
+            expected_pts.push(pts);
             packets.extend(
                 enc.encode_gpu(&tex, w as u32, h as u32, pts, step)
                     .expect("encode_gpu"),
             );
         }
+        assert_eq!(packets.len(), 2, "one frame stays in the readback ring");
         packets.extend(enc.drain_sync().expect("drain"));
-        assert_eq!(packets.len(), 3);
+        assert_eq!(packets.len(), 3, "drain must not lose the pending frame");
+        let actual_pts: Vec<i64> = packets.iter().map(|p| p.pts_ns).collect();
+        assert_eq!(actual_pts, expected_pts);
+        assert!(actual_pts.windows(2).all(|w| w[0] < w[1]));
+        assert!(packets[0].is_keyframe);
+    }
+
+    #[test]
+    fn software_nv12_single_frame_drain_emits_one_packet() {
+        let _hw = crate::hw_lock();
+        use crate::{EncoderChoice, EncoderSettings, MfVideoEncoder};
+        let Some((dev, _ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        let (w, h) = (640usize, 360usize);
+        let Some(tex) = bgra_texture(&dev, &quadrants(w), w, w) else {
+            eprintln!("SKIP: cannot upload the BGRA texture");
+            return;
+        };
+        let settings = EncoderSettings {
+            width: w as u32,
+            height: h as u32,
+            fps: 60,
+            bitrate_kbps: 2000,
+            gop_frames: 60,
+            codec: otomachi_common::Codec::H264,
+        };
+        let Ok(mut enc) =
+            MfVideoEncoder::with_choice(settings, false, Some(dev), EncoderChoice::Software)
+        else {
+            eprintln!("SKIP: no software H.264 MFT");
+            return;
+        };
+        if !enc.gpu_active() {
+            eprintln!("SKIP: software GPU NV12 path unavailable");
+            return;
+        }
+        // MF timestamps use 100 ns ticks; align inputs to compare them exactly.
+        let step = Duration::from_nanos(1_000_000_000 / 60 / 100 * 100);
+        let pts = 123_456_700;
+        let packets = enc
+            .encode_gpu(&tex, w as u32, h as u32, pts, step)
+            .expect("encode_gpu");
+        assert!(packets.is_empty(), "the only frame is pending");
+        let packets = enc.drain_sync().expect("drain");
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].pts_ns, pts);
+        assert_eq!(packets[0].duration, step);
         assert!(packets[0].is_keyframe);
     }
 
@@ -812,16 +983,27 @@ mod tests {
                 eprintln!("SKIP: no D3D11 video processor");
                 return;
             };
+            let step = Duration::from_nanos(1_000_000_000 / 60);
+            let step_ns = i64::try_from(step.as_nanos()).expect("pts");
+            // Fill the ring: every measured iteration maps the previous frame.
             for _ in 0..5 {
-                std::hint::black_box(reader.convert(&tex, sw as u32, sh as u32).expect("convert"));
+                std::hint::black_box(
+                    reader
+                        .convert(&tex, sw as u32, sh as u32, step_ns, step)
+                        .expect("convert"),
+                );
             }
             let iterations = 60u32;
             let start = std::time::Instant::now();
             for _ in 0..iterations {
-                std::hint::black_box(reader.convert(&tex, sw as u32, sh as u32).expect("convert"));
+                std::hint::black_box(
+                    reader
+                        .convert(&tex, sw as u32, sh as u32, step_ns, step)
+                        .expect("convert"),
+                );
             }
             eprintln!(
-                "gpu NV12 readback {sw}x{sh} -> {dw}x{dh}: {:.3} ms/frame ({iterations} iterations)",
+                "gpu NV12 readback (2-slot ring) {sw}x{sh} -> {dw}x{dh}: {:.3} ms/frame ({iterations} iterations)",
                 (start.elapsed() / iterations).as_secs_f64() * 1000.0
             );
         }

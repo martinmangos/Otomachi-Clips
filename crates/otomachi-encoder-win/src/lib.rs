@@ -1418,7 +1418,7 @@ impl MfVideoEncoder {
         self.events = events;
         if hardware {
             self.enable_gpu();
-        } else if self.choice == EncoderChoice::Software {
+        } else {
             self.enable_gpu_readback();
         }
 
@@ -1461,9 +1461,9 @@ impl MfVideoEncoder {
         }
     }
 
-    /// With the explicit software plan, converts on the GPU when the capture
-    /// device is available and reads back only NV12 (1.5 B/px instead of the
-    /// 4 B/px BGRA copy). A failure leaves the CPU path in place.
+    /// With a software MFT (explicit plan or `auto` fallback), converts on the GPU
+    /// when the capture device is available and reads back only NV12 (1.5 B/px
+    /// instead of the 4 B/px BGRA copy). A failure leaves the CPU path in place.
     fn enable_gpu_readback(&mut self) {
         let Some(device) = self.gpu_device.as_ref() else {
             return;
@@ -1977,8 +1977,12 @@ impl MfVideoEncoder {
             let buf = gpu::surface_buffer(&texture)?;
             Self::timed_sample(&buf, pts_ns, duration)?
         } else if let Some(reader) = self.gpu_readback.as_mut() {
-            let nv12 = reader.convert(src, crop_w, crop_h)?;
-            Self::build_input_sample(&nv12, pts_ns, duration)?
+            match reader.convert(src, crop_w, crop_h, pts_ns, duration)? {
+                Some(frame) => Self::build_input_sample(&frame.nv12, frame.pts_ns, frame.duration)?,
+                // The first frame is queued in the ring; it reaches the MFT on
+                // the next call or at drain.
+                None => return Ok(packets),
+            }
         } else {
             return Err(OtomachiError::Unsupported("GPU path not active".into()));
         };
@@ -2013,20 +2017,47 @@ impl MfVideoEncoder {
         Ok(packets)
     }
 
-    /// Drains the encoder and returns all remaining packets.
+    /// Submits the NV12 frame still pending in the software readback ring,
+    /// with the timestamps of the frame it came from. Hardware paths have no
+    /// pending frame and return no packets.
+    ///
+    /// # Errors
+    /// GPU readback or Media Foundation failure.
+    pub fn flush_gpu_readback(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
+        let Some(reader) = self.gpu_readback.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let Some(frame) = reader.finish()? else {
+            return Ok(Vec::new());
+        };
+        let sample = Self::build_input_sample(&frame.nv12, frame.pts_ns, frame.duration)?;
+        self.submit(&sample)
+    }
+
+    /// Drops a pending software readback frame without submitting it (the
+    /// timeline restarts after a pause, and its pts belong to the old one).
+    pub fn discard_gpu_readback(&mut self) {
+        if let Some(reader) = self.gpu_readback.as_mut() {
+            reader.discard_pending();
+        }
+    }
+
+    /// Drains the encoder and returns all remaining packets. A pending NV12
+    /// frame from the software readback ring is submitted before the drain.
     ///
     /// # Errors
     /// Fails if Media Foundation reports an error or an asynchronous encoder
     /// does not finish draining in time.
     pub fn drain_sync(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
+        let mut packets = self.flush_gpu_readback()?;
         if self.events.is_some() {
-            return self.drain_async();
+            packets.extend(self.drain_async()?);
+            return Ok(packets);
         }
         let t = self.transform()?;
         // SAFETY: message send on a streaming MFT.
         unsafe { t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) }
             .map_err(|e| enc_err("COMMAND_DRAIN", &e))?;
-        let mut packets = Vec::new();
         self.collect_outputs(&mut packets)?;
         Ok(packets)
     }

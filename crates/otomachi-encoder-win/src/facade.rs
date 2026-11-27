@@ -235,6 +235,25 @@ impl WinVideoEncoder {
         }
     }
 
+    /// Sends the NV12 frame still pending in the software readback ring, with
+    /// its own timestamps. A no-op on the hardware/NVENC paths.
+    ///
+    /// # Errors
+    /// GPU readback or Media Foundation failure.
+    pub fn flush_gpu_readback(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
+        match self {
+            Self::Mf(e) => e.flush_gpu_readback(),
+            Self::Nvenc { .. } => Ok(Vec::new()),
+        }
+    }
+
+    /// Drops a pending software readback frame on a timeline reset (pause).
+    pub fn discard_gpu_readback(&mut self) {
+        if let Self::Mf(e) = self {
+            e.discard_gpu_readback();
+        }
+    }
+
     /// # Errors
     /// Encoder failure while draining.
     pub fn drain_sync(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
