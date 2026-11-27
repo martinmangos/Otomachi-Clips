@@ -1,0 +1,199 @@
+# ADR-030: Encoder NVENC directo (SDK) además del MFT de NVIDIA
+
+- **Fecha:** 2026-11-27
+- **Estado:** Propuesto (borrador). Nada implementado.
+
+## Contexto
+
+- Portátil híbrido (Radeon 780M iGPU con la pantalla + RTX 3050 Laptop): el MFT
+  de NVIDIA falla en `IMFActivate::ActivateObject` con `0x8000FFFF`
+  (`E_UNEXPECTED`) para H.264 y HEVC. OBS graba con NVENC en el mismo portátil
+  porque no usa Media Foundation: carga `nvEncodeAPI64.dll` (viene con el
+  driver) y abre la sesión sobre un `ID3D11Device` del adaptador NVIDIA.
+- En escritorio el MFT tampoco expone todo: tuning, presets P1-P7, multipass,
+  lookahead, y AV1 en RTX 40/50 con control fino.
+- Ya existe (ADR-026, paso 5): captura WGC con device D3D11 propio
+  (`VIDEO_SUPPORT` + protección multihilo), `set_adapter_luid` para crear ese
+  device en el adaptador del encoder elegido, conversión BGRA a NV12 en GPU
+  (`GpuConverter`, BT.709 limitado, recorte y escalado) y el respaldo a CPU
+  (`leave_gpu_path`) si `encode_gpu` falla.
+
+## Decisión
+
+### 1. FFI propia, generada una vez y versionada (no crate)
+- **Crates evaluados (a verificar en la fase 0):** `nvidia-video-codec-sdk`
+  está pensado para Linux/CUDA (`cudarc`); no conocemos soporte D3D11 en
+  Windows. `nvenc`/`nvenc-sys` antiguos y sin mantenimiento. Ninguno compensa
+  la dependencia.
+- **Cabecera:** `nvEncodeAPI.h` (Video Codec SDK / `nv-codec-headers` de
+  FFmpeg) tiene licencia tipo MIT en su cabecera (recordado, no verificado:
+  la fase 0 lo confirma y copia el aviso). El SDK completo (muestras,
+  bibliotecas) tiene otra licencia y no se redistribuye nada de él.
+- **Forma:** `crates/otomachi-encoder-win/src/nvenc/sys.rs` generado una vez
+  con bindgen a partir de esa cabecera (solo los tipos usados), con el aviso de
+  licencia y tests de `size_of` de las estructuras grandes. Sin bindgen en el
+  build, sin enlazado: `LoadLibraryW("nvEncodeAPI64.dll")` +
+  `GetProcAddress` de `NvEncodeAPIGetMaxSupportedVersion` y
+  `NvEncodeAPICreateInstance`. Escribir a mano `NV_ENC_CONFIG` y sus uniones
+  es demasiado propenso a errores.
+- **Funciones de la tabla (`NV_ENCODE_API_FUNCTION_LIST`):**
+  `nvEncOpenEncodeSessionEx`, `nvEncGetEncodeGUIDCount`/`GUIDs`,
+  `nvEncGetEncodeCaps`, `nvEncGetEncodePresetConfigEx`,
+  `nvEncInitializeEncoder`, `nvEncReconfigureEncoder`,
+  `nvEncRegisterResource`/`Unregister`, `nvEncMapInputResource`/`Unmap`,
+  `nvEncCreateBitstreamBuffer`/`Destroy`, `nvEncEncodePicture`,
+  `nvEncLockBitstream`/`Unlock`, `nvEncGetSequenceParams`,
+  `nvEncDestroyEncoder` (`nvEncRegisterAsyncEvent` solo si hace falta, ver 3).
+- **Versión de API:** se compila contra 12.0 (driver Windows >= 522.25, el
+  primero con AV1 en Ada). Si `NvEncodeAPIGetMaxSupportedVersion` devuelve
+  menos, el backend no está disponible y se usa el MFT.
+
+### 2. Cross-adapter: device de captura en el adaptador NVIDIA (opción a)
+- Se reutiliza lo existente: con un `nvenc:<codec>:<luid>` explícito el
+  pipeline ya llama a `capture.set_adapter_luid(Some(luid))`. WGC acepta un
+  device de cualquier adaptador; el sistema hace la copia entre adaptadores.
+  En un híbrido sin MUX el juego suele renderizar en la dGPU y la composición
+  va a la iGPU, así que la copia existe de todos modos (suposición: medir).
+- NVENC registra las texturas NV12 del anillo de `GpuConverter` en ese mismo
+  device: cero copias propias.
+- **Rechazado por ahora:** (b) textura compartida NT handle + keyed mutex
+  iGPU a dGPU: más código y sincronización entre devices; solo si (a) mide mal
+  (`captured_fps` bajo o CPU/GPU de DWM alta en el portátil). (c) readback a
+  CPU: ya es el respaldo genérico (MFT/software) y no se duplica en NVENC.
+
+### 3. Entrada, salida y modo
+- **Entrada:** NV12 de `GpuConverter` (ya da escalado a `output_resolution` y
+  BT.709). NVENC acepta `ARGB` (= `B8G8R8A8` en memoria) y convierte por dentro,
+  pero sin escalado y con una matriz de color que no controlamos; se descarta
+  salvo que una medición lo justifique.
+- Cada textura del anillo se registra una vez (`NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX`,
+  `NV_ENC_BUFFER_FORMAT_NV12`) y se mapea/desmapea por frame.
+- **Modo síncrono** primero: `nvEncEncodePicture` y `nvEncLockBitstream` justo
+  después. Sin B-frames la salida es 1:1. Si p99 de encode supera medio
+  intervalo (4,1 ms a 120 fps) en la RTX 3060, se pasa a modo asíncrono con
+  eventos (`nvEncRegisterAsyncEvent`) y anillo de bitstreams, como
+  `gpu_inflight` del MFT.
+- **Salida:** Annex-B (H.264/HEVC) u OBU (AV1) en `EncodedPacket`, `pts` =
+  `inputTimeStamp` en ns, keyframe = `pictureType` IDR. `codec_config()` =
+  `nvEncGetSequenceParams` (VPS/SPS/PPS Annex-B o sequence header AV1), el mismo
+  contrato que el MFT (ADR-008/021): el muxer no cambia.
+- `request_keyframe` = `NV_ENC_PIC_FLAG_FORCEIDR` en el siguiente frame.
+
+### 4. Parámetros
+- GOP = `gop_frames` (= fps, 1 s), `idrPeriod` igual, `frameIntervalP = 1`
+  (sin B-frames), `repeatSPSPPS = 1`, sin lookahead.
+- Rate control: CBR a `bitrate_kbps` con VBV de 1 s. Si el cambio de rate
+  control en curso en esta rama añade un modo (CBR/VBR), NVENC lo mapea
+  (`NV_ENC_PARAMS_RC_CBR`/`VBR`, `maxBitRate`) sin campo nuevo.
+- Preset desde `quality_preset` existente: `rendimiento` P3, `equilibrado`
+  P5, `alta` P6, `personalizado` P5. Tuning `HIGH_QUALITY` (lo que hace OBS
+  para grabar); `LOW_LATENCY` no aporta en replay. Multipass apagado al
+  principio.
+- Códecs por adaptador con `nvEncGetEncodeGUIDs` + `nvEncGetEncodeCaps`
+  (ancho/alto máximos, `NV_ENC_CAPS_NUM_MAX_BFRAMES` irrelevante). AV1 solo si
+  el GUID está.
+- 30/60/120 fps: `frameRateNum/Den` = fps/1.
+
+### 5. Integración
+- Trait `VideoEncoder`, `EncodedPacket`, IPC y esquema SQLite **sin cambios**.
+- Nuevo `nvenc` módulo con `NvencEncoder` (mismos métodos inherentes que
+  usa el pipeline: `encode_gpu`, `drain_sync`, `gpu_active` = true,
+  `backend_name` = "NVENC SDK H.264|HEVC|AV1", `is_hardware` = true,
+  `request_keyframe`, `codec_config`).
+- Fachada `WinVideoEncoder` (enum `Mf | Nvenc`) en `otomachi-encoder-win` con
+  esos métodos y `impl VideoEncoder`; `with_choice` decide el backend. El
+  pipeline solo cambia el constructor y el tipo (`MfH264Encoder::with_choice`
+  pasa a `WinVideoEncoder::with_choice`).
+- Orden: id `nvenc:*` explícito o `Auto` cuyo adaptador del device es NVIDIA
+  (`VendorId` 0x10DE) y hay device GPU: SDK primero, MFT de ese LUID después,
+  y luego lo de hoy. Sin device GPU (`OTOMACHI_GPU_PATH=0`, respaldo a CPU) se
+  usa el MFT: NVENC no tiene ruta CPU en este ADR. `Auto` no cambia de
+  adaptador (no despierta la dGPU de un portátil por su cuenta).
+- `OTOMACHI_NVENC_SDK=0` desactiva el backend (diagnóstico A/B).
+- Ids: se conserva `nvenc:<codec>:<luid>`. `list_video_encoders` añade una
+  entrada NVENC por adaptador NVIDIA y códec que el SDK soporte aunque no haya
+  MFT (o cuyo MFT no active), sin duplicar ids existentes.
+- Log una vez: `nvenc sdk ready api=<max> driver_api=<v> adapter=<nombre>
+  codec=<c> preset=P<n>` o `nvenc sdk unavailable reason=...` y caída al MFT.
+
+### 6. AMD AMF directo
+No ahora. El MFT de AMD funciona en la 780M y AMF es una API C++ con vtables
+propias (más FFI que NVENC). Revisar si aparece un fallo como el de NVIDIA, si
+falta AV1 en RDNA3 por MFT o si se piden controles de calidad que el MFT no da.
+
+## Alternativas rechazadas
+- **Crate de terceros:** ver 1.
+- **Arreglar el `E_UNEXPECTED` del MFT:** no hay código nuestro que depurar
+  (falla dentro del MFT de NVIDIA antes de recibir el D3D manager); el SDK lo
+  evita y además da los controles que faltan.
+- **FFmpeg (`h264_nvenc`):** dependencia enorme y LGPL/GPL para lo que son
+  ~18 funciones.
+
+## Consecuencias
+- Riesgos:
+  - Driver: API < 12.0 no tiene backend SDK (MFT de respaldo). Al compilar contra
+    12.0 las versiones de estructura (`NV_ENC_*_VER`) deben coincidir; un error
+    da `NV_ENC_ERR_INVALID_VERSION`.
+  - Licencia: confirmar el texto MIT de `nvEncodeAPI.h` antes de versionar
+    `sys.rs`; no se distribuye ningún binario de NVIDIA.
+  - Sesiones: GeForce limita sesiones simultáneas (8 en drivers actuales,
+    compartidas con OBS/Discord/ShadowPlay). `NV_ENC_ERR_OUT_OF_MEMORY` o
+    `INCOMPATIBLE_CLIENT_KEY` al abrir: log claro y caída al MFT (que cuenta
+    contra el mismo límite y puede fallar igual).
+  - Optimus: grabar con NVENC mantiene la dGPU encendida (batería, ventilador).
+    Por eso `Auto` no cambia de adaptador. Un TDR o suspensión de la dGPU tumba
+    el device: `encode_gpu` falla y entra el respaldo existente.
+  - Copia entre adaptadores de WGC: coste no medido (fase 5).
+  - Pruebas: solo RTX 3060 de escritorio aquí; el caso híbrido solo se valida
+    con la lista de abajo en el portátil.
+- Lo que no cambia: muxer, `.clip` v2, contratos IPC, captura.
+
+## Plan por fases (una ejecución del implementador cada una)
+
+Cada fase: `cargo check --workspace --all-targets`, `.\scripts\check.ps1` en
+verde. Los tests reales se saltan solos sin GPU NVIDIA, sin
+`nvEncodeAPI64.dll` o con `CI`.
+
+0. **FFI y carga.** `nvenc/sys.rs` (bindgen una vez, licencia copiada, tests de
+   `size_of`), `nvenc/api.rs`: cargar la DLL, versión máxima, tabla de
+   funciones, `fn probe(device) -> Caps` (GUIDs de códec, tamaño máximo).
+   Verificación (3060): test real imprime API máxima y códecs (H.264 y HEVC,
+   sin AV1 en Ampere); test sin DLL simulado devuelve "no disponible" sin
+   pánico.
+1. **Sesión y un frame.** `NvencEncoder::new(settings, device)`: sesión,
+   preset/tuning, init, `nvEncGetSequenceParams`, encode de una textura NV12
+   síncrono. Verificación: el primer paquete es IDR, `codec_config` contiene
+   SPS/PPS (H.264) y VPS/SPS/PPS (HEVC).
+2. **Anillo y GOP.** Registrar el anillo de `GpuConverter`, `encode_gpu`
+   (BGRA -> NV12 -> NVENC), GOP = fps, sin B, `request_keyframe`, `drain_sync`,
+   Drop libera en orden (unmap, unregister, bitstreams, destroy).
+   Verificación: 300 frames a 1080p60, `pts` crecientes, un IDR por segundo,
+   MP4 escrito con el muxer actual decodifica con ffprobe sin errores y
+   `nb_frames` = paquetes; p50/p99 de encode registrados (decide síncrono o
+   asíncrono).
+3. **Fachada y pipeline.** `WinVideoEncoder`, orden SDK -> MFT en `with_choice`,
+   `OTOMACHI_NVENC_SDK`, logs, `backend_name`. Cambiar el constructor en
+   `pipeline.rs` (coordinar con el cambio de fallback/rate control en curso:
+   hacer rebase antes). Verificación: `tests/encoder_choice_real.rs` amplía
+   casos: `nvenc:h264:<luid>` y `nvenc:hevc:<luid>` dan backend "NVENC SDK" y
+   clip con `codec_name` correcto; con `OTOMACHI_NVENC_SDK=0` sale el MFT;
+   `gpu_fallback_real.rs` sigue verde (con `EncodeGpuAfter(n)` aplicado
+   también al backend SDK).
+4. **Listado y rate control.** `list_video_encoders` añade entradas SDK sin
+   duplicar; mapeo de `quality_preset` y del modo de rate control; AV1 si el
+   GUID está. Verificación (3060): la lista no cambia de longitud respecto a hoy
+   (mismas GPU/códecs); bitrate medido con ffprobe a +-10 % de lo pedido a 8,
+   16 y 30 Mbit/s; 30/60/120 fps con duración correcta (+-50 ms).
+5. **Medición.** 1 min a 1080p60 con un juego: CPU del engine, `captured_fps`,
+   `encoded_fps`, `dropped_fps`, encodes lentos, SDK frente a MFT en la 3060.
+   Actualizar este ADR y `docs/STATE.md`. Async solo si la fase 2 lo pidió.
+
+### Lista de comprobación en el portátil híbrido (780M + RTX 3050 Laptop)
+1. `engine.log`: `nvenc sdk ready` con API, driver y `adapter=NVIDIA GeForce RTX 3050 Laptop GPU`.
+2. Selector: aparecen NVENC H.264 y HEVC de la 3050 (y AMD de la 780M); `auto` sigue en la 780M.
+3. Elegir `nvenc:h264:<luid>`: grabar 1 min de juego en pantalla del portátil, guardar clip; ffprobe `codec_name=h264`, sin errores de decodificación, duración correcta.
+4. Igual con HEVC. Repetir con monitor externo conectado (si el puerto va a la dGPU, cambia el adaptador de salida).
+5. Comparar `captured_fps`/`dropped_fps` y CPU con la misma escena en AMD MFT: si NVENC pierde frames por la copia entre adaptadores, abrir la opción (b).
+6. Con batería y en modo ahorro: la grabación sigue o cae al respaldo con un aviso, sin cuelgue.
+7. Con OBS grabando NVENC a la vez: ambos funcionan o el nuestro cae al MFT/AMD con un log claro.
+8. `OTOMACHI_NVENC_SDK=0`: se reproduce el `E_UNEXPECTED` del MFT y el aviso de respaldo (confirma que el SDK es lo que lo arregla).
