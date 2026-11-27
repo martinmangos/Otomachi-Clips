@@ -1,11 +1,12 @@
 //! AV1 helpers: temporal unit -> MP4 sample and the `av1C` configuration
 //! record (AV1-ISOBMFF "AV1 Codec ISO Media File Format Binding").
 //!
-//! Assumed encoder output (documented in ADR-021, not verified on real
-//! hardware here): one temporal unit per packet in the AV1 low-overhead
-//! bitstream format (spec section 5.2), i.e. OBUs with `obu_has_size_field = 1`
-//! (a last OBU without a size field is tolerated and given one). MP4 samples
-//! use the same format, minus temporal delimiter OBUs.
+//! Expected encoder packets (ADR-021, verified with the Intel AV1 MFT only):
+//! one temporal unit per packet in the AV1 low-overhead bitstream format (spec
+//! section 5.2), i.e. OBUs with `obu_has_size_field = 1` (a last OBU without a
+//! size field is tolerated and given one). Any container framing, such as the
+//! IVF headers of that MFT, is removed by the encoder. MP4 samples use the same
+//! format, minus temporal delimiter OBUs.
 
 use otomachi_common::OtomachiError;
 

@@ -1055,7 +1055,23 @@ mod win {
         matches!(err, OtomachiError::Capture(m) if m.contains("timed out"))
     }
 
+    /// Sends the pending `Stream` event, if any, with the codec config the
+    /// encoder has by now. `false` means the pipeline must stop.
+    fn send_stream(
+        pending: &mut Option<StreamInfo>,
+        enc: &MfH264Encoder,
+        tx: &Sink,
+        stop: &AtomicBool,
+    ) -> bool {
+        let Some(mut info) = pending.take() else {
+            return true;
+        };
+        info.codec_config = otomachi_encoder::VideoEncoder::codec_config(enc).map(<[u8]>::to_vec);
+        send(tx, PipelineEvent::Stream(info), stop)
+    }
+
     fn drain_and_send(
+        pending: &mut Option<StreamInfo>,
         enc: &mut MfH264Encoder,
         tx: &Sink,
         stop: &AtomicBool,
@@ -1063,6 +1079,9 @@ mod win {
     ) {
         match enc.drain_sync() {
             Ok(packets) => {
+                if !packets.is_empty() && !send_stream(pending, enc, tx, stop) {
+                    return;
+                }
                 for p in packets {
                     stats.packets.fetch_add(1, Ordering::Relaxed);
                     stats
@@ -1109,6 +1128,9 @@ mod win {
         );
         let initial_wait = repeat_timeout(config.fps);
         let mut encoder: Option<MfH264Encoder> = None;
+        // Sent right before the encoder's first packet: some MFTs (Intel Quick
+        // Sync) only expose the codec config once they have produced output.
+        let mut pending_stream: Option<StreamInfo> = None;
         let mut held: Option<Held> = None;
         let mut last_thumb: Option<Instant> = None;
         let mut t0: Option<Instant> = None;
@@ -1287,7 +1309,7 @@ mod win {
                             from = ?current, to = ?(h.out_width, h.out_height),
                             "resolution changed; recreating encoder"
                         );
-                        drain_and_send(&mut old, tx, stop, stats);
+                        drain_and_send(&mut pending_stream, &mut old, tx, stop, stats);
                     }
                     let codec = config.codec;
                     let gpu_device = if capture.gpu_frames() {
@@ -1325,14 +1347,11 @@ mod win {
                         width: h.out_width,
                         height: h.out_height,
                         codec,
-                        codec_config: otomachi_encoder::VideoEncoder::codec_config(&enc)
-                            .map(<[u8]>::to_vec),
+                        codec_config: None,
                         backend: enc.backend_name().to_string(),
                         hardware: enc.is_hardware(),
                     };
-                    if !send(tx, PipelineEvent::Stream(info), stop) {
-                        return Ok(());
-                    }
+                    pending_stream = Some(info);
                     encoder = Some(enc);
                 }
                 let Some(enc) = encoder.as_mut() else {
@@ -1379,6 +1398,9 @@ mod win {
                 if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
                     stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
                 }
+                if !packets.is_empty() && !send_stream(&mut pending_stream, enc, tx, stop) {
+                    return Ok(());
+                }
                 for p in packets {
                     stats.packets.fetch_add(1, Ordering::Relaxed);
                     stats
@@ -1393,7 +1415,7 @@ mod win {
         })();
 
         if let Some(mut enc) = encoder.take() {
-            drain_and_send(&mut enc, tx, stop, stats);
+            drain_and_send(&mut pending_stream, &mut enc, tx, stop, stats);
         }
         // Audio ends with the video generation: stop its thread (it drains its
         // encoder and sends the last frames) before reporting this pipeline done.

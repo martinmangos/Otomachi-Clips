@@ -135,7 +135,6 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
             return;
         }
     };
-    let codec_config = video.codec_config().expect("SPS/PPS").to_vec();
     let asc = audio.audio_specific_config();
     assert_eq!(asc, vec![0x11, 0x90], "AAC-LC 48 kHz stereo ASC");
 
@@ -164,6 +163,8 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("av.mp4");
     let file = std::fs::File::create(&path).unwrap();
+    // Read after encoding: some MFTs only expose it once they produce output.
+    let codec_config = video.codec_config().expect("SPS/PPS").to_vec();
     let mut writer = Mp4Writer::new(BufWriter::new(file), WIDTH, HEIGHT, &codec_config).unwrap();
     writer
         .add_audio_track(AudioTrackConfig {

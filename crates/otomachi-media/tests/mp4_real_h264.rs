@@ -71,10 +71,6 @@ async fn real_h264_muxed_to_mp4_is_accepted_by_ffprobe_and_ffmpeg() {
             return;
         }
     };
-    let config = encoder
-        .codec_config()
-        .expect("encoder must expose SPS/PPS")
-        .to_vec();
 
     let mut packets = Vec::new();
     for i in 0..FRAMES {
@@ -88,6 +84,11 @@ async fn real_h264_muxed_to_mp4_is_accepted_by_ffprobe_and_ffmpeg() {
     );
     assert!(packets[0].is_keyframe);
 
+    // Read after encoding: some MFTs only expose it once they produce output.
+    let config = encoder
+        .codec_config()
+        .expect("encoder must expose SPS/PPS")
+        .to_vec();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("real.mp4");
     let file = std::fs::File::create(&path).unwrap();

@@ -39,12 +39,18 @@ and (RTX 40+, RX 7000+, Arc) AV1, which give smaller clips at equal quality.
 - Verified here (RTX 3060): NVIDIA HEVC hardware encode; `hvc1` MP4 accepted by
   ffprobe (`codec_name=hevc`, 640x360, 60 frames) and decoded by ffmpeg without
   errors; `hvcC` checked against the real NVIDIA VPS/SPS/PPS.
-- Not verified: AV1 end to end (Ampere has no AV1 encoder; `av1C` is only
-  checked against a hand-written sequence header and the assumed input format),
-  AMD and Intel MFTs (HEVC and AV1).
-- AV1 assumption: the MFT delivers one temporal unit per sample in the AV1
-  low-overhead format (OBUs with `obu_has_size_field = 1`). If a vendor emits
-  something else, `temporal_unit_to_sample` rejects it with a `Media` error.
+- Not verified: AV1 on the RTX 3060 (Ampere has no AV1 encoder), NVIDIA and AMD
+  AV1 MFTs, AMD HEVC.
+- Intel AV1 (verified on an Intel UHD laptop, encoder to MP4 to ffprobe/ffmpeg,
+  CPU frame input): the MFT wraps its output in IVF (`DKIF` file header on the
+  first sample, a 12-byte frame header on every sample) and does not expose
+  `MF_MT_MPEG_SEQUENCE_HEADER`. The encoder strips that framing, for AV1 only
+  and only when the declared frame size matches, before the keyframe test and
+  the in-band codec config. Without this, frame header bytes are read as OBUs.
+- AV1 contract after that step: one temporal unit per packet in the AV1
+  low-overhead format (OBUs with `obu_has_size_field = 1`).
+  `temporal_unit_to_sample` does not validate all of it: it accepts a size-less
+  OBU, so some malformed input passes without a `Media` error.
 - Playback of HEVC MP4s in Windows players needs the "HEVC Video Extensions"
   (or a player with its own decoder); AV1 needs the "AV1 Video Extension".
   Browsers may not play HEVC at all.

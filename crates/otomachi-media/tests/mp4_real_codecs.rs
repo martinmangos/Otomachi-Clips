@@ -71,10 +71,6 @@ async fn check(codec: Codec, ffprobe_name: &str) {
         codec,
     })
     .unwrap_or_else(|e| panic!("hardware {codec:?} listed but encoder failed: {e}"));
-    let config = encoder
-        .codec_config()
-        .expect("encoder must expose its codec config")
-        .to_vec();
 
     let mut packets = Vec::new();
     for i in 0..FRAMES {
@@ -84,6 +80,11 @@ async fn check(codec: Codec, ffprobe_name: &str) {
     assert_eq!(packets.len(), FRAMES, "one packet per frame");
     assert!(packets[0].is_keyframe);
 
+    // Read after encoding: some MFTs only expose it once they produce output.
+    let config = encoder
+        .codec_config()
+        .expect("encoder must expose its codec config")
+        .to_vec();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("real.mp4");
     let file = std::fs::File::create(&path).unwrap();

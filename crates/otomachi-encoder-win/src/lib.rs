@@ -538,6 +538,28 @@ fn av1_obus(data: &[u8]) -> Vec<(u8, Vec<u8>)> {
     out
 }
 
+/// Length of the IVF framing in front of an AV1 output sample (0 if none).
+/// The Intel AV1 MFT wraps its output in IVF: each temporal unit follows a
+/// 12-byte frame header (payload size as u32 LE, then a u64 timestamp), and the
+/// first sample also starts with the `DKIF` file header.
+fn ivf_prefix_len(data: &[u8]) -> usize {
+    let file_header = match data {
+        // The file header stores its own length at offset 6.
+        [b'D', b'K', b'I', b'F', _, _, lo, hi, ..] => usize::from(u16::from_le_bytes([*lo, *hi])),
+        _ => 0,
+    };
+    let frame = data.get(file_header..).unwrap_or_default();
+    match frame.split_first_chunk::<12>() {
+        // Only when the declared size matches exactly what follows.
+        Some(([a, b, c, d, ..], unit))
+            if usize::try_from(u32::from_le_bytes([*a, *b, *c, *d])) == Ok(unit.len()) =>
+        {
+            file_header + 12
+        }
+        _ => 0,
+    }
+}
+
 /// Keyframe test on the bitstream, used when the MFT does not set `CleanPoint`.
 fn bitstream_is_keyframe(codec: Codec, data: &[u8]) -> bool {
     match codec {
@@ -1149,7 +1171,7 @@ impl MfVideoEncoder {
     fn sample_to_packet(&mut self, sample: &IMFSample) -> Result<EncodedPacket, OtomachiError> {
         // SAFETY: the contiguous buffer is locked for reading `cur` bytes,
         // copied into an owned Vec and unlocked.
-        let data = unsafe {
+        let mut data = unsafe {
             let buf: IMFMediaBuffer = sample
                 .ConvertToContiguousBuffer()
                 .map_err(|e| enc_err("ConvertToContiguousBuffer", &e))?;
@@ -1161,6 +1183,9 @@ impl MfVideoEncoder {
             buf.Unlock().map_err(|e| enc_err("output Unlock", &e))?;
             data
         };
+        if self.settings.codec == Codec::Av1 {
+            data.drain(..ivf_prefix_len(&data));
+        }
         // SAFETY: simple attribute/property getters on a valid sample.
         let (time, dur, clean) = unsafe {
             (
@@ -1789,6 +1814,24 @@ mod tests {
             ),
             data: synthetic(w, h, i),
         }
+    }
+
+    #[test]
+    fn ivf_framing_is_measured_only_when_the_size_matches() {
+        let unit = [0x12, 0x00, 0x32, 0x01, 0xAA];
+        let mut frame = vec![5, 0, 0, 0, 33, 0, 0, 0, 0, 0, 0, 0];
+        frame.extend_from_slice(&unit);
+        assert_eq!(ivf_prefix_len(&frame), 12);
+        // File header: magic, version 0, header length 32.
+        let mut first = b"DKIF".to_vec();
+        first.extend_from_slice(&[0, 0, 32, 0]);
+        first.resize(32, 0);
+        first.extend_from_slice(&frame);
+        assert_eq!(ivf_prefix_len(&first), 44);
+        // A bare temporal unit, a truncated frame and a lone magic stay intact.
+        assert_eq!(ivf_prefix_len(&unit), 0);
+        assert_eq!(ivf_prefix_len(&frame[..frame.len() - 1]), 0);
+        assert_eq!(ivf_prefix_len(b"DKIF"), 0);
     }
 
     /// Checks the ADR-008 output contract of a complete encoded stream.
