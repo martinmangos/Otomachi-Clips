@@ -46,6 +46,7 @@ use otomachi_encoder::{EncodedPacket, VideoEncoder};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
@@ -57,13 +58,14 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
     MFMediaType_Video, MFSTARTUP_FULL, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
-    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_REGISTER_TYPE_INFO, MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_AV1,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
+    MFT_TRANSFORM_CLSID_Attribute, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -183,6 +185,82 @@ fn vendor_from_id(id: &str) -> Vendor {
     } else {
         Vendor::Software
     }
+}
+
+/// Adapter that owns the shared D3D11 device: packed LUID, PCI vendor id, name.
+struct GpuAdapter {
+    luid: u64,
+    vendor: u32,
+    name: String,
+}
+
+fn gpu_adapter(device: &ID3D11Device) -> Option<GpuAdapter> {
+    let dxgi: IDXGIDevice = device.cast().ok()?;
+    // SAFETY: plain COM getters on a live device.
+    let desc = unsafe { dxgi.GetAdapter().ok()?.GetDesc().ok()? };
+    let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(GpuAdapter {
+        luid: (u64::from(desc.AdapterLuid.HighPart as u32) << 32)
+            | u64::from(desc.AdapterLuid.LowPart),
+        vendor: desc.VendorId,
+        name: String::from_utf16_lossy(&desc.Description[..len]),
+    })
+}
+
+/// PCI vendor id from an MFT's `VEN_xxxx` hardware vendor string.
+fn vendor_id_from_str(id: &str) -> Option<u32> {
+    let i = id.to_ascii_uppercase().find("VEN_")? + 4;
+    u32::from_str_radix(id.get(i..i + 4)?, 16).ok()
+}
+
+/// Does the MFT run on the adapter? The LUID decides when the MFT reports one;
+/// otherwise the vendor id (weaker: two GPUs of one vendor are not told apart).
+fn on_adapter(mft: (Option<u64>, Option<u32>), luid: u64, vendor: u32) -> bool {
+    match mft {
+        (Some(l), _) => l == luid,
+        (None, Some(v)) => v == vendor,
+        (None, None) => false,
+    }
+}
+
+/// Indices of `mfts` (`(luid, vendor)` each) with those on the adapter first;
+/// the relative order inside each group is kept.
+fn order_by_adapter(mfts: &[(Option<u64>, Option<u32>)], luid: u64, vendor: u32) -> Vec<usize> {
+    let (mut first, rest): (Vec<usize>, Vec<usize>) =
+        (0..mfts.len()).partition(|&i| on_adapter(mfts[i], luid, vendor));
+    first.extend(rest);
+    first
+}
+
+/// Reorders `acts` so hardware MFTs on the capture adapter are tried first.
+fn prefer_adapter(acts: Vec<IMFActivate>, device: &ID3D11Device) -> Vec<IMFActivate> {
+    let Some(ad) = gpu_adapter(device) else {
+        return acts;
+    };
+    let info: Vec<_> = acts
+        .iter()
+        .map(|a| {
+            // SAFETY: attribute query on a valid activation object.
+            let luid = unsafe { a.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }.ok();
+            let vendor = allocated_string(a, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute)
+                .and_then(|s| vendor_id_from_str(&s));
+            (luid, vendor)
+        })
+        .collect();
+    let order = order_by_adapter(&info, ad.luid, ad.vendor);
+    let matched = order
+        .first()
+        .is_some_and(|&i| on_adapter(info[i], ad.luid, ad.vendor));
+    let mut slots: Vec<Option<IMFActivate>> = acts.into_iter().map(Some).collect();
+    let sorted: Vec<IMFActivate> = order.iter().filter_map(|&i| slots[i].take()).collect();
+    tracing::info!(
+        adapter = %ad.name,
+        vendor = format_args!("{:#06x}", ad.vendor),
+        mft = %sorted.first().and_then(|a| allocated_string(a, &MFT_FRIENDLY_NAME_Attribute)).unwrap_or_default(),
+        matches_adapter = matched,
+        "encoder adapter selection"
+    );
+    sorted
 }
 
 /// Hardware MFTs, synchronous or asynchronous.
@@ -868,6 +946,10 @@ impl MfVideoEncoder {
         if prefer_hardware || codec != Codec::H264 {
             match Self::enumerate(codec, hardware_enum_flags()) {
                 Ok(acts) => {
+                    let acts = match &self.gpu_device {
+                        Some(d) => prefer_adapter(acts, d),
+                        None => acts,
+                    };
                     for act in &acts {
                         match self.try_activate(act, true) {
                             Ok(()) => return Ok(()),
@@ -1557,6 +1639,30 @@ mod tests {
         std::iter::repeat_n([b, g, r, 255], w * h)
             .flatten()
             .collect()
+    }
+
+    #[test]
+    fn adapter_ordering() {
+        let (l, v) = (7u64, 0x1002u32);
+        // LUID match first, others keep order.
+        let m = [
+            (Some(1), Some(0x10DE)),
+            (Some(2), Some(0x10DE)),
+            (Some(7), Some(0x1002)),
+        ];
+        assert_eq!(order_by_adapter(&m, l, v), [2, 0, 1]);
+        // LUID wins over a matching vendor on a different adapter.
+        let m = [(Some(1), Some(0x1002)), (Some(7), Some(0x1002))];
+        assert_eq!(order_by_adapter(&m, l, v), [1, 0]);
+        // No LUID: vendor fallback.
+        let m = [(None, Some(0x10DE)), (None, Some(0x1002))];
+        assert_eq!(order_by_adapter(&m, l, v), [1, 0]);
+        // No match: unchanged. Single GPU: unchanged.
+        let m = [(Some(1), Some(0x10DE)), (None, None)];
+        assert_eq!(order_by_adapter(&m, l, v), [0, 1]);
+        assert_eq!(order_by_adapter(&[(Some(7), Some(0x1002))], l, v), [0]);
+        assert_eq!(vendor_id_from_str("VEN_10DE"), Some(0x10DE));
+        assert_eq!(vendor_id_from_str("junk"), None);
     }
 
     fn near(a: u8, b: u8) -> bool {

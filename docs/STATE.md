@@ -362,3 +362,6 @@ Bugs resueltos:
 ## Clips de la duración exacta (ADR-008 addendum, 2026-11-27)
 - Fix: "guardar últimos 15 s" salía de ~14 s porque se cortaba en el primer keyframe posterior a `start`. Ahora se corta en el último keyframe anterior y una lista de edición (`elst`) oculta el pre-roll; buffer +1 GOP. Con hardware real, 15 s: 60 fps -> `format=duration` 15.000 s (antes 14.600), 120 fps (pantalla ~97 fps) -> 15.020 s (antes 14.325); A/V fin <= 20 ms; ffmpeg decodifica sin errores. Tests: corte por keyframe, bytes `elst`, `av_real` con `OTOMACHI_IT_SAVE_SECS`.
 - Sin verificar: reproductores que ignoren `elst` mostrarían la duración con pre-roll (<= 1 s de más); HEVC/AV1 no se midieron con ffprobe (el muxer es común).
+
+## Encoder en el adaptador de captura (ADR-026, 2026-11-27)
+- En portátiles híbridos el MFT hardware se elige primero en el mismo adaptador que el device de captura (LUID, con respaldo por fabricante) para no perder la ruta GPU. Log `encoder adapter selection ... matches_adapter=`. Test de orden puro. Con una sola GPU (RTX 3060) `gpu_frames=true` sigue igual. Sin verificar en un portátil híbrido real.
