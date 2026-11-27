@@ -143,7 +143,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             match &status {
                 Ok(MessageType::EngineStatusResponse(status)) => {
                     if let Some(show) = tracker.observe(status) {
+                        let saved = show.kind == "ok";
                         overlay::notify(&app, show);
+                        if saved {
+                            start_auto_upload(&app, status);
+                        }
                     }
                 }
                 _ => tracker.reset(),
@@ -152,6 +156,26 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+/// `upload_auto`: uploads the clip that was just saved.
+fn start_auto_upload(app: &AppHandle, status: &otomachi_ipc::EngineStatus) {
+    let state = app.state::<AppState>();
+    let prefs = crate::prefs::load(&crate::prefs::path_for(&state.config_path));
+    let Some(clip) = status
+        .last_clip
+        .as_ref()
+        .filter(|_| prefs.upload_auto && prefs.upload_configured())
+    else {
+        return;
+    };
+    let mut path = std::path::PathBuf::from(&clip.path);
+    if path.is_relative()
+        && let Some(dir) = state.db_path.parent()
+    {
+        path = dir.join(path);
+    }
+    tauri::async_runtime::spawn(crate::upload::auto_upload(app.clone(), path, prefs));
 }
 
 /// Engine offline or an unexpected reply: the engine items are disabled.

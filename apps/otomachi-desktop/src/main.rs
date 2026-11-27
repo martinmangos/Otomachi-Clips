@@ -12,6 +12,7 @@ mod picker;
 mod prefs;
 mod sounds;
 mod tray;
+mod upload;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -190,9 +191,117 @@ async fn pick_folder(window: tauri::WebviewWindow) -> Result<Option<String>, Str
         .map_err(|err| err.to_string())?
 }
 
+#[derive(Serialize)]
+struct UiPrefsDto {
+    #[serde(flatten)]
+    prefs: prefs::UiPrefs,
+    /// The key itself never leaves Rust; the UI only learns whether one is stored.
+    upload_key_set: bool,
+}
+
 #[tauri::command]
-fn get_ui_prefs(state: State<'_, AppState>) -> prefs::UiPrefs {
-    prefs::load(&prefs::path_for(&state.config_path))
+fn get_ui_prefs(state: State<'_, AppState>) -> UiPrefsDto {
+    let prefs = prefs::load(&prefs::path_for(&state.config_path));
+    UiPrefsDto {
+        upload_key_set: !prefs.upload_api_key.is_empty(),
+        prefs,
+    }
+}
+
+/// Saves the "Subida" card. An empty `api_key` keeps the stored one.
+#[tauri::command]
+fn set_upload_prefs(
+    state: State<'_, AppState>,
+    host: String,
+    api_key: String,
+    auto: bool,
+) -> Result<(), String> {
+    let path = prefs::path_for(&state.config_path);
+    let mut prefs = prefs::load(&path);
+    prefs.upload_host = host.trim().trim_end_matches('/').to_string();
+    if !api_key.trim().is_empty() {
+        prefs.upload_api_key = api_key.trim().to_string();
+    }
+    prefs.upload_auto = auto;
+    prefs::save(&path, &prefs)
+}
+
+/// "Probar conexión": empty `api_key` tests the stored key.
+#[tauri::command]
+async fn test_upload(
+    state: State<'_, AppState>,
+    host: String,
+    api_key: String,
+) -> Result<String, String> {
+    let key = if api_key.trim().is_empty() {
+        prefs::load(&prefs::path_for(&state.config_path)).upload_api_key
+    } else {
+        api_key.trim().to_string()
+    };
+    upload::test_connection(&host, &key).await
+}
+
+/// Uploads a library clip (or returns its existing link) and copies the link.
+#[tauri::command]
+async fn upload_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<upload::UploadInfo, String> {
+    let prefs = prefs::load(&prefs::path_for(&state.config_path));
+    if !prefs.upload_configured() {
+        return Err("Configura el host y la clave en Ajustes > Subida.".to_string());
+    }
+    let (_, path) = clip_path(&app, &state, &id).await?;
+    let info = match upload::read_sidecar(&path) {
+        Some(info) => info,
+        None => upload::upload(&prefs.upload_host, &prefs.upload_api_key, &path, |_| {}).await?,
+    };
+    let _ = upload::copy_to_clipboard(&info.url);
+    Ok(info)
+}
+
+/// Clip id -> link, for the clips that have an upload sidecar.
+#[tauri::command]
+async fn list_uploads(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    if !state.db_path.exists() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let storage = open_storage(&app, &state).await?;
+    let clips = storage.list_clips().await.map_err(|err| err.to_string())?;
+    Ok(clips
+        .into_iter()
+        .filter_map(|clip| {
+            let path = storage.resolve_clip_file(&clip.file_path).ok()?;
+            Some((clip.id, upload::read_sidecar(&path)?.url))
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    upload::copy_to_clipboard(&text)
+}
+
+/// Resolved on-disk path of a library clip (only inside the clip folders).
+async fn clip_path(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+) -> Result<(StorageManager, PathBuf), String> {
+    let storage = open_storage(app, state).await?;
+    let clip = storage
+        .get_clip(id)
+        .await
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("Clip not found: {id}"))?;
+    let path = storage
+        .resolve_clip_file(&clip.file_path)
+        .map_err(|err| err.to_string())?;
+    Ok((storage, path))
 }
 
 #[tauri::command]
@@ -202,14 +311,12 @@ fn set_ui_prefs(
     sound: bool,
     sound_volume: u8,
 ) -> Result<(), String> {
-    prefs::save(
-        &prefs::path_for(&state.config_path),
-        &prefs::UiPrefs {
-            overlay,
-            sound,
-            sound_volume: sound_volume.min(100),
-        },
-    )
+    let path = prefs::path_for(&state.config_path);
+    let mut prefs = prefs::load(&path);
+    prefs.overlay = overlay;
+    prefs.sound = sound;
+    prefs.sound_volume = sound_volume.min(100);
+    prefs::save(&path, &prefs)
 }
 
 /// "Probar" button: a random OK voice at the slider's volume.
@@ -321,11 +428,12 @@ async fn delete_clip(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<DeleteClipDto, String> {
-    let storage = open_storage(&app, &state).await?;
+    let (storage, path) = clip_path(&app, &state, &id).await?;
     let report = storage
         .delete_clip_and_files(&id)
         .await
         .map_err(|err| err.to_string())?;
+    upload::remove_sidecar(&path); // the remote file stays; only the local record goes
     let file_name = |path: &PathBuf| {
         path.file_name()
             .unwrap_or(path.as_os_str())
@@ -499,6 +607,11 @@ fn main() {
             pick_folder,
             get_ui_prefs,
             set_ui_prefs,
+            set_upload_prefs,
+            test_upload,
+            upload_clip,
+            list_uploads,
+            copy_text,
             play_test_sound,
             set_source,
             get_active_source,

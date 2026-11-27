@@ -6,12 +6,36 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct UiPrefs {
     pub overlay: bool,
     pub sound: bool,
     /// 0-100, volume of the save voices.
     pub sound_volume: u8,
+    /// Media Host base URL (empty = uploads not configured).
+    pub upload_host: String,
+    /// Secret: lives only in this local file and never goes to the UI or the logs.
+    #[serde(skip)]
+    pub upload_api_key: String,
+    pub upload_auto: bool,
+}
+
+// Manual Debug so the key can never reach a log.
+impl std::fmt::Debug for UiPrefs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiPrefs")
+            .field("overlay", &self.overlay)
+            .field("sound", &self.sound)
+            .field("upload_host", &self.upload_host)
+            .field("upload_auto", &self.upload_auto)
+            .finish_non_exhaustive()
+    }
+}
+
+impl UiPrefs {
+    pub fn upload_configured(&self) -> bool {
+        !self.upload_host.is_empty() && !self.upload_api_key.is_empty()
+    }
 }
 
 impl Default for UiPrefs {
@@ -20,6 +44,9 @@ impl Default for UiPrefs {
             overlay: true,
             sound: true,
             sound_volume: 45,
+            upload_host: String::new(),
+            upload_api_key: String::new(),
+            upload_auto: false,
         }
     }
 }
@@ -40,6 +67,9 @@ fn parse(text: &str) -> UiPrefs {
                     .parse::<u8>()
                     .map_or(prefs.sound_volume, |v| v.min(100));
             }
+            Some(("upload_host", value)) => prefs.upload_host = value.trim().to_string(),
+            Some(("upload_api_key", value)) => prefs.upload_api_key = value.trim().to_string(),
+            Some(("upload_auto", value)) => prefs.upload_auto = value.trim() == "true",
             _ => {}
         }
     }
@@ -56,8 +86,14 @@ pub fn save(path: &Path, prefs: &UiPrefs) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
     }
     let text = format!(
-        "overlay={}\nsound={}\nsound_volume={}\n",
-        prefs.overlay, prefs.sound, prefs.sound_volume
+        "overlay={}\nsound={}\nsound_volume={}\nupload_host={}\nupload_api_key={}\nupload_auto={}\n",
+        prefs.overlay,
+        prefs.sound,
+        prefs.sound_volume,
+        // One line per value: a pasted newline must not inject other keys.
+        prefs.upload_host.replace(['\r', '\n'], ""),
+        prefs.upload_api_key.replace(['\r', '\n'], ""),
+        prefs.upload_auto
     );
     std::fs::write(path, text).map_err(|err| err.to_string())
 }
@@ -118,9 +154,31 @@ sound=false
             overlay: false,
             sound: false,
             sound_volume: 80,
+            upload_host: "https://host.example".into(),
+            upload_api_key: "mh_abc".into(),
+            upload_auto: true,
         };
         save(&path, &prefs).unwrap();
         assert_eq!(load(&path), prefs);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_file_has_upload_off_and_key_is_not_serialized_or_debugged() {
+        let old = parse(
+            "overlay=true
+sound=true
+sound_volume=30
+",
+        );
+        assert!(!old.upload_auto && !old.upload_configured());
+        let prefs = parse(
+            "upload_host=https://h.example
+upload_api_key=mh_secret
+",
+        );
+        assert!(prefs.upload_configured());
+        assert!(!serde_json::to_string(&prefs).unwrap().contains("mh_secret"));
+        assert!(!format!("{prefs:?}").contains("mh_secret"));
     }
 }

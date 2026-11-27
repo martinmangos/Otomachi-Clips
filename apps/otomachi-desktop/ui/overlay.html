@@ -23,6 +23,8 @@
       transform-origin: left; transform: scaleX(0); }
     .bar.run { animation: hold 3s linear forwards; }
     @keyframes hold { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+    .bar.busy { animation: busy 1.2s ease-in-out infinite; width: 40%; transform: none; }
+    @keyframes busy { from { margin-left: -40%; } to { margin-left: 100%; } }
     .toast.error { border-color: rgba(255, 84, 112, 0.55); }
     .toast.error .title { color: #ff8095; }
     .toast.error .bar { background: #ff5470; }
@@ -45,9 +47,15 @@
       toast.classList.toggle("error", payload.kind !== "ok");
       $("title").textContent = payload.title;
       $("detail").textContent = payload.detail;
-      bar.classList.remove("run");
-      void bar.offsetWidth; // restart the hold animation
-      bar.classList.add("run");
+      if (payload.kind === "busy") {
+        // Progress updates re-send "show": keep the indeterminate bar running.
+        bar.classList.remove("run");
+        bar.classList.add("busy");
+      } else {
+        bar.classList.remove("run", "busy");
+        void bar.offsetWidth; // restart the hold animation
+        bar.classList.add("run");
+      }
       requestAnimationFrame(() => requestAnimationFrame(() => toast.classList.add("in")));
     });
     listen("overlay-hide", () => $("toast").classList.remove("in"));

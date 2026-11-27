@@ -12,6 +12,7 @@ const state = {
   devices: [],
   activeSource: null,
   clips: [],
+  uploads: {},
   player: null,
   view: "dashboard",
   online: false,
@@ -321,6 +322,7 @@ async function refreshConnectionInfo() {
 async function refreshClips() {
   try {
     state.clips = await api("list_clips");
+    state.uploads = await api("list_uploads");
   } catch {
     state.clips = state.clips || [];
   }
@@ -359,10 +361,13 @@ function renderClipContainer(container, clips) {
     row.innerHTML = `
       <div class="clip-thumb">&#xE768;${thumbHtml(clip)}</div>
       <div class="clip-main">
-        <div class="clip-name">${esc(basename(clip.file_path))}</div>
+        <div class="clip-name">${state.uploads[clip.id] ? `<span class="ico" title="Subido">&#xE753;</span> ` : ""}${esc(basename(clip.file_path))}</div>
         <div class="clip-meta">${esc(clip.resolution)} · ${esc(clip.fps)} fps · ${esc(fmtDate(clip.created_at))}</div>
       </div>
       <div class="clip-actions">
+        ${state.uploads[clip.id]
+          ? `<button class="btn ghost small" data-copy="${esc(clip.id)}">Copiar enlace</button>`
+          : `<button class="btn ghost small" data-upload="${esc(clip.id)}">Subir</button>`}
         <button class="btn ghost small" data-reveal="${esc(clip.file_path)}">Mostrar</button>
         <button class="btn ghost small danger" data-delete="${esc(clip.id)}">Borrar</button>
       </div>
@@ -624,6 +629,10 @@ async function refreshUiPrefs() {
     $("s-sound").checked = Boolean(prefs.sound);
     $("s-volume").value = prefs.sound_volume;
     $("o-volume").value = prefs.sound_volume;
+    $("s-up-host").value = prefs.upload_host || "";
+    $("s-up-key").value = "";
+    $("s-up-key").placeholder = prefs.upload_key_set ? "•••••••• (guardada)" : "mh_…";
+    $("s-up-auto").checked = Boolean(prefs.upload_auto);
     syncSoundControls();
   } catch {
     // ignore
@@ -643,6 +652,48 @@ async function saveUiPrefs(key) {
   } catch (error) {
     fb(key, String(error), "err");
     await refreshUiPrefs();
+  }
+}
+
+async function saveUploadPrefs(key) {
+  try {
+    await api("set_upload_prefs", { host: $("s-up-host").value, apiKey: $("s-up-key").value, auto: $("s-up-auto").checked });
+    fb(key, "Guardado", "ok");
+    await refreshUiPrefs();
+  } catch (error) {
+    fb(key, String(error), "err");
+  }
+}
+
+async function testUpload() {
+  fb("up-test", "Probando…");
+  try {
+    fb("up-test", await api("test_upload", { host: $("s-up-host").value, apiKey: $("s-up-key").value }), "ok");
+  } catch (error) {
+    fb("up-test", String(error), "err");
+  }
+}
+
+/* Uploads a clip (or just copies its link when already uploaded). */
+async function uploadClip(id, button) {
+  button.disabled = true;
+  button.textContent = "Subiendo…";
+  try {
+    const info = await api("upload_clip", { id });
+    state.uploads[id] = info.url;
+    toast(`Enlace copiado: ${info.url}`, "ok");
+  } catch (error) {
+    toast(`No se pudo subir: ${error}`, "err");
+  }
+  renderClips();
+}
+
+async function copyLink(id) {
+  try {
+    await api("copy_text", { text: state.uploads[id] });
+    toast("Enlace copiado", "ok");
+  } catch (error) {
+    toast(String(error), "err");
   }
 }
 
@@ -952,6 +1003,13 @@ $("s-mic").addEventListener("change", (e) => applyPatch({ mic_enabled: e.target.
 $("s-micdev").addEventListener("change", (e) => applyPatch({ mic_device_id: e.target.value }, "micdev"));
 $("s-autostart").addEventListener("change", toggleAutostart);
 $("s-overlay").addEventListener("change", () => saveUiPrefs("overlay"));
+$("s-up-host").addEventListener("change", () => saveUploadPrefs("up-host"));
+$("s-up-key").addEventListener("change", () => saveUploadPrefs("up-key"));
+$("s-up-auto").addEventListener("change", () => saveUploadPrefs("up-auto"));
+$("btn-up-test").addEventListener("click", async () => {
+  await saveUploadPrefs("up-test");
+  testUpload();
+});
 $("s-sound").addEventListener("change", () => {
   syncSoundControls();
   saveUiPrefs("sound");
@@ -965,6 +1023,18 @@ $("confirm-ok").addEventListener("click", () => settleConfirm(true));
 $("confirm-cancel").addEventListener("click", () => settleConfirm(false));
 
 document.addEventListener("click", (event) => {
+  const upload = event.target.closest("[data-upload]");
+  if (upload) {
+    uploadClip(upload.dataset.upload, upload);
+    return;
+  }
+
+  const copy = event.target.closest("[data-copy]");
+  if (copy) {
+    copyLink(copy.dataset.copy);
+    return;
+  }
+
   const reveal = event.target.closest("[data-reveal]");
   if (reveal) {
     revealClip(reveal.dataset.reveal);

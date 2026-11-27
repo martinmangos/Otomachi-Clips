@@ -34,7 +34,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Show {
-    /// `"ok"` or `"error"`.
+    /// `"ok"`, `"error"` or `"busy"` (upload in progress).
     pub kind: &'static str,
     pub title: String,
     pub detail: String,
@@ -137,6 +137,34 @@ pub fn notify(app: &AppHandle, show: Show) {
     }
 }
 
+/// Upload in progress: stays up (no hide timer) until `show_result` replaces it.
+pub fn show_busy(app: &AppHandle, percent: u8) {
+    let state = app.state::<AppState>();
+    if prefs::load(&prefs::path_for(&state.config_path)).overlay {
+        let detail = if percent == 0 {
+            "Preparando…".to_string()
+        } else {
+            format!("{percent} %")
+        };
+        display(
+            app,
+            Show {
+                kind: "busy",
+                title: "Subiendo…".to_string(),
+                detail,
+            },
+        );
+    }
+}
+
+/// Final notice of an upload (no sound: the save voice already played).
+pub fn show_result(app: &AppHandle, show: Show) {
+    let state = app.state::<AppState>();
+    if prefs::load(&prefs::path_for(&state.config_path)).overlay {
+        display(app, show);
+    }
+}
+
 fn display(app: &AppHandle, show: Show) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
@@ -154,6 +182,9 @@ fn display(app: &AppHandle, show: Show) {
     set_visible(&window, true);
     // The page plays "in" only if the card is not already in; a repeat just restarts the hold.
     let _ = app.emit_to(LABEL, "overlay-show", &show);
+    if show.kind == "busy" {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SHOW_FOR).await;

@@ -211,6 +211,26 @@ try{navigator.userAgentData.getHighEntropyValues(["platformVersion"]).then(funct
         </article>
 
         <article class="card settings">
+          <h2>Subida</h2>
+          <div class="row">
+            <label class="row-label" for="s-up-host">Host<small>Tu Media Host, p. ej. https://tu-host.example</small></label>
+            <div class="row-ctl"><input type="text" id="s-up-host" placeholder="https://tu-host.example" autocomplete="off" spellcheck="false" /><span class="fb" id="fb-up-host" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-up-key">Clave de API<small>Se guarda solo en este equipo.</small></label>
+            <div class="row-ctl"><input type="password" id="s-up-key" autocomplete="off" spellcheck="false" /><span class="fb" id="fb-up-key" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label" for="s-up-auto">Subir automáticamente<small>Sube cada clip al guardarlo y copia el enlace.</small></label>
+            <div class="row-ctl"><input type="checkbox" role="switch" class="switch" id="s-up-auto" /><span class="fb" id="fb-up-auto" aria-live="polite"></span></div>
+          </div>
+          <div class="row">
+            <label class="row-label">Conexión</label>
+            <div class="row-ctl"><button class="btn small" type="button" id="btn-up-test">Probar conexión</button><span class="fb" id="fb-up-test" aria-live="polite"></span></div>
+          </div>
+        </article>
+
+        <article class="card settings">
           <h2>Motor</h2>
           <div class="kv"><span>Estado</span><strong id="info-state">—</strong></div>
           <div class="kv"><span>Conexión</span><code id="info-pipe">—</code></div>

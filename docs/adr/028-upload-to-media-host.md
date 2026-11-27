@@ -1,0 +1,20 @@
+# ADR-028: Subida de clips a un Media Host propio
+
+Estado: aceptado e implementado.
+
+## Contexto
+El usuario quiere compartir un clip con un enlace de incrustación sin salir de la app. Tiene un Media Host propio con API HTTP (clave de API, subida multipart, `GET /api/v1/me`).
+
+## Decisión
+- Todo en el escritorio (`apps/otomachi-desktop/src/upload.rs`); el motor, el IPC y `clips.db` no cambian.
+- Ajustes en `ui-prefs.txt` (parseo retrocompatible): `upload_host` (vacío por defecto, sin dominio fijo en el código), `upload_api_key` (solo en ese fichero local; no se serializa hacia la UI, que solo sabe si hay una guardada; `Debug` no la imprime) y `upload_auto` (false).
+- Subida: `POST {host}/api/v1/upload`, cabecera `X-API-Key`, multipart con el `.mp4` en streaming desde disco (`file`), tiempo máximo de 1 h. Una subida a la vez (cola con mutex). Los errores de la API (`{"error": ...}`, 413, cuota, 429) se muestran con su texto.
+- Enlace: como `linkBaseFor` del panel: `https://<subdominio>.<dominio>` si `/api/v1/me` trae subdominio, si no el host; más la ruta `url` de la respuesta. `/me` se pide una vez por host/clave y se cachea.
+- Resultado en `<nombre>.upload.json` junto al clip (`url`, `id`, `deleteToken`, `host`, `uploadedAt`). Se borra al borrar el clip; el fichero remoto se conserva.
+- Disparadores: `upload_auto` tras el guardado detectado por el sondeo de la bandeja (el mismo del aviso y la voz), y botón "Subir"/"Copiar enlace" por fila. El enlace se copia con `clip.exe` (sin plugin ni `unsafe`).
+- Aviso: estado `busy` ("Subiendo…", barra indeterminada y porcentaje, sin temporizador de cierre) y después "Enlace copiado" o "No se pudo subir" con el motivo.
+
+## Consecuencias
+- Nueva dependencia `reqwest` con `rustls` (sin OpenSSL; compila `aws-lc-sys`, tarda más la primera vez).
+- La clave queda en texto plano en `%APPDATA%\OtomachiClips\ui-prefs.txt` (permisos del perfil del usuario).
+- El token de borrado queda en el `.upload.json`; no hay "borrar remoto" desde la app.

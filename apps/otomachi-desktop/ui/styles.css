@@ -243,7 +243,7 @@ code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; user-
 .btn.hotkey.capturing { border-color: var(--accent); border-bottom: 2px solid var(--accent); color: var(--accent); }
 
 /* ComboBox / NumberBox */
-.row-ctl select, .row-ctl input[type="number"] {
+.row-ctl select, .row-ctl input[type="number"], .row-ctl input[type="text"], .row-ctl input[type="password"] {
   min-width: 200px;
   max-width: 300px;
   height: 32px;
@@ -262,9 +262,10 @@ code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; user-
   background-repeat: no-repeat;
   background-position: right 11px center;
 }
-.row-ctl select:hover:not(:disabled), .row-ctl input[type="number"]:hover { background-color: var(--ctl-hover); }
-.row-ctl input[type="number"] { padding-right: 11px; background: var(--input); }
-.row-ctl input[type="number"]:focus { border-bottom: 2px solid var(--accent); background: #1e1e1e; }
+.row-ctl select:hover:not(:disabled), .row-ctl input[type="number"]:hover, .row-ctl input[type="text"]:hover, .row-ctl input[type="password"]:hover { background-color: var(--ctl-hover); }
+.row-ctl input[type="number"], .row-ctl input[type="text"], .row-ctl input[type="password"] { padding-right: 11px; background: var(--input); }
+.row-ctl input[type="text"], .row-ctl input[type="password"] { min-width: 260px; }
+.row-ctl input[type="number"]:focus, .row-ctl input[type="text"]:focus, .row-ctl input[type="password"]:focus { border-bottom: 2px solid var(--accent); background: #1e1e1e; }
 .row-ctl select:disabled { color: var(--text-disabled); border-bottom-color: var(--ctl-stroke); }
 select option { background: var(--flyout); color: var(--text); }
 

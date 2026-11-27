@@ -354,3 +354,7 @@ Bugs resueltos:
 
 ## Aviso pulido estilo Windows 11 (ADR-024 addendum, 2026-11-26)
 - Overlay con fundido + deslizamiento (200/250 ms) hecho en CSS, tarjeta oscura con avatar, "Últimos N s · X fps", variante de error roja y barra de progreso de 3 s; Rust solo muestra/oculta la ventana y emite `overlay-show`/`overlay-hide`. Verificado con capturas reales (entrada, espera, salida, error); fondo transparente sin rectángulo. Sin verificar: multi-monitor con DPI distinto.
+
+## Subida a Media Host (ADR-028, 2026-11-26)
+- Ajustes "Subida" (host, clave, subida automática, "Probar conexión"), botón "Subir"/"Copiar enlace" en la biblioteca y en Últimos clips, aviso "Subiendo…" / "Enlace copiado" / "No se pudo subir". Resultado en `<clip>.upload.json`, que se borra con el clip. Tests: prefs (incl. ficheros viejos y clave no serializada), base de enlaces con y sin subdominio, subida contra un servidor HTTP local (éxito, 413, 401) y sidecar.
+- Sin hacer: borrar el fichero remoto desde la app, borrar la clave guardada sin sobrescribirla, reintentos automáticos.
