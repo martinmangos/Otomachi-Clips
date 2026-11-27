@@ -62,6 +62,12 @@ pub struct StreamInfo {
     pub backend: String,
     /// True when `backend` is a hardware MFT; false means the CPU encoder.
     pub hardware: bool,
+    /// GPU the hardware encoder runs on, when known.
+    pub adapter: Option<String>,
+    /// Frames reach the encoder through the GPU path (no CPU readback).
+    pub gpu_path: bool,
+    /// Human description of the capture target ("Pantalla 1 — LG", "game.exe — title").
+    pub target: Option<String>,
 }
 
 /// Decides whether a freshly created encoder may be used (spec §8: never fall
@@ -512,6 +518,24 @@ pub fn plan_encoder(id: &str, available: &[String]) -> (EncoderPlan, Option<Stri
     }
 }
 
+/// A chosen (non-auto) encoder that failed to start must not stop recording:
+/// returns the warning to show when the session should retry with automatic
+/// selection. The saved choice is untouched, so it is tried again next start.
+#[must_use]
+pub fn auto_fallback_warning(encoder: &str, err: &OtomachiError) -> Option<String> {
+    if encoder == "auto" || !matches!(err, OtomachiError::Unsupported(_)) {
+        return None;
+    }
+    let who = if encoder.starts_with("nvenc:") {
+        "NVENC por Media Foundation".to_string()
+    } else {
+        "El codificador elegido".to_string()
+    };
+    Some(format!(
+        "{who} no disponible en este equipo ({err}); usando Automático."
+    ))
+}
+
 /// Longest the thread waits for a fresh frame before repeating the last one.
 #[must_use]
 pub fn repeat_timeout(fps: u32) -> Duration {
@@ -653,12 +677,7 @@ mod win {
         for m in enumerate_monitors()? {
             out.push(CaptureSourceInfo {
                 id: format!("monitor:{}", m.id),
-                name: format!(
-                    "{}{} ({})",
-                    if m.primary { "Primary " } else { "" },
-                    m.name,
-                    m.id
-                ),
+                name: m.label(),
                 kind: SourceKind::Monitor,
                 resolution: Some((m.width, m.height)),
             });
@@ -681,6 +700,51 @@ mod win {
             });
         }
         Ok(out)
+    }
+
+    /// Capture target for the status line: monitor label, or `exe — window title`.
+    fn describe_target(source: &CaptureSource) -> Option<String> {
+        match source {
+            CaptureSource::Monitor { id, .. } => enumerate_monitors()
+                .ok()?
+                .into_iter()
+                .find(|m| m.id == *id)
+                .map(|m| m.title()),
+            CaptureSource::Application { pid } => {
+                let exe = otomachi_capture_win::exe_name_of_pid(*pid)?;
+                let title = enumerate_windows()
+                    .ok()?
+                    .into_iter()
+                    .find(|w| w.pid == *pid)
+                    .map(|w| w.title);
+                Some(title.map_or(exe.clone(), |t| format!("{exe} — {t}")))
+            }
+            CaptureSource::Window { name } => Some(name.clone()),
+        }
+    }
+
+    /// GPU a hardware encoder runs on, looked up in the MFT list by backend name
+    /// (and by LUID when the user picked one).
+    fn encoder_adapter(
+        codec: otomachi_common::Codec,
+        backend: &str,
+        hardware: bool,
+        choice: EncoderChoice,
+    ) -> Option<String> {
+        if !hardware {
+            return None;
+        }
+        list_video_encoders(codec)
+            .ok()?
+            .into_iter()
+            .filter(|e| e.hardware && e.name == backend)
+            .find(|e| match choice {
+                EncoderChoice::Hardware { luid } => {
+                    e.adapter_luid == Some(luid) || e.aliases.contains(&luid)
+                }
+                _ => true,
+            })
+            .and_then(|e| e.adapter_name)
     }
 
     /// Resolves a [`DynamicSource`] to `Application { pid }`. `Auto` without a
@@ -866,7 +930,22 @@ mod win {
             .name("otomachi-pipeline".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&config, &sink, &t_stop, &t_paused, &t_stats)
+                    let first = run(&config, &sink, &t_stop, &t_paused, &t_stats);
+                    match first {
+                        Err(e) => match super::auto_fallback_warning(&config.encoder, &e) {
+                            Some(message) => {
+                                warn!("{message}");
+                                let _ = send(&sink, PipelineEvent::Warning(message), &t_stop);
+                                let auto = PipelineConfig {
+                                    encoder: "auto".into(),
+                                    ..config.clone()
+                                };
+                                run(&auto, &sink, &t_stop, &t_paused, &t_stats)
+                            }
+                            None => Err(e),
+                        },
+                        ok => ok,
+                    }
                 }));
                 let failure = match outcome {
                     Ok(Ok(())) => None,
@@ -1192,6 +1271,7 @@ mod win {
         }
         rt.block_on(capture.start())?;
         info!(source = ?config.source, fps = config.fps, encoder = %config.encoder, "pipeline started");
+        let target = describe_target(&config.source);
 
         let mut pacer = FramePacer::new(config.fps);
         let interval_ns = pacer.interval_ns();
@@ -1426,6 +1506,14 @@ mod win {
                         codec_config: None,
                         backend: enc.backend_name().to_string(),
                         hardware: enc.is_hardware(),
+                        adapter: encoder_adapter(
+                            config.codec,
+                            enc.backend_name(),
+                            enc.is_hardware(),
+                            choice,
+                        ),
+                        gpu_path: capture.gpu_frames() && enc.gpu_active(),
+                        target: target.clone(),
                     };
                     pending_stream = Some(info);
                     encoder = Some(enc);
@@ -1516,6 +1604,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_explicit_encoder_falls_back_to_auto_once() {
+        let unsupported = OtomachiError::Unsupported("encoder is not available".into());
+        let w = auto_fallback_warning("nvenc:h264:0000000000017576", &unsupported).unwrap();
+        assert!(w.contains("NVENC por Media Foundation") && w.contains("Automático"));
+        assert!(auto_fallback_warning("amd:h264:00000000000000cd", &unsupported).is_some());
+        // Auto has nothing to fall back to, and other errors keep the normal recovery.
+        assert!(auto_fallback_warning("auto", &unsupported).is_none());
+        assert!(
+            auto_fallback_warning("nvenc:h264:01", &OtomachiError::Capture("x".into())).is_none()
+        );
+    }
 
     #[test]
     fn plan_encoder_resolves_and_falls_back_when_missing() {

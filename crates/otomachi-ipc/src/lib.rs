@@ -242,6 +242,15 @@ pub struct EngineStatus {
     /// be opened); cleared when the pipeline restarts. Not an error state.
     #[serde(default)]
     pub warning: Option<String>,
+    /// GPU the active hardware encoder runs on (`None` for software or until a stream starts).
+    #[serde(default)]
+    pub encoder_adapter: Option<String>,
+    /// True when frames reach the encoder through the GPU path.
+    #[serde(default)]
+    pub gpu_path: Option<bool>,
+    /// What is being captured right now ("Pantalla 1 — LG", "game.exe — title").
+    #[serde(default)]
+    pub capture_target: Option<String>,
 }
 
 /// Engine configuration parameters.
@@ -592,6 +601,9 @@ mod tests {
             }),
             last_save_error: Some("replay buffer is empty".to_string()),
             warning: Some("microphone unavailable".to_string()),
+            encoder_adapter: Some("AMD Radeon(TM) Graphics".to_string()),
+            gpu_path: Some(true),
+            capture_target: Some("Pantalla 1 — LG".to_string()),
         };
         let json = serde_json::to_string(&status).unwrap();
         let restored: EngineStatus = serde_json::from_str(&json).unwrap();
@@ -612,6 +624,9 @@ mod tests {
         assert_eq!(status.last_clip, None);
         assert_eq!(status.last_save_error, None);
         assert_eq!(status.warning, None);
+        assert_eq!(status.encoder_adapter, None);
+        assert_eq!(status.gpu_path, None);
+        assert_eq!(status.capture_target, None);
     }
 
     #[test]

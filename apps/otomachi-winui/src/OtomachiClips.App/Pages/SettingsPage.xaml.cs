@@ -187,7 +187,8 @@ public sealed partial class SettingsPage : Page
             ShowWindows.IsOn = true;
         }
 
-        static string Label(CaptureSource s) => s.Resolution is [var w, var h] ? $"{s.Name} · {w}×{h}" : s.Name;
+        // Monitor names already carry the resolution and refresh rate (engine-side label).
+        static string Label(CaptureSource s) => s.Name;
 
         var options = Monitor.Sources.Where(s => s.Kind == "Monitor").Select(s => (s.Id, Label(s))).ToList();
         options.Add((Format.AutoSourceId, "Juego automático"));

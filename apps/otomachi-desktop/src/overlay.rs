@@ -236,6 +236,9 @@ mod tests {
             codec: None,
             hotkey: String::new(),
             hotkey_registered: true,
+            encoder_adapter: None,
+            gpu_path: None,
+            capture_target: None,
             clips_saved: saved,
             last_clip: Some(LastClip {
                 id: "a".into(),

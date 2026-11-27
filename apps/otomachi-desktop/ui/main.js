@@ -162,6 +162,7 @@ function renderStatus(status) {
   state.status = status;
   renderDashboard();
   $("info-state").textContent = STATE_LABELS[status.state] || status.state;
+  renderInUse();
   updateEnabled();
 
   // A clip saved by the hotkey or the tray: refresh the lists.
@@ -411,6 +412,7 @@ function renderSettings() {
   $("s-resolution").value = config.output_resolution || "native";
   renderCodecSelect();
   renderScreenSelect();
+  renderInUse();
 
   $("s-sysaudio").checked = Boolean(config.system_audio_enabled);
   $("s-mic").checked = Boolean(config.mic_enabled);
@@ -451,6 +453,29 @@ function renderCodecSelect() {
   select.value = current;
 }
 
+/* "Hardware (AMD, H.264) — AMD Radeon(TM) Graphics · ruta GPU"; pure, so it is testable. */
+function inUseEncoder(status, encoders) {
+  if (!status?.encoder) return "—";
+  const entry = encoders.find((e) => e.name === status.encoder && e.hardware === Boolean(status.encoder_hardware));
+  const codec = status.codec || "h264";
+  const base = entry ? encoderLabel(entry) : encoderLabel({ codec, hardware: Boolean(status.encoder_hardware), name: status.encoder, vendor: "" });
+  if (!status.encoder_hardware) return base;
+  const gpu = status.encoder_adapter ? ` — ${status.encoder_adapter}` : "";
+  return `${base}${gpu}${status.gpu_path == null ? "" : status.gpu_path ? " · ruta GPU" : " · ruta CPU"}`;
+}
+
+/* "Pantalla 1 — LG" or "game.exe — title"; "—" when nothing is being captured. */
+function inUseTarget(status) {
+  return status?.encoder && status.capture_target ? status.capture_target : "—";
+}
+
+function renderInUse() {
+  const status = state.status;
+  const warning = status?.warning && /video encoder/i.test(status.warning) ? ` ⚠ ${status.warning}` : "";
+  $("inuse-codec").textContent = `En uso: ${inUseEncoder(status, state.encoders)}${warning}`;
+  $("inuse-screen").textContent = `En uso: ${inUseTarget(status)}`;
+}
+
 /* Monitors first; windows only on request (or when one is already the source). */
 function renderScreenSelect() {
   const select = $("s-screen");
@@ -467,7 +492,8 @@ function renderScreenSelect() {
     for (const item of items) {
       const option = document.createElement("option");
       option.value = item.id;
-      option.textContent = item.resolution ? `${item.name} · ${item.resolution[0]}×${item.resolution[1]}` : item.name;
+      /* Monitor names already carry the resolution and refresh rate. */
+      option.textContent = item.name;
       group.appendChild(option);
     }
     select.appendChild(group);

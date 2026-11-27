@@ -59,6 +59,9 @@ async fn named_pipe_request_response_roundtrip() {
                 last_clip: None,
                 last_save_error: None,
                 warning: None,
+                encoder_adapter: None,
+                gpu_path: None,
+                capture_target: None,
             }),
             String::new(),
         );

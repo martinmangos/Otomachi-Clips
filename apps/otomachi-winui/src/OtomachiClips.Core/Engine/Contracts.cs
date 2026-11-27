@@ -24,6 +24,9 @@ public sealed record EngineStatus
     public LastClip? LastClip { get; init; }
     public string? LastSaveError { get; init; }
     public string? Warning { get; init; }
+    public string? EncoderAdapter { get; init; }
+    public bool? GpuPath { get; init; }
+    public string? CaptureTarget { get; init; }
 }
 
 public sealed record EngineConfig

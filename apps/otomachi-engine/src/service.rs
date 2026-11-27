@@ -47,6 +47,13 @@ pub struct SavedClip {
     pub duration_seconds: f64,
 }
 
+/// Per-stream details shown in the status (see `StreamInfo`).
+struct StreamExtra {
+    adapter: Option<String>,
+    gpu_path: bool,
+    target: Option<String>,
+}
+
 /// The active capture source as reported by `GetActiveSource`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveSource {
@@ -133,6 +140,8 @@ pub struct EngineService {
     audio_config: Option<AudioTrackConfig>,
     /// Encoder of the current stream: (backend name, is hardware).
     encoder: Option<(String, bool)>,
+    /// GPU, frame path and capture target of the current stream.
+    stream_extra: Option<StreamExtra>,
     /// Reason of the last fatal error; cleared when the pipeline restarts.
     last_error: Option<String>,
     /// Automatic recovery in progress (see [`RECOVERY_BACKOFF`]).
@@ -206,6 +215,7 @@ impl EngineService {
             last_thumbnail: None,
             audio_config: None,
             encoder: None,
+            stream_extra: None,
             last_error: None,
             recovery: None,
             recovery_token: 0,
@@ -416,6 +426,7 @@ impl EngineService {
         self.codec_config = None;
         self.audio_config = None;
         self.encoder = None;
+        self.stream_extra = None;
         self.last_error = None;
         self.last_warning = None;
     }
@@ -475,6 +486,9 @@ impl EngineService {
             last_clip: self.last_clip.clone(),
             last_save_error: self.last_save_error.clone(),
             warning: self.last_warning.clone(),
+            encoder_adapter: self.stream_extra.as_ref().and_then(|s| s.adapter.clone()),
+            gpu_path: self.stream_extra.as_ref().map(|s| s.gpu_path),
+            capture_target: self.stream_extra.as_ref().and_then(|s| s.target.clone()),
         }
     }
 
@@ -711,6 +725,11 @@ impl EngineService {
                 self.codec_config = info.codec_config;
                 self.stream_codec = info.codec;
                 self.encoder = Some((info.backend, info.hardware));
+                self.stream_extra = Some(StreamExtra {
+                    adapter: info.adapter,
+                    gpu_path: info.gpu_path,
+                    target: info.target,
+                });
                 if self.state == EngineState::Recovering
                     && self.recovery.as_ref().is_some_and(|r| r.awaiting_stream)
                 {
@@ -2334,6 +2353,9 @@ mod tests {
             codec_config: None,
             backend: "test".into(),
             hardware: true,
+            adapter: Some("Test GPU".into()),
+            gpu_path: true,
+            target: Some("Pantalla 1".into()),
         }));
         assert_eq!(service.status().codec.as_deref(), Some("hevc"));
     }
@@ -2370,6 +2392,9 @@ mod tests {
             codec_config: None,
             backend: "test".into(),
             hardware: true,
+            adapter: Some("Test GPU".into()),
+            gpu_path: true,
+            target: Some("Pantalla 1".into()),
         })
     }
 
@@ -2653,10 +2678,16 @@ mod tests {
             codec_config: None,
             backend: "test".into(),
             hardware: true,
+            adapter: Some("Test GPU".into()),
+            gpu_path: true,
+            target: Some("Pantalla 1".into()),
         }));
         let status = service.status();
         assert_eq!(status.encoder.as_deref(), Some("test"));
         assert_eq!(status.encoder_hardware, Some(true));
+        assert_eq!(status.encoder_adapter.as_deref(), Some("Test GPU"));
+        assert_eq!(status.gpu_path, Some(true));
+        assert_eq!(status.capture_target.as_deref(), Some("Pantalla 1"));
         assert_eq!(
             (
                 service.active_source().width,
@@ -2781,6 +2812,9 @@ mod tests {
             codec_config: Some(codec_config),
             backend: "test".into(),
             hardware: true,
+            adapter: Some("Test GPU".into()),
+            gpu_path: true,
+            target: Some("Pantalla 1".into()),
         }));
         service.handle_pipeline_event(packet(0, false));
         service.handle_pipeline_event(packet(33_000_000, true));

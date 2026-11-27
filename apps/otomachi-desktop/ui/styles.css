@@ -267,7 +267,10 @@ code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; user-
 .row-ctl input[type="text"], .row-ctl input[type="password"] { min-width: 260px; }
 .row-ctl input[type="number"]:focus, .row-ctl input[type="text"]:focus, .row-ctl input[type="password"]:focus { border-bottom: 2px solid var(--accent); background: #1e1e1e; }
 .row-ctl select:disabled { color: var(--text-disabled); border-bottom-color: var(--ctl-stroke); }
-select option { background: var(--flyout); color: var(--text); }
+select option, select optgroup { background: var(--flyout); color: var(--text); }
+select optgroup { color: var(--text-2); font-weight: 600; font-style: normal; }
+select optgroup option { font-weight: 400; color: var(--text); }
+.row-label small.inuse { color: var(--text-3); }
 
 /* ToggleSwitch */
 .switch {

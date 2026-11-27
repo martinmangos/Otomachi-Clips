@@ -28,6 +28,12 @@ use windows::{
         SizeInt32,
     },
     Win32::{
+        Devices::Display::{
+            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+            DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+            DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
+            GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+        },
         Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
@@ -60,7 +66,7 @@ use windows::{
             GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
         },
     },
-    core::{BOOL, IInspectable, Interface, PWSTR, factory},
+    core::{BOOL, IInspectable, Interface, PCWSTR, PWSTR, factory},
 };
 
 /// D3D11 types a GPU frame consumer needs, so callers need no `windows` dependency.
@@ -128,6 +134,37 @@ pub struct DisplayInfo {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+    /// Monitor name from its EDID (e.g. "LG ULTRAGEAR"); `None` if Windows has none.
+    pub friendly_name: Option<String>,
+    /// Current refresh rate in Hz, if Windows reports one.
+    pub refresh_hz: Option<u32>,
+}
+
+impl DisplayInfo {
+    /// "Pantalla 1 — LG ULTRAGEAR" (just "Pantalla 1" without an EDID name).
+    #[must_use]
+    pub fn title(&self) -> String {
+        let mut out = format!("Pantalla {}", self.id + 1);
+        if let Some(name) = self.friendly_name.as_deref().filter(|n| !n.is_empty()) {
+            out.push_str(" — ");
+            out.push_str(name);
+        }
+        out
+    }
+
+    /// UI label: "Pantalla 1 — LG ULTRAGEAR · Principal · 1920×1080 @ 144 Hz".
+    #[must_use]
+    pub fn label(&self) -> String {
+        let mut out = self.title();
+        if self.primary {
+            out.push_str(" · Principal");
+        }
+        out.push_str(&format!(" · {}×{}", self.width, self.height));
+        if let Some(hz) = self.refresh_hz {
+            out.push_str(&format!(" @ {hz} Hz"));
+        }
+        out
+    }
 }
 
 /// Information about a visible top-level window.
@@ -177,14 +214,87 @@ fn monitor_info(handle: isize, id: u32) -> Result<DisplayInfo, OtomachiError> {
         .iter()
         .position(|&c| c == 0)
         .unwrap_or(info.szDevice.len());
+    let name = String::from_utf16_lossy(&info.szDevice[..len]);
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `szDevice` is NUL-terminated and `mode` has `dmSize` set.
+    let ok = unsafe {
+        EnumDisplaySettingsW(
+            PCWSTR(info.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
+    }
+    .as_bool();
     Ok(DisplayInfo {
         id,
-        name: String::from_utf16_lossy(&info.szDevice[..len]),
+        friendly_name: friendly_names()
+            .into_iter()
+            .find(|(g, _)| *g == name)
+            .map(|(_, f)| f),
+        // 0 and 1 mean "hardware default".
+        refresh_hz: (ok && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency),
+        name,
         width: (r.right - r.left).max(0) as u32,
         height: (r.bottom - r.top).max(0) as u32,
         // MONITORINFOF_PRIMARY == 1
         primary: info.monitorInfo.dwFlags & 1 != 0,
     })
+}
+
+/// (GDI device name, EDID friendly name) of every active monitor, via
+/// `QueryDisplayConfig`. Empty when the query fails.
+fn friendly_names() -> Vec<(String, String)> {
+    fn text(buf: &[u16]) -> String {
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..n])
+    }
+    let (mut np, mut nm) = (0u32, 0u32);
+    // SAFETY: out-pointers to locals; the buffers below are sized by the first call.
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).0 != 0 {
+            return Vec::new();
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![Default::default(); nm as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .0 != 0
+        {
+            return Vec::new();
+        }
+        paths[..np as usize]
+            .iter()
+            .filter_map(|p| {
+                let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+                src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                src.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+                src.header.adapterId = p.sourceInfo.adapterId;
+                src.header.id = p.sourceInfo.id;
+                if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+                    return None;
+                }
+                let mut dst = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+                dst.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                dst.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+                dst.header.adapterId = p.targetInfo.adapterId;
+                dst.header.id = p.targetInfo.id;
+                if DisplayConfigGetDeviceInfo(&mut dst.header) != 0 {
+                    return None;
+                }
+                let friendly = text(&dst.monitorFriendlyDeviceName);
+                (!friendly.is_empty()).then(|| (text(&src.viewGdiDeviceName), friendly))
+            })
+            .collect()
+    }
 }
 
 /// Lists connected monitors. `DisplayInfo::id` is the index in this list.
@@ -1092,6 +1202,34 @@ impl Capture for WgcCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn display(id: u32, friendly: Option<&str>, primary: bool, hz: Option<u32>) -> DisplayInfo {
+        DisplayInfo {
+            id,
+            name: format!(r"\\.\DISPLAY{}", id + 1),
+            width: 1920,
+            height: 1080,
+            primary,
+            friendly_name: friendly.map(String::from),
+            refresh_hz: hz,
+        }
+    }
+
+    #[test]
+    fn display_label_formats_friendly_name_primary_and_refresh() {
+        assert_eq!(
+            display(0, Some("LG ULTRAGEAR"), true, Some(144)).label(),
+            "Pantalla 1 — LG ULTRAGEAR · Principal · 1920×1080 @ 144 Hz"
+        );
+        assert_eq!(
+            display(1, None, false, None).label(),
+            "Pantalla 2 · 1920×1080"
+        );
+        assert_eq!(
+            display(1, Some(""), false, Some(60)).label(),
+            "Pantalla 2 · 1920×1080 @ 60 Hz"
+        );
+    }
 
     #[test]
     fn monitors_enumerate() {

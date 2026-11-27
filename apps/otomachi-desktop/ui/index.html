@@ -148,11 +148,11 @@ try{navigator.userAgentData.getHighEntropyValues(["platformVersion"]).then(funct
             </div>
           </div>
           <div class="row">
-            <label class="row-label" for="s-codec">Codificador de vídeo<small>Automático elige el mejor encoder por hardware. HEVC y AV1 necesitan la extensión de vídeo de Microsoft Store para reproducirse.</small></label>
+            <label class="row-label" for="s-codec">Codificador de vídeo<small class="inuse" id="inuse-codec" aria-live="polite">En uso: —</small><small>Automático elige el mejor encoder por hardware. HEVC y AV1 necesitan la extensión de vídeo de Microsoft Store para reproducirse.</small></label>
             <div class="row-ctl"><select id="s-codec" disabled></select><span class="fb" id="fb-codec" aria-live="polite"></span></div>
           </div>
           <div class="row">
-            <label class="row-label" for="s-screen">Pantalla</label>
+            <label class="row-label" for="s-screen">Pantalla<small class="inuse" id="inuse-screen" aria-live="polite">En uso: —</small></label>
             <div class="row-ctl"><select id="s-screen" disabled></select><span class="fb" id="fb-screen" aria-live="polite"></span></div>
           </div>
           <div class="row">
