@@ -4,8 +4,8 @@ using System.Text;
 namespace OtomachiClips.Core.Settings;
 
 /// <summary>
-/// Desktop-only preferences in <c>ui-prefs.txt</c> next to the engine config. Same format as the
-/// Tauri app, so both can be used during the migration.
+/// Desktop-only preferences in <c>ui-prefs.txt</c> next to the engine config, one
+/// <c>key=value</c> per line. The engine never reads them.
 /// </summary>
 public sealed class UiPrefs
 {

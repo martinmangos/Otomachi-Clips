@@ -18,6 +18,7 @@ public sealed class AppServices : IDisposable
         Notifier = new Notifier(Paths);
         Uploads = new Uploads(Paths, Clips, Notifier, dispatcher);
         Autostart = new Autostart(Environment.ProcessPath!);
+        Updates = new Updates();
 
         Monitor.ClipSaved += () => _ = Clips.RefreshAsync();
         // The output folder may add clips the first listing could not reach.
@@ -46,12 +47,15 @@ public sealed class AppServices : IDisposable
 
     public Autostart Autostart { get; }
 
+    public Updates Updates { get; }
+
     public void Start()
     {
         Log.Info($"pipe {Paths.PipeName}; biblioteca {Paths.DatabasePath}");
         _ = EngineLauncher.EnsureRunningAsync(Engine, AppContext.BaseDirectory);
         Monitor.Start();
         _ = Clips.RefreshAsync();
+        _ = Updates.CheckAsync();
     }
 
     /// <summary>Saves the configured replay duration. The engine does the saving and counts it.</summary>

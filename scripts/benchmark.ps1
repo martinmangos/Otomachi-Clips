@@ -77,7 +77,7 @@ if (-not $isAdmin -and -not $DryRun) {
 if (-not $Engine) { $Engine = Join-Path $repo 'target\release\otomachi-engine.exe' }
 if (-not $DryRun) {
     if (-not (Test-Path $Engine)) {
-        $alt = Get-ChildItem $PSScriptRoot, "$env:LOCALAPPDATA\Programs\OtomachiClips", "$env:ProgramFiles\OtomachiClips" -Filter 'otomachi-engine.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $alt = Get-ChildItem $PSScriptRoot, "$env:LOCALAPPDATA\OtomachiClips.Desktop\current" -Filter 'otomachi-engine.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($alt) { $Engine = $alt.FullName } else { throw "No encuentro otomachi-engine.exe. Indica -Engine <ruta> (o compila: cargo build --release -p otomachi-engine)." }
     }
     $Engine = (Resolve-Path $Engine).Path
@@ -191,8 +191,8 @@ function Invoke-PresentMon([string]$csv, [int]$secs, [scriptblock]$during = $nul
 }
 
 # ---------- Fase A: sin motor ----------
-$wasEngine = @(Get-Process -Name 'otomachi-engine', 'otomachi-desktop' -ErrorAction SilentlyContinue)
-$desktopExe = ($wasEngine | Where-Object { $_.ProcessName -eq 'otomachi-desktop' } | Select-Object -First 1).Path
+$wasEngine = @(Get-Process -Name 'otomachi-engine', 'OtomachiClips' -ErrorAction SilentlyContinue)
+$desktopExe = ($wasEngine | Where-Object { $_.ProcessName -eq 'OtomachiClips' } | Select-Object -First 1).Path
 if (-not $DryRun -and $wasEngine) {
     Write-Host "Cierro OtomachiClips durante la prueba (se reabre al final)."
     $wasEngine | Stop-Process -Force

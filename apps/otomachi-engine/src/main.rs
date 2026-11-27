@@ -15,9 +15,7 @@ use otomachi_engine::pipeline::{
 use otomachi_engine::server;
 use otomachi_engine::service::EngineService;
 use otomachi_ipc::transport::DEFAULT_PIPE_NAME;
-use otomachi_storage::{
-    default_clip_dir, default_config_path, migrate_legacy_dirs, remap_legacy_clip_dir,
-};
+use otomachi_storage::{default_clip_dir, default_config_path};
 use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
 
@@ -113,7 +111,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         message
     })?;
 
-    migrate_legacy_dirs();
     let log_path = init_logging(&args.config_path);
 
     // Priority: command line > config file > built-in defaults.
@@ -141,7 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let audio = config.system_audio_enabled && !args.no_audio;
     // `--no-autostart` wins over the config file's `replay_enabled`.
     let autostart = args.autostart && config.replay_enabled;
-    let clips_dir = config.output_dir.clone().map(remap_legacy_clip_dir);
+    let clips_dir = config.output_dir.clone();
     let allow_software = config.allow_software_encoder || args.allow_software_encoder;
     let mut service = EngineService::new(config, &output_dir)?;
     service.set_config_path(persist_path);

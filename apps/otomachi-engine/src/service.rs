@@ -1147,9 +1147,9 @@ impl EngineService {
         })
     }
 
-    /// Apply new FPS/bitrate/codec settings at runtime (the old `Reconfigure`
-    /// message). Same code path as [`Self::update_settings`], with the legacy
-    /// fps range (1..=240) instead of the UI's 30/60.
+    /// Apply new FPS/bitrate/codec settings at runtime (the `Reconfigure`
+    /// message). Same code path as [`Self::update_settings`], but any fps in
+    /// 1..=240 instead of the UI's 30/60/120.
     ///
     /// `codec` is a wire name (`h264`, `hevc`, `av1`); `None` keeps the current
     /// one. Switching to HEVC/AV1 requires a hardware encoder on this PC
@@ -1664,8 +1664,8 @@ fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// `.clip` container magic. Keeps the legacy CLIPCORE name on purpose so old clips stay readable.
-const CLIP_MAGIC: &[u8; 8] = b"CLIPCORE";
+/// `.clip` container magic.
+const CLIP_MAGIC: &[u8; 8] = b"OTOMCLIP";
 /// Current `.clip` format version (see docs/ARCHITECTURE.md).
 const CLIP_VERSION: u32 = 2;
 /// Temp suffix of a file that is still being written.
@@ -1685,7 +1685,7 @@ pub fn trim_to_first_keyframe(mut packets: Vec<CompressedPacket>) -> Vec<Compres
 /// Writes a `.clip` v2 file:
 ///
 /// ```text
-/// "CLIPCORE" | u32 version=2 | u32 packet_count
+/// "OTOMCLIP" | u32 version=2 | u32 packet_count
 /// u32 codec_config_len | codec_config bytes
 /// per packet: i64 pts_ns | u64 duration_ns | u8 is_keyframe | u32 len | data
 /// ```
@@ -2569,7 +2569,7 @@ mod tests {
         write_clip_file(&path, &packets, &[0, 0, 0, 1, 0x67]).unwrap();
         let b = std::fs::read(&path).unwrap();
 
-        assert_eq!(&b[..8], b"CLIPCORE");
+        assert_eq!(&b[..8], b"OTOMCLIP");
         assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(b[12..16].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(b[16..20].try_into().unwrap()), 5);

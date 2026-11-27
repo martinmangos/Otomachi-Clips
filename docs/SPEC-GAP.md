@@ -84,7 +84,7 @@ Leyenda: ✅ hecho · 🟡 parcial · ❌ falta.
 - ❌ Firma de código; opción de conservar clips al desinstalar.
 - ❌ Test de 30 min; `tests/integration`, `tests/performance`, `tests/hardware` vacíos.
 - ❌ Docs: `PRODUCT_SPEC.md`, `PLAN.md`, `DECISIONS.md`, `PERFORMANCE.md`, `COMPATIBILITY.md`, `CLAUDE.md`, risk register.
-- ✅ Rechazo de GPUI documentado (ADR-006), sin prototipo.
+- ✅ GPUI descartado sin prototipo; la UI es WinUI 3 (ADR-029).
 
 ## Orden sugerido
 

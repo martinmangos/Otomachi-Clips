@@ -1,17 +1,12 @@
 # ADR-029: UI de escritorio = WinUI 3 (C#, .NET 10, Native AOT)
 
 - **Fecha:** 2026-11-26
-- **Estado:** Aceptado. Sustituye a [ADR-006](006-ui-tauri2.md) cuando se complete la lista de paridad.
+- **Estado:** Aceptado. Desde el 2026-11-27 es el único dashboard del repositorio. La app aún no es pública.
 
 ## Contexto
 
-El dashboard Tauri 2 ya imita Fluent con CSS (los tokens de `styles.css` copian los del tema oscuro de WinUI 3).
-Queremos el estilo nativo real y menos consumo. El motor es otro proceso y habla por Named Pipe, así que la
-UI se puede sustituir sin tocarlo (previsto en ADR-006).
-
-Referencia medida del dashboard Tauri (release, este portátil, 20 s de muestra, motor aparte):
-8 procesos (7 de WebView2), **133 MB** de working set privado, 204 MB de bytes privados, ~0,5 s de CPU
-cada 20 s, igual con la ventana visible que en la bandeja.
+El motor es un proceso aparte y habla por Named Pipe, así que la interfaz se puede elegir sin tocarlo.
+Queremos el estilo nativo real de Windows y el menor consumo posible mientras se juega.
 
 ## Decisión
 
@@ -23,27 +18,52 @@ cada 20 s, igual con la ventana visible que en la bandeja.
 | MVVM | CommunityToolkit.Mvvm 8.4 (generadores de código, compatibles con AOT) |
 | Ajustes | `SettingsCard` de CommunityToolkit |
 | Capas | `OtomachiClips.Core` (sin XAML, con pruebas) y `OtomachiClips.App` (XAML) |
-| Motor | Sin cambios: mismo pipe y mismos mensajes JSON |
-| Biblioteca | C# lee `clips.db` (Microsoft.Data.Sqlite) y porta las reglas de borrado seguro |
-| Preferencias | Mismo `ui-prefs.txt`, para poder alternar entre ambas apps durante la transición |
-| Instalador | Velopack (por usuario, sin administrador, preparado para actualizaciones) |
+| Motor | El mismo pipe y los mismos mensajes JSON |
+| Biblioteca | C# lee `clips.db` (Microsoft.Data.Sqlite) con las mismas reglas de borrado seguro que el motor |
+| Preferencias | `ui-prefs.txt` junto a la configuración del motor (ADR-024) |
+| Instalador | Velopack (por usuario, sin administrador) |
+| Actualizaciones | Velopack sobre GitHub Releases; se instalan solo cuando el usuario lo pide |
 
 ### Biblioteca: por qué no mensajes IPC nuevos
 
-La biblioteca actual funciona **con el motor detenido** (listar, reproducir y borrar). Pedirla al motor
+La biblioteca funciona **con el motor detenido** (listar, reproducir y borrar). Pedirla al motor
 perdería eso. El precio es que dos lenguajes conocen la tabla `clips`. Se limita así:
 
 - C# nunca crea ni migra el esquema; eso sigue siendo del motor (`otomachi-storage`, ADR-025).
 - Lee columnas por nombre y rechaza un `user_version` mayor que el que conoce.
 - Solo borra ficheros con extensión de clip dentro de la carpeta de la base de datos o la de salida
-  configurada, resolviendo antes enlaces y `..`. Las pruebas de esas reglas se portan a C#.
+  configurada, resolviendo antes enlaces y `..`, con pruebas en los dos lenguajes.
 
 ## Alternativas
 
 - **Rust con `windows-reactor`:** en preview; su API puede cambiar.
 - **C++/WinRT:** tercer lenguaje y más complejidad.
-- **Seguir con Tauri:** menos trabajo, pero mantiene WebView2 y un estilo imitado.
+- **Interfaz web en un WebView:** más procesos y memoria, y un estilo imitado.
 - **Plantilla empaquetada (MSIX):** exige firma o modo desarrollador. Sin empaquetar no.
+
+## Instalador, actualizaciones y CI
+
+- `scripts/build-installer.ps1` compila el motor, publica la app con Native AOT y empaqueta con
+  Velopack (`Setup.exe`, zip portable y paquete de actualización). Instala por usuario en
+  `%LOCALAPPDATA%\OtomachiClips.Desktop`; la configuración (`%APPDATA%\OtomachiClips`) y los clips
+  quedan fuera. Antes de actualizar o desinstalar se detiene el motor. Al desinstalar, además, se
+  cierra la app que siga abierta (Velopack 1.2.161 no la detectó en la bandeja y dejaba la carpeta a
+  medias) y se quita el autoarranque.
+- Probado el 2026-11-27 en la laptop Intel: instalar en silencio, detectar y descargar 0.2.1 desde un
+  feed local, «Reiniciar y actualizar», y desinstalar con la app en la bandeja y el motor grabando
+  (sin restos de procesos, carpeta, autoarranque, accesos directos ni registro; la configuración y
+  los clips se conservan).
+- **Fuente de actualizaciones:** GitHub Releases de `martinmangos/Otomachi-Clips`, sin token (solo
+  funciona si el repo y sus releases son accesibles sin autenticación). `OTOMACHI_UPDATE_URL`
+  (carpeta o URL con el feed de Velopack) la sustituye para probar sin publicar.
+- La app busca al arrancar y descarga en segundo plano. Instalar exige pulsar «Reiniciar y
+  actualizar» en Ajustes: aplicar la actualización detiene el motor y con él el replay, así que
+  nunca ocurre solo, ni al salir.
+- Publicar es manual: `build-installer.ps1 -Version X.Y.Z` y subir `releases/` a un release de GitHub
+  (por ejemplo con `dotnet vpk upload github`).
+- **Firma:** `build-installer.ps1 -SignParams` pasa los argumentos a signtool. No hay certificado.
+- **CI:** el trabajo `winui` compila el motor, pasa las pruebas de C# (incluido el contrato con el
+  motor real) y genera el instalador.
 
 ## Notas de compilación (comprobadas)
 
@@ -57,15 +77,12 @@ perdería eso. El precio es que dos lenguajes conocen la tabla `clips`. Se limit
 
 ## Consecuencias
 
-- Desaparecen WebView2 y sus procesos. El ahorro real se mide con el mismo script al terminar; no se
-  da por supuesto.
-- El repositorio pasa a tener dos toolchains: Cargo (motor) y .NET (UI).
-- Mientras convivan, `apps/otomachi-desktop` sigue siendo la app de referencia. Se retira cuando la
-  lista de paridad (`docs/winui-parity.md`) esté verificada.
+- El repositorio tiene dos toolchains: Cargo (motor) y .NET (UI).
+- Los contratos IPC y de `clips.db` están implementados en Rust y en C#: un cambio toca los dos.
 
 ## Reglas de diseño
 
-La estructura sigue a la app Tauri: la marca vive en el panel lateral, no en la barra de título.
+La marca vive en el panel lateral, no en la barra de título.
 
 | Medida | Valor |
 |--------|-------|
@@ -91,29 +108,15 @@ Se verificó midiendo rectángulos por UI Automation a 100 % de escala, en 1200�
   la publicación por el código de salida; filtrar por `: error` los oculta y se acaba probando un
   ejecutable anterior.
 
-## Resultado medido (2026-11-26)
+## Consumo
 
-Mismo script y portátil, binarios release. Memoria privada y CPU del proceso del dashboard y sus hijos,
-sin el motor (~410-420 MB en ambos casos). Una sola pasada por escenario, muestras de 20 s.
+Reglas que salen de medir: `EngineMonitor` solo publica `Changed` si el estado cambió y la ventana
+está visible; no se reasigna `Style` si es el mismo; la barra del búfer avanza de 5 en 5, porque cada
+cambio de un `ProgressBar` se anima. La primera versión sin esas reglas gastaba 4,89 s de CPU cada
+20 s con la ventana visible.
 
-| Medida | Tauri | WinUI 3 |
-|--------|-------|---------|
-| Procesos | 8 | 1 |
-| Working set privado | 133 MB | 65 MB |
-| Bytes privados | 204 MB | 88 MB |
-| CPU en la bandeja | 0,42 s | 0,02 s |
-| CPU visible, búfer llenándose | 0,52 s | 0,56 s |
-| CPU visible, búfer lleno | no medido aparte | 0,09 s |
+Medido el 2026-11-27 en la laptop Intel (i5-1335U, release, sin el motor, mediana de 3 muestras de
+20 s): 1 proceso, 66 MB de working set privado, 91 MB de bytes privados, 0,05 s de CPU visible y
+0,03 s en la bandeja.
 
-La primera versión WinUI gastaba 4,89 s de CPU visible y 102 MB: reasignaba estilos y redibujaba en cada
-sondeo. Reglas que quedan:
-
-- `EngineMonitor` solo publica `Changed` si el estado cambió y la ventana está visible.
-- No reasignar `Style` si es el mismo.
-- La barra del búfer avanza de 5 en 5: cada cambio de un `ProgressBar` se anima.
-
-Tras el rediseño (perfil en tramos de 10 s): 0,00-0,05 s en reposo con el búfer lleno, ~0,3 s mientras se
-llena y 87-89 MB de bytes privados. Usando la ventana con el ratón sube (hasta ~4,5 s por tramo y
-~120 MB): una medida con la ventana en uso no sirve para comparar el reposo.
-
-Tamaños: carpeta publicada ~91 MB (sin `.pdb`), portable 38,6 MB, instalador 46 MB.
+Tamaños: carpeta publicada ~90 MB (sin `.pdb`), portable ~39 MB, instalador ~46 MB.

@@ -36,17 +36,9 @@
 - Limitación: "Audio por proceso" requiere Windows 10 1709+ y permisos de privacidad.
 - Decisión: WASAPI loopback como base; audio por proceso en etapa 2.
 
-## 4. UI: GPUI vs Tauri 2 vs WinUI 3
+## 4. UI
 
-| Framework | Lenguaje | Rendimiento | Windows nativo | Madurez |
-|-----------|----------|-------------|----------------|---------|
-| GPUI (Zed) | Rust | Muy alto (GPU-accelerated) | Sí (preview, mejorando) | Pre-1.0 |
-| Tauri 2 | Rust + WebView2 | Alto | Sí (maduro) | 2.x estable |
-| WinUI 3 | C#/Rust interop | Medio | Nativo | Estable |
-
-**Decisión provisional:** GPUI como candidata principal; validar compilación y DPI en Windows antes de construir toda la UI.  
-**Prueba necesaria:** Compilar un "Hello Window" con GPUI en Rust stable actual, verificar escalado 125%/150%.
-
+**Decisión:** WinUI 3 con C# y Native AOT (ver `docs/adr/029-ui-winui3.md`).
 ## 5. Persistencia: SQLite vs TOML/JSON
 
 - SQLite para metadatos y clips indexados (mejor para búsquedas y migraciones).
@@ -56,7 +48,6 @@
 
 | Riesgo | Probabilidad | Impacto | Mitigación |
 |--------|-------------|---------|------------|
-| GPUI cambios incompatibles pre-1.0 | Media | Alto | Fijar commit/version; evaluar Tauri 2 como fallback |
 | MFT usa software encoding silenciosamente | Media | Medio | Verificar D3D11Interop disponible y activo |
 | Transferencia iGPU→dGPU costosa | Alta (híbridos) | Medio | Medir; documentar; permitir selección de adaptador |
 | Fullscreen exclusive con WGC | Baja | Alto | DXGI Duplication como fallback comprobado |

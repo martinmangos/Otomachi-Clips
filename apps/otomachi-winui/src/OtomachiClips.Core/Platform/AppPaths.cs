@@ -1,7 +1,7 @@
 namespace OtomachiClips.Core.Platform;
 
 /// <summary>
-/// Where things live, with the same defaults and environment overrides as the engine and the Tauri app.
+/// Where things live, with the same defaults and environment overrides as the engine.
 /// </summary>
 public sealed record AppPaths(string PipeName, string DatabasePath, string ConfigPath)
 {
@@ -27,35 +27,5 @@ public sealed record AppPaths(string PipeName, string DatabasePath, string Confi
             Or("OTOMACHI_PIPE", Engine.EngineClient.DefaultPipeName),
             Path.GetFullPath(Or("OTOMACHI_DB", Path.Combine(DefaultClipDir, "clips.db"))),
             Path.GetFullPath(Or("OTOMACHI_CONFIG", Path.Combine(RoamingDir, "OtomachiClips", "config.toml"))));
-    }
-
-    /// <summary>
-    /// Renames the pre-rename <c>ClipCore</c> folders. Never copies or deletes; the engine rewrites
-    /// the paths stored in the database.
-    /// </summary>
-    public static void MigrateLegacyDirs() => MigrateDirs(
-    [
-        (Path.Combine(RoamingDir, "ClipCore"), Path.Combine(RoamingDir, "OtomachiClips")),
-        (Path.Combine(Path.GetDirectoryName(DefaultClipDir)!, "ClipCore"), DefaultClipDir),
-    ]);
-
-    internal static void MigrateDirs(IEnumerable<(string Old, string New)> pairs)
-    {
-        foreach (var (old, renamed) in pairs)
-        {
-            if (!Directory.Exists(old) || Directory.Exists(renamed))
-            {
-                continue;
-            }
-
-            try
-            {
-                Directory.Move(old, renamed);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                Log.Warn($"no se pudo mover {old} a {renamed}: {e.Message}");
-            }
-        }
     }
 }

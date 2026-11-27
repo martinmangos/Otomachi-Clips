@@ -5,7 +5,7 @@
 
 ## Contexto
 
-`Ctrl+Shift+F9` vivía en el WebView del dashboard: solo funcionaba con esa ventana enfocada. El caso de uso (guardar una jugada con el juego a pantalla completa) queda excluido. Además, el motor sobrevive al cierre de la UI, así que el atajo debe depender del motor y no del dashboard.
+Un atajo dentro del dashboard solo funciona con esa ventana enfocada. El caso de uso (guardar una jugada con el juego a pantalla completa) queda excluido. Además, el motor sobrevive al cierre de la UI, así que el atajo debe depender del motor y no del dashboard.
 
 ## Decisión
 
@@ -14,7 +14,7 @@
 3. **Acción:** cada pulsación llama a `save_replay("hotkey", replay_duration_seconds)` del mismo `EngineService` que usa IPC. Debounce de 1 s y sonido `MB_OK` tras guardar con éxito.
 4. **Fallo no fatal:** si la combinación es inválida o ya está registrada (por otra aplicación o por otro registro), se emite `warn!` con el motivo y el motor sigue sin hotkey.
 5. **Parada limpia:** `PostThreadMessageW(WM_QUIT)` y `join` al soltar el handle en el apagado.
-6. **Un solo disparador:** se elimina el atajo del WebView; así una pulsación con el dashboard enfocado no guarda dos veces.
+6. **Un solo disparador:** el dashboard no tiene atajo propio; así una pulsación con el dashboard enfocado no guarda dos veces.
 7. **Sin cambios de protocolo:** el combo no viaja por IPC. La UI muestra el valor por defecto como texto fijo.
 
 ## Consecuencias
@@ -28,5 +28,5 @@
 
 - **Ventana `HWND_MESSAGE` con `RegisterHotKey(hwnd)`:** funciona igual, con más código (clase de ventana y WndProc). Una cola de hilo propia basta.
 - **Hook de bajo nivel (`WH_KEYBOARD_LL`):** ve todas las teclas, añade latencia y es intrusivo con anti-cheat. Excesivo para una combinación.
-- **Atajo en Tauri (`tauri-plugin-global-shortcut`) o en el dashboard:** exige la UI abierta, contrario al requisito.
+- **Atajo en el dashboard:** exige la UI abierta, contrario al requisito.
 - **Combinaciones sin modificador:** se rechazan para no capturar teclas globales de uso normal.

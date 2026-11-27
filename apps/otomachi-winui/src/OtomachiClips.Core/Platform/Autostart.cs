@@ -13,7 +13,6 @@ public sealed class Autostart(string executable, string valueName = Autostart.De
     public const string BackgroundArgument = "--background";
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string LegacyValueName = "ClipCore";
 
     private string Command => $"\"{executable}\" {BackgroundArgument}";
 
@@ -39,18 +38,5 @@ public sealed class Autostart(string executable, string valueName = Autostart.De
         {
             key.DeleteValue(valueName, throwOnMissingValue: false);
         }
-    }
-
-    /// <summary>Moves the pre-rename <c>ClipCore</c> value. The new one is written before the old one goes.</summary>
-    public void MigrateLegacy()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
-        if (key?.GetValue(LegacyValueName) is null)
-        {
-            return;
-        }
-
-        SetEnabled(true);
-        key.DeleteValue(LegacyValueName, throwOnMissingValue: false);
     }
 }

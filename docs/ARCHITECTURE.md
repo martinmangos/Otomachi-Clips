@@ -8,17 +8,17 @@
 
 ```
 ┌──────────────────────────┐        Named Pipes (IPC)        ┌──────────────────────────┐
-│  otomachi-desktop        │ ◄─────────────────────────────► │  otomachi-engine         │
-│  Tauri 2 + WebView2      │                                 │  EngineService           │
-│  Dashboard, Library,     │                                 │  Capture → Encode →      │
-│  Settings                │                                 │  ReplayBuffer → Storage  │
+│  OtomachiClips           │ ◄─────────────────────────────► │  otomachi-engine         │
+│  WinUI 3 (C#, AOT)       │                                 │  EngineService           │
+│  Inicio, Clips, Ajustes, │                                 │  Capture → Encode →      │
+│  bandeja y aviso         │                                 │  ReplayBuffer → Storage  │
 └──────────────────────────┘                                 └──────────────────────────┘
 ```
 
 Dos procesos independientes:
 
 - **`otomachi-engine`** — dueño de la captura, el buffer y la persistencia. Sobrevive al cierre de la UI.
-- **`otomachi-desktop`** — dashboard Tauri 2. No captura ni escribe clips; solo habla con el motor por IPC y lee metadatos de SQLite.
+- **`OtomachiClips`** (`apps/otomachi-winui`) — el dashboard. No captura ni escribe clips; habla con el motor por IPC y lee `clips.db`.
 
 ## Carga de crates
 
@@ -41,7 +41,7 @@ otomachi-test-support  ← mocks y fixtures
 Aplicaciones:
 
 - `otomachi-engine` — binario + librería (`service`, `server`).
-- `otomachi-desktop` — binario Tauri 2 + UI estática.
+- `apps/otomachi-winui` — dashboard en C#: `OtomachiClips.Core` (sin XAML) y `OtomachiClips.App`.
 
 ## Reglas de dependencia
 
@@ -235,7 +235,7 @@ Contenedor binario propio, Little Endian:
 
 | Campo | Tipo | Descripcion |
 |-------|------|-------------|
-| Magic | 8 bytes | `CLIPCORE` (legacy name kept on purpose) |
+| Magic | 8 bytes | `OTOMCLIP` |
 | Version | `u32` | `2` |
 | `packet_count` | `u32` | numero de paquetes |
 | `codec_config_len` | `u32` | bytes de configuracion del codec (0 si no hay) |
@@ -249,20 +249,18 @@ Contenedor binario propio, Little Endian:
 
 Cambios respecto a v1: version `2` y el bloque `[u32 len][codec_config]` justo tras el header. El primer paquete siempre es keyframe (el guardado recorta el snapshot hasta el primer keyframe, ADR-008).
 
-Hasta M2 (inclusive) el modo real escribía además un `.h264` Annex-B. Se ha retirado: el `.mp4` lo sustituye (ADR-010). Los clips `.h264` antiguos siguen siendo borrables (ver "Borrado" más abajo).
-
 ## Borrado de clips
 
 `StorageManager::delete_clip_and_files(id)` (`otomachi-storage`) borra el clip completo:
 
-- Ficheros: el `file_path` del clip y sus hermanos con el mismo nombre base y extensión `.mp4`, `.clip` o `.h264`. Los que no existen no son error.
+- Ficheros: el `file_path` del clip y sus hermanos con el mismo nombre base y extensión `.mp4`, `.clip` o `.jpg` (miniatura). Los que no existen no son error.
 - Fila: se borra `clips` al final; si un fichero existe pero no se puede borrar (p. ej. abierto), se devuelve error y la fila se conserva para reintentar.
 - Límite de seguridad: solo se borran ficheros que resuelven dentro del **directorio de clips**, que es el directorio que contiene `clips.db`. Rutas absolutas o relativas (`..`) que salgan de ese directorio se respetan: no se borran y aparecen en `RemovedClipFiles::skipped_outside`. La base de datos nunca es candidata (no tiene extensión de clip).
 - `delete_clip(id)` sigue existiendo y borra solo la fila (API de bajo nivel).
 
 ## Timestamps (pipeline real)
 
-**Decisión: el stream es CFR.** Cada frame que entra al encoder recibe `pts = slot * 1e9 / fps` (ns, `CfrClock` en `pipeline.rs`), donde `slot` es la posición de la rejilla más cercana al instante real de captura, forzada a ser estrictamente mayor que la anterior. La duración es un intervalo (`1e9/fps`). Solo un parón real deja un hueco, siempre de frames enteros. El `FramePacer` y la repetición del último frame con fuente inactiva ya mantenían el ritmo medio; `CfrClock` elimina el jitter.
+**Decisión: el stream es CFR.** Cada frame que entra al encoder recibe `pts = slot * 1e9 / fps` (ns, `CfrClock` en `pipeline.rs`), donde `slot` es la posición de la rejilla más cercana al instante real de captura, forzada a ser estrictamente mayor que la anterior. La duración es un intervalo (`1e9/fps`). Solo un parón real deja un hueco, siempre de frames enteros. El `FramePacer` mantiene el ritmo: repite el último frame con la fuente quieta y, antes de aceptar un frame, rellena con el anterior los huecos que ese frame saltaría (ADR-030); `CfrClock` elimina el jitter. En H.264 y HEVC los paquetes se copian del encoder sin el relleno de ceros del control de tasa constante (ADR-030).
 
 Causa del bug original (medida, release 1920x1080, 60 fps): los PTS eran los instantes reales de WGC (el pacer acepta frames hasta medio intervalo antes), así que los deltas de `stts` iban de ~595 a ~2414 ticks de 90 kHz (CFR sería 1500). `ffprobe` daba `r_frame_rate=120/1`, `avg_frame_rate=630000/10529` y el muxer null de ffmpeg emitía 39 avisos "non monotonically increasing dts" porque, al cuantizar a su rejilla, dos muestras caían en el mismo dts. Los PTS que devuelve el MFT async coinciden con los de entrada (SampleTime en unidades de 100 ns, ±100 ns), por lo que no eran la causa.
 
@@ -302,25 +300,20 @@ created_at INTEGER
 
 `StorageManager` abre una conexión por operación dentro de `spawn_blocking`, así que es seguro usarlo desde el motor y desde la UI. `list_clips()` ordena por `created_at DESC`.
 
-## UI (`otomachi-desktop`)
+## UI (`apps/otomachi-winui`, ADR-029)
 
-- **Tauri 2** con HTML/CSS/JS estático (`ui/`), sin Node ni bundler.
-- Comandos expuestos al WebView:
-  - `engine_status`, `start_replay`, `stop_capture`, `save_replay`
-  - `get_config`, `get_sources`, `reconfigure`
-  - `set_source`, `get_active_source`, `open_clips_dir`
-  - `list_clips`, `connection_info`, `reveal_clip`
-  - `delete_clip { id }` → `{ removed_files, skipped_files }`. Borrado completo (ver "Borrado de clips"); funciona con el motor apagado porque solo toca SQLite y la carpeta de clips.
-  - `clip_file_info { id }` → `{ size_bytes }`. Solo lee ficheros dentro de la carpeta de clips.
-- Biblioteca: clic en un clip abre el reproductor (modal). Un `<video controls>` reproduce el `.mp4` por el protocolo de assets de Tauri (`convertFileSrc`). Muestra duración (del vídeo), resolución (del vídeo), FPS (valor configurado, no medido), tamaño y fecha. Los clips `.clip` antiguos muestran "formato antiguo, no reproducible". Desde el modal se puede mostrar en carpeta o borrar.
-- Borrado con confirmación propia en HTML (no `confirm()`). Antes de borrar se libera el `<video>` para soltar el fichero, que Windows bloquea mientras está abierto.
-- Asset protocol (`tauri.conf.json` → `app.security.assetProtocol`): habilitado, con scope estático `$VIDEO/OtomachiClips/**`. Además, `setup` concede acceso recursivo al directorio que contiene la BD (`OTOMACHI_DB` o el `--output-dir` del motor), así que funciona con carpetas no por defecto. Requiere la feature `protocol-asset` de `tauri`. El protocolo sirve peticiones `Range`, necesarias para hacer seek.
-- Settings: la lista de fuentes es seleccionable ("Usar esta fuente"); la activa aparece marcada y el dashboard muestra su resolución.
-- Cada comando IPC usa `one_shot` con un `sequence_id` atómico.
-- Polling de estado cada 1.5 s; biblioteca bajo demanda.
-- Hotkey global `Ctrl+Shift+F9` en el engine (`RegisterHotKey`, ADR-013): guarda un clip sin dashboard y con el juego enfocado. El dashboard no tiene atajo propio.
-- Variables de entorno: `OTOMACHI_PIPE`, `OTOMACHI_DB`.
-
+- `OtomachiClips.Core`: cliente del pipe (`Engine/`), biblioteca y borrado seguro (`Library/`),
+  preferencias, avisos, voces y subida. Sin XAML y con pruebas.
+- `OtomachiClips.App`: páginas Inicio, Clips, reproductor (`MediaPlayerElement`) y Ajustes, bandeja,
+  ventana de aviso (ADR-024), instancia única y actualizaciones.
+- El motor y la app son distribuidos juntos: la app arranca `otomachi-engine.exe` de su carpeta si el
+  pipe no responde, y no lo cierra al salir.
+- La biblioteca lee `clips.db` directamente, así que funciona con el motor apagado. C# nunca crea ni
+  migra el esquema.
+- Cada petición IPC usa una conexión nueva. El estado se sondea y las páginas solo se redibujan
+  cuando cambia y la ventana está visible.
+- Hotkey global de guardado en el motor (`RegisterHotKey`, ADR-013). El dashboard no tiene atajo propio.
+- Variables de entorno: `OTOMACHI_PIPE`, `OTOMACHI_DB`, `OTOMACHI_CONFIG`, `OTOMACHI_UPDATE_URL`.
 ## Configuración persistente
 
 Archivo: `%APPDATA%\OtomachiClips\config.toml` (`--config <PATH>` lo sustituye). Prioridad: CLI > archivo > valores por defecto. Detalle en ADR-014.
@@ -371,20 +364,16 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 
 ## Limitaciones actuales
 
-- Encoder H.264 **software** (MFT sincrono de Microsoft); el camino hardware async (NVENC/AMF/QuickSync) esta pendiente.
-- Conversion BGRA->NV12 en CPU; la captura WGC copia a RAM (sin zero-copy GPU).
 - MP4 sin B-frames (`ctts`), sin `edts` y con `moov` al final (no faststart).
-- Audio: sin audio por proceso ni micrófono como pista; sin reconexión si el dispositivo desaparece (la pista termina antes que el vídeo); el encoder AAC añade ~21 ms de retardo sin compensar (el MP4 no tiene `edts`); el `.clip` no contiene audio.
-- Fuentes de tipo `application` no soportadas por WGC todavia.
-- El pipeline sigue activo en `Ready` (consume CPU/GPU sin grabar al buffer).
+- Cada clip se guarda como `.mp4` y además como `.clip`, que ocupa casi lo mismo.
+- Audio: sin audio por proceso; sin reconexión si el dispositivo desaparece (la pista termina antes que el vídeo); el encoder AAC añade ~21 ms de retardo sin compensar (el MP4 no tiene `edts`); el `.clip` no contiene audio.
+- Sin respaldo DXGI Desktop Duplication.
 - Cambiar de fuente o de ajustes descarta el buffer; no hay transición suave entre fuentes.
-- Si la ventana elegida se cierra, WGC deja de entregar frames y el pipeline repite el último; no hay cambio automático a otra fuente ni aviso a la UI.
-- Sin instalador MSI/NSIS.
-
 ## Decisiones relacionadas
 
 - `docs/adr/001-encoding-backend.md` — Media Foundation como encoder inicial.
-- `docs/adr/006-ui-tauri2.md` — Tauri 2 como framework de UI.
+- `docs/adr/029-ui-winui3.md` — WinUI 3 como dashboard, instalador y actualizaciones.
+- `docs/adr/030-gap-backfill-and-padding.md` — relleno de huecos y recorte del relleno CBR.
 - `docs/adr/007-ipc-named-pipes.md` — Named Pipes + Tokio como transporte IPC.
 - `docs/adr/011-audio-wasapi.md` - captura WASAPI loopback (M3).
 - `docs/adr/012-audio-aac-mux.md` - AAC-LC y pista de audio en el MP4 (M3).

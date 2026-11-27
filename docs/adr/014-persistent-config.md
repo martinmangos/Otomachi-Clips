@@ -27,7 +27,7 @@ El engine arrancaba siempre con `EngineConfig::default()`. Los cambios hechos de
 
 5. **Guardado.** Solo tras una respuesta OK de `Reconfigure` o `SetSource` (`server.rs` llama a `EngineService::persist_config()`). La escritura es atómica: se escribe en `config.toml.tmp`, se hace `sync_all` y se renombra sobre el destino. Si algo falla se borra el temporal y el archivo anterior queda intacto. `save()` valida antes de escribir, así que nunca se guarda una config que el siguiente arranque descartaría. Un fallo al guardar es un WARN y no afecta a la respuesta IPC.
 
-6. **Contrato IPC intacto.** No se añaden mensajes ni campos IPC. El dashboard muestra la ruta a través de `connection_info`, un DTO local de Tauri. Si el engine arranca con `--config`, el dashboard necesita `OTOMACHI_CONFIG` con la misma ruta.
+6. **Contrato IPC intacto.** No se añaden mensajes ni campos IPC. El dashboard calcula y muestra la ruta por su cuenta. Si el engine arranca con `--config`, el dashboard necesita `OTOMACHI_CONFIG` con la misma ruta.
 
 7. **Audio.** `audio_enabled` se persiste, pero el engine aún no lo consume. Se conectará con la integración de audio (M3).
 

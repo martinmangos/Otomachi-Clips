@@ -13,7 +13,7 @@ public sealed record RemovedClipFiles(List<string> Removed, List<string> Skipped
 public static partial class ClipPaths
 {
     /// <summary>The only extensions that are ever removed.</summary>
-    private static readonly string[] ClipExtensions = ["mp4", "clip", "h264", "jpg"];
+    private static readonly string[] ClipExtensions = ["mp4", "clip", "jpg"];
 
     /// <summary>
     /// Resolved path of <paramref name="filePath"/> (relative paths start at the first folder),

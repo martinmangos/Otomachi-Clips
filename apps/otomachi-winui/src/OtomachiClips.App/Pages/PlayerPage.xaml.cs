@@ -87,7 +87,7 @@ public sealed partial class PlayerPage : Page
 
         if (!file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
         {
-            ShowMessage("Formato antiguo (.clip): este clip no es reproducible. Solo los clips MP4 del motor real se pueden reproducir.");
+            ShowMessage("Este clip no tiene MP4 (modo simulado del motor) y no se puede reproducir.");
             return;
         }
 

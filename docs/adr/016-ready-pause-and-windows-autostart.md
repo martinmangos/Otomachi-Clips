@@ -8,7 +8,7 @@
 Dos problemas afectaban a la experiencia y eficiencia de OtomachiClips:
 
 1. **Uso de CPU/GPU en reposo (`Ready`):** Previamente, el hilo de captura WGC y el hilo de codificación H.264/AAC continuaban ejecutándose a 60 FPS incluso si el motor no estaba grabando (tras `StopCapture` o al arrancar con `--no-autostart`). Aunque `EngineService` descartaba los paquetes recibidos, el pipeline consumía CPU (copias D3D11 a RAM, conversión BT.709 a NV12) y GPU continuamente. Además, el buffer de replay se sobreescribía con frames estáticos o silencio.
-2. **Autoarranque con Windows (M10):** El instalador NSIS (ADR-015) instala por usuario en `%LOCALAPPDATA%\OtomachiClips`, pero no había mecanismo en la aplicación para configurar que el dashboard arranque al iniciar sesión en Windows.
+2. **Autoarranque con Windows (M10):** no había forma de configurar desde la app que arrancara al iniciar sesión en Windows.
 
 ## Decisión
 
@@ -29,10 +29,10 @@ Dos problemas afectaban a la experiencia y eficiencia de OtomachiClips:
 
 ### 2. Autoarranque con Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
 
-- **Registro de Windows por usuario:** Se añade el módulo `apps/otomachi-desktop/src/autostart.rs` utilizando las APIs nativas de `windows::Win32::System::Registry`.
-- **Clave:** `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`, valor `"OtomachiClips"` con la ruta absoluta entrecomillada del ejecutable (`std::env::current_exe()`).
-- **Comandos Tauri:** `get_autostart` y `set_autostart(enabled: bool)`.
-- **Interfaz:** Toggle en la sección de Ajustes ("Iniciar con Windows") que consulta el estado real del registro al inicializar y actualiza el valor de forma reactiva con feedback al usuario.
+- **Registro de Windows por usuario:** `Autostart` (`OtomachiClips.Core/Platform`), sin permisos de administrador.
+- **Clave:** `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`, valor `"OtomachiClips"`: la ruta entrecomillada del exe y `--background`, para arrancar en la bandeja sin ventana.
+- Cuenta como activado solo si el valor apunta al exe en ejecución: el que dejó otra compilación cuenta como apagado.
+- **Interfaz:** interruptor «Iniciar con Windows» en Ajustes. Al desinstalar se borra el valor.
 
 ## Alternativas descartadas
 

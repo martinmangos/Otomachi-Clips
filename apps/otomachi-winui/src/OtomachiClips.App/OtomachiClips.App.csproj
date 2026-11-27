@@ -58,6 +58,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="$(EngineExe)" Condition="Exists('$(EngineExe)')" Link="otomachi-engine.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="$(RepoRoot)apps\otomachi-desktop\sounds\*.wav" Link="sounds\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(RepoRoot)apps\otomachi-winui\sounds\*.wav" Link="sounds\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

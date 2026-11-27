@@ -1,7 +1,8 @@
 //! # otomachi-ipc
 //!
 //! Named Pipe IPC protocol for inter-process communication between the
-//! `otomachi-engine` (capture process) and `otomachi-desktop` (UI process).
+//! `otomachi-engine` (capture process) and the dashboard (`apps/otomachi-winui`, which
+//! implements the same protocol in C#).
 //!
 //! ## Design
 //!

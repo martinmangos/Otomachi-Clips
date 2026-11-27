@@ -5,7 +5,7 @@
 
 ## Contexto
 
-El motor (`otomachi-engine`) y el dashboard (`otomachi-desktop`) son procesos separados. El motor debe seguir capturando aunque la UI se cierre, y la UI necesita consultar estado y enviar comandos con baja latencia. El protocolo ya estaba definido como mensajes Serde, pero faltaba elegir el transporte.
+El motor (`otomachi-engine`) y el dashboard son procesos separados. El motor debe seguir capturando aunque la UI se cierre, y la UI necesita consultar estado y enviar comandos con baja latencia. El protocolo ya estaba definido como mensajes Serde, pero faltaba elegir el transporte.
 
 ## Opciones consideradas
 

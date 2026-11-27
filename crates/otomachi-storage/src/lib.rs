@@ -9,7 +9,7 @@ use tokio::task;
 
 /// Extensions a clip can have on disk. Only files with these extensions are
 /// ever removed by [`StorageManager::delete_clip_and_files`].
-const CLIP_FILE_EXTENSIONS: [&str; 4] = ["mp4", "clip", "h264", "jpg"];
+const CLIP_FILE_EXTENSIONS: [&str; 3] = ["mp4", "clip", "jpg"];
 
 /// Schema version written to `PRAGMA user_version` by this build.
 ///
@@ -82,55 +82,6 @@ pub fn default_config_path() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("OtomachiClips").join("config.toml")
-}
-
-/// Pre-rename (`ClipCore`) folders paired with their current `OtomachiClips` names:
-/// the config folder under `%APPDATA%` (holds `config.toml` and `logs`) and the clip library.
-fn legacy_dirs() -> [(PathBuf, PathBuf); 2] {
-    let appdata = default_config_path()
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let videos = default_clip_dir()
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    [
-        (appdata.join("ClipCore"), appdata.join("OtomachiClips")),
-        (videos.join("ClipCore"), default_clip_dir()),
-    ]
-}
-
-/// Moves the pre-rename `ClipCore` folders to their `OtomachiClips` names at startup.
-/// Never copies or deletes; a folder that cannot be moved is left as it is.
-pub fn migrate_legacy_dirs() {
-    migrate_dirs(&legacy_dirs());
-}
-
-fn migrate_dirs(pairs: &[(PathBuf, PathBuf)]) {
-    for (old, new) in pairs {
-        if old.exists() && !new.exists() {
-            if let Err(e) = std::fs::rename(old, new) {
-                eprintln!(
-                    "warning: could not move {} to {}: {e}",
-                    old.display(),
-                    new.display()
-                );
-            }
-        }
-    }
-}
-
-/// Maps a config `output_dir` that still names the legacy clip folder to the new one,
-/// when only the new folder exists (the folder was moved by [`migrate_legacy_dirs`]).
-pub fn remap_legacy_clip_dir(dir: PathBuf) -> PathBuf {
-    let [_, (old, new)] = legacy_dirs();
-    if dir == old && !old.exists() && new.exists() {
-        new
-    } else {
-        dir
-    }
 }
 
 /// Outcome of removing the files of a clip from disk.
@@ -213,11 +164,7 @@ impl StorageManager {
 
     /// Initializes the database and applies the pending schema migrations.
     fn init_db(&self) -> Result<(), OtomachiError> {
-        let conn = open_db(&self.db_path)?;
-        if let Some(parent) = self.clip_dir().parent() {
-            remap_legacy_paths(&conn, &parent.join("ClipCore"), &self.clip_dir())?;
-        }
-        Ok(())
+        open_db(&self.db_path).map(drop)
     }
 
     /// Saves a new clip's metadata to the database.
@@ -307,7 +254,7 @@ impl StorageManager {
     /// Deletes a clip completely: its files on disk and its metadata row.
     ///
     /// The files removed are the one in `file_path` plus the siblings with the
-    /// same base name and a clip extension (`.mp4`, `.clip`, `.h264`). Missing
+    /// same base name and a clip extension (`.mp4`, `.clip`). Missing
     /// files are not an error. A file that resolves outside the clip directory
     /// is never touched and is listed in [`RemovedClipFiles::skipped_outside`].
     ///
@@ -398,39 +345,6 @@ fn migrate(conn: &mut Connection) -> Result<(), OtomachiError> {
         .map_err(|e| OtomachiError::Storage(format!("Failed to record schema version: {e}")))?;
     tx.commit()
         .map_err(|e| OtomachiError::Storage(format!("Failed to commit migration: {e}")))
-}
-
-/// Rewrites `file_path`s under the pre-rename clip folder `old` to `new`, after
-/// the folder was moved by [`migrate_legacy_dirs`]. Case-insensitive prefix;
-/// a no-op unless `old` is gone and `new` exists, so it is idempotent.
-fn remap_legacy_paths(conn: &Connection, old: &Path, new: &Path) -> Result<(), OtomachiError> {
-    if old.exists() || !new.exists() {
-        return Ok(());
-    }
-    let err = |e: rusqlite::Error| OtomachiError::Storage(format!("Failed to remap paths: {e}"));
-    let old = old.to_string_lossy();
-    let rows: Vec<(String, String)> = conn
-        .prepare("SELECT id, file_path FROM clips")
-        .map_err(err)?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(err)?
-        .collect::<Result<_, _>>()
-        .map_err(err)?;
-    for (id, path) in rows {
-        let Some(head) = path.get(..old.len()) else {
-            continue;
-        };
-        let rest = &path[old.len()..];
-        if head.eq_ignore_ascii_case(&old) && rest.starts_with(['\\', '/']) {
-            let fixed = format!("{}{rest}", new.display());
-            conn.execute(
-                "UPDATE clips SET file_path = ?1 WHERE id = ?2",
-                (&fixed, &id),
-            )
-            .map_err(err)?;
-        }
-    }
-    Ok(())
 }
 
 /// Maps a `clips` row (in the column order used by every query) to metadata.
@@ -533,7 +447,7 @@ mod tests {
             resolution: "1920x1080".to_string(),
             fps: 60,
             bitrate_kbps: 16000,
-            quality_preset: "Balanced".to_string(),
+            quality_preset: "equilibrado".to_string(),
             created_at: 1600000000,
         };
 
@@ -576,7 +490,7 @@ mod tests {
             resolution: "1920x1080".to_string(),
             fps: 60,
             bitrate_kbps: 16000,
-            quality_preset: "Balanced".to_string(),
+            quality_preset: "equilibrado".to_string(),
             created_at: 1_600_000_000,
         }
     }
@@ -616,9 +530,8 @@ mod tests {
         let manager = manager_in(dir.path());
         let mp4 = dir.path().join("100_a.mp4");
         let clip = dir.path().join("100_a.clip");
-        let h264 = dir.path().join("100_a.h264");
         let other = dir.path().join("200_b.mp4");
-        for path in [&mp4, &clip, &h264, &other] {
+        for path in [&mp4, &clip, &other] {
             touch(path);
         }
         manager
@@ -628,11 +541,10 @@ mod tests {
 
         let report = manager.delete_clip_and_files("a").await.unwrap();
 
-        assert_eq!(report.removed.len(), 3);
+        assert_eq!(report.removed.len(), 2);
         assert!(report.skipped_outside.is_empty());
         assert!(!mp4.exists());
         assert!(!clip.exists());
-        assert!(!h264.exists());
         assert!(other.exists(), "files of other clips must stay");
         assert!(manager.list_clips().await.unwrap().is_empty());
     }
@@ -868,7 +780,7 @@ mod tests {
                     created_at INTEGER NOT NULL
                 );
                 INSERT INTO clips VALUES
-                    ('old', 0, 1000, 'old.mp4', '1280x720', 60, 8000, 'Balanced', 1);",
+                    ('old', 0, 1000, 'old.mp4', '1280x720', 60, 8000, 'equilibrado', 1);",
             )
             .unwrap();
         }
@@ -932,82 +844,5 @@ mod tests {
         };
         mgr.save_clip(clip).await.unwrap();
         assert_eq!(mgr.list_clips().await.unwrap().len(), 1);
-    }
-
-    #[test]
-    fn remap_legacy_paths_rewrites_prefix_once() {
-        let root = tempdir().unwrap();
-        let new = root.path().join("OtomachiClips");
-        std::fs::create_dir_all(&new).unwrap();
-        let old = root.path().join("ClipCore");
-        let legacy = format!("{}\\a.mp4", old.display().to_string().to_uppercase());
-        let other = "D:\\elsewhere\\b.mp4";
-        let mgr = StorageManager::new(new.join("clips.db").to_str().unwrap()).unwrap();
-        let conn = open_db(&mgr.db_path).unwrap();
-        for (id, p) in [("1", legacy.as_str()), ("2", other)] {
-            conn.execute(
-                "INSERT INTO clips VALUES (?1, 0, 1, ?2, '1080p', 60, 1000, 'q', 0)",
-                (id, p),
-            )
-            .unwrap();
-        }
-        let paths = || -> Vec<String> {
-            conn.prepare("SELECT file_path FROM clips ORDER BY id")
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        for _ in 0..2 {
-            remap_legacy_paths(&conn, &old, &new).unwrap();
-            assert_eq!(paths(), [format!("{}\\a.mp4", new.display()), other.into()]);
-        }
-    }
-
-    #[test]
-    fn migrate_dirs_moves_old_only_and_leaves_other_cases_alone() {
-        let root = tempdir().unwrap();
-        let pair = |tag: &str| {
-            (
-                root.path().join(format!("ClipCore-{tag}")),
-                root.path().join(format!("OtomachiClips-{tag}")),
-            )
-        };
-        let (old_only, new_only) = pair("moved");
-        let (both_old, both_new) = pair("both");
-        let (none_old, none_new) = pair("none");
-
-        std::fs::create_dir_all(&old_only).unwrap();
-        std::fs::write(old_only.join("config.toml"), "x").unwrap();
-        std::fs::create_dir_all(&both_old).unwrap();
-        std::fs::write(both_old.join("old.txt"), "old").unwrap();
-        std::fs::create_dir_all(&both_new).unwrap();
-        std::fs::write(both_new.join("new.txt"), "new").unwrap();
-
-        migrate_dirs(&[
-            (old_only.clone(), new_only.clone()),
-            (both_old.clone(), both_new.clone()),
-            (none_old.clone(), none_new.clone()),
-        ]);
-
-        // Old only: moved, contents intact.
-        assert!(!old_only.exists());
-        assert_eq!(
-            std::fs::read_to_string(new_only.join("config.toml")).unwrap(),
-            "x"
-        );
-        // Both: nothing touched.
-        assert_eq!(
-            std::fs::read_to_string(both_old.join("old.txt")).unwrap(),
-            "old"
-        );
-        assert_eq!(
-            std::fs::read_to_string(both_new.join("new.txt")).unwrap(),
-            "new"
-        );
-        assert!(!both_new.join("old.txt").exists());
-        // None: no-op.
-        assert!(!none_old.exists() && !none_new.exists());
     }
 }

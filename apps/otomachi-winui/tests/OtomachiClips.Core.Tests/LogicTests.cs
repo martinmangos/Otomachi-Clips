@@ -31,7 +31,7 @@ public sealed class PrefsTests
         Assert.Equal(expected, UiPrefs.Parse($"sound_volume={value}\n").SoundVolume);
 
     [Fact]
-    public void Round_trips_in_the_format_of_the_tauri_app()
+    public void Round_trips_through_the_file_format()
     {
         using var dir = new TempDir();
         var path = Path.Combine(dir.Path, "ui-prefs.txt");
@@ -243,21 +243,5 @@ public sealed class PlatformTests
         }
 
         Assert.False(mine.IsEnabled);
-    }
-
-    [Fact]
-    public void Legacy_folders_move_only_when_the_new_one_is_missing()
-    {
-        using var dir = new TempDir();
-        dir.File(@"old\config.toml");
-        var old = Path.Combine(dir.Path, "old");
-        var renamed = Path.Combine(dir.Path, "new");
-
-        AppPaths.MigrateDirs([(old, renamed)]);
-        Assert.True(File.Exists(Path.Combine(renamed, "config.toml")));
-
-        dir.File(@"old\config.toml");
-        AppPaths.MigrateDirs([(old, renamed)]);
-        Assert.True(Directory.Exists(old));
     }
 }

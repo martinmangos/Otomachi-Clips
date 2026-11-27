@@ -20,3 +20,30 @@ jobs:
       - name: check.ps1
         shell: pwsh
         run: ./scripts/check.ps1
+
+  winui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: apps/otomachi-winui/global.json
+      # The contract tests drive the real engine; without the exe they would be skipped.
+      - name: Build the engine
+        run: cargo build -p otomachi-engine
+      - name: Tests
+        working-directory: apps/otomachi-winui
+        run: dotnet test --project tests/OtomachiClips.Core.Tests
+      # Native AOT publish plus the Velopack package: AOT and XAML errors only show here.
+      - name: Installer
+        shell: pwsh
+        run: ./scripts/build-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OtomachiClips-installer
+          path: |
+            apps/otomachi-winui/releases/*Setup.exe
+            apps/otomachi-winui/releases/*Portable.zip
+          if-no-files-found: error

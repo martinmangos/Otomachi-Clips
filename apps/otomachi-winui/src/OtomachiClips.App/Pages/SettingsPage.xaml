@@ -100,6 +100,11 @@
                 <Button x:Name="UploadTest" Width="{StaticResource SettingControlWidth}" Click="OnUploadTest" Content="Probar conexión" />
             </toolkit:SettingsCard>
 
+            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Actualizaciones" />
+            <toolkit:SettingsCard x:Name="UpdateCard" Header="Versión">
+                <Button x:Name="UpdateButton" Width="{StaticResource SettingControlWidth}" Click="OnUpdateClicked" Content="Buscar actualizaciones" />
+            </toolkit:SettingsCard>
+
             <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Motor" />
             <toolkit:SettingsCard x:Name="EngineStateCard" Header="Motor de captura">
                 <Button x:Name="ShutdownButton" Width="{StaticResource SettingControlWidth}" Click="OnShutdown" Content="Detener motor" IsEnabled="False" />

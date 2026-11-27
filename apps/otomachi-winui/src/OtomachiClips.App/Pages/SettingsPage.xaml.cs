@@ -46,6 +46,7 @@ public sealed partial class SettingsPage : Page
         {
             Monitor.ConfigChanged -= RenderConfig;
             Monitor.Changed -= RenderEngineState;
+            Services.Updates.Changed -= RenderUpdates;
         };
     }
 
@@ -57,6 +58,8 @@ public sealed partial class SettingsPage : Page
     {
         Monitor.ConfigChanged += RenderConfig;
         Monitor.Changed += RenderEngineState;
+        Services.Updates.Changed += RenderUpdates;
+        RenderUpdates();
         InfoPipe.Text = Services.Paths.PipeName;
         InfoDatabase.Text = Services.Paths.DatabasePath;
         InfoConfig.Text = Services.Paths.ConfigPath;
@@ -113,7 +116,8 @@ public sealed partial class SettingsPage : Page
         {
             ReplayToggle.IsOn = config.ReplayEnabled;
 
-            var durations = new[] { 15, 30, 60, 120, 300 }.Append(config.ReplayDurationSeconds).Distinct().Order();
+            // The engine rejects more than one minute (ADR-027).
+            var durations = new[] { 15, 30, 60 }.Append(config.ReplayDurationSeconds).Distinct().Order();
             Fill(Duration, durations.Select(s => (s.ToString(), Format.Duration(s))), config.ReplayDurationSeconds.ToString());
 
             if (!_capturingHotkey)
@@ -640,6 +644,38 @@ public sealed partial class SettingsPage : Page
         if (!Services.Notifier.TestSound((int)Volume.Value))
         {
             Say(SoundTest, "No hay voces en la carpeta sounds.", Result.Error);
+        }
+    }
+
+    // ── Updates ─────────────────────────────────────────────────
+
+    private void RenderUpdates()
+    {
+        var updates = Services.Updates;
+        var detail = updates.State switch
+        {
+            UpdateState.Checking => "Buscando actualizaciones…",
+            UpdateState.UpToDate => "Es la última versión.",
+            UpdateState.Ready => $"La {updates.ReadyVersion} está lista. Al instalarla se detiene el motor un momento.",
+            UpdateState.Failed => "No se pudo buscar actualizaciones.",
+            UpdateState.NotInstalled => "Sin instalar: las actualizaciones solo funcionan con el instalador.",
+            _ => "",
+        };
+        UpdateCard.Description = detail.Length > 0 ? $"{updates.CurrentVersion}. {detail}" : updates.CurrentVersion;
+        UpdateButton.Content = updates.State == UpdateState.Ready ? "Reiniciar y actualizar" : "Buscar actualizaciones";
+        UpdateButton.IsEnabled = updates.State is not (UpdateState.Checking or UpdateState.NotInstalled);
+    }
+
+    private async void OnUpdateClicked(object sender, RoutedEventArgs e)
+    {
+        if (Services.Updates.State == UpdateState.Ready)
+        {
+            UpdateButton.IsEnabled = false;
+            await ((App)Application.Current).UpdateAndRestartAsync();
+        }
+        else
+        {
+            await Services.Updates.CheckAsync();
         }
     }
 

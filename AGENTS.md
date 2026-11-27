@@ -1,20 +1,19 @@
 # OtomachiClips — Agent Quick Reference
 
 ## Objetivo central
-Aplicación nativa de escritorio (Windows) para captura de videojuegos con replay retroactivo, escrita en Rust.
+Aplicación nativa de escritorio (Windows) para captura de videojuegos con replay retroactivo: motor en Rust y dashboard WinUI 3 en C#.
 
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 331 tests unitarios + integración
-.\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests
-cargo build --release -p otomachi-engine -p otomachi-desktop
+cargo test --workspace                  # 354 tests unitarios + integración
+.\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests de Rust
+cargo build --release -p otomachi-engine
 cargo run -p otomachi-engine            # Motor + servidor IPC (autostart)
-cargo run -p otomachi-desktop           # Dashboard Tauri 2
 cd crates/otomachi-common && cargo test # Test por crate
 ```
 
-En esta máquina Rust no está en PATH por defecto:
+En esta máquina Rust puede no estar en el PATH de una terminal ya abierta:
 
 ```powershell
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
@@ -22,24 +21,25 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Dashboard WinUI 3 (`apps/otomachi-winui`, ADR-029)
 - `src/OtomachiClips.Core`: protocolo del pipe, biblioteca, preferencias, subida (sin XAML, con pruebas).
-- `src/OtomachiClips.App`: XAML, bandeja y aviso. Native AOT: solo `x:Bind`, JSON con generadores, `LibraryImport`.
-- Compilar: `dotnet build src/OtomachiClips.App`; pruebas: `dotnet test --project tests/OtomachiClips.Core.Tests`.
-- Verificar AOT con `dotnet publish` (necesita `vswhere.exe` en el PATH) y arrancar el resultado.
+- `src/OtomachiClips.App`: XAML, bandeja, aviso y actualizaciones. Native AOT: solo `x:Bind`, JSON con generadores, `LibraryImport`.
+- Desde la raíz: `cargo build -p otomachi-engine` y `dotnet run --project apps/otomachi-winui/src/OtomachiClips.App`.
+- Desde `apps/otomachi-winui`: `dotnet test --project tests/OtomachiClips.Core.Tests` (41 pruebas; las de contrato usan el motor compilado).
+- Instalador (Native AOT + Velopack): `pwsh -File scripts\build-installer.ps1 -Version X.Y.Z`. Verificar AOT y XAML por el código de salida.
 - Los contratos de abajo (IPC, `clips.db`) también los usa C#: un cambio exige actualizar ambos lados.
-- Estado: `docs/winui-parity.md`. Aislar pruebas de interfaz con `OTOMACHI_PIPE`, `OTOMACHI_DB` y `OTOMACHI_CONFIG`.
+- Comprobaciones a mano pendientes: `docs/winui-verificacion.md`. Aislar pruebas de interfaz con `OTOMACHI_PIPE`, `OTOMACHI_DB` y `OTOMACHI_CONFIG`.
 
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
-- `apps/otomachi-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker).
-- `apps/otomachi-desktop/` — Dashboard Tauri 2: `src/main.rs` (comandos), `ui/` (HTML/CSS/JS).
+- `apps/otomachi-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker), `pipeline.rs` (ritmo y captura).
+- `apps/otomachi-winui/` — Dashboard; las voces están en `sounds/`.
 - `crates/otomachi-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.
 - `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
 
 ## Puntos de extensión
-- **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Pausa de captura/encode en `Ready`.
-- **M10:** instalador NSIS (ADR-015), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
-- **Pendiente:** firma de código, zero-copy GPU (`IMFDXGIDeviceManager`), verificar AMD/Intel/AV1, miniaturas y pantalla de diagnósticos.
+- **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Ruta GPU, ritmo CFR (ADR-026/027/030). Pausa de captura/encode en `Ready`.
+- **M10:** instalador y actualizaciones con Velopack (ADR-029), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
+- **Pendiente:** firma de código, publicar el primer release, verificar AMD, medir con un juego real y pantalla de diagnósticos.
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`otomachi-ipc`) y framing `[u32 BE][JSON]`.
@@ -48,22 +48,27 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - `Capture` / `Encoder` / `Muxer` traits.
 - `ClipMetadata` y el esquema SQLite de `clips.db`.
 
+## Sin código legacy
+La app aún no es pública: no se escriben migraciones ni compatibilidad con versiones, nombres o interfaces anteriores. Lo que se sustituye se borra (el historial de git lo conserva).
+
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (331 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
+- `cargo test --workspace` pasa (incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
+- Si cambia C#: `dotnet test` pasa y `build-installer.ps1` termina bien.
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
-- CI (`.github/workflows/ci.yml`) ejecuta `scripts/check.ps1` en `windows-latest`; los tests de hardware real se saltan solos si falta el dispositivo.
+- CI (`.github/workflows/ci.yml`): `check` ejecuta `scripts/check.ps1`; `winui` compila el motor, pasa las pruebas de C# y genera el instalador. Los tests de hardware real se saltan solos si falta el dispositivo.
+- Los tests que crean encoders de Media Foundation corren de uno en uno (`serial_media_test`): varios a la vez cierran el proceso dentro del driver de Intel.
+- `flip_source` hace parpadear toda la pantalla salvo en modo `irregular`: avisar antes de usarlo.
 
 ## Limitaciones conocidas
-- Pipeline real por defecto (WGC + H.264 por MFT con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
+- Pipeline real por defecto (WGC + H.264 por MFT); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
 - `otomachi-audio` captura WASAPI loopback y muxea a AAC en MP4; pendiente audio por proceso y reconexión de endpoint al desenchufar.
 - Sin fallback DXGI Desktop Duplication.
 
 ## Documentos detallados
 - `README.md` — inicio rápido.
-- `CONTINUAR_WINDOWS.md` — guía de continuación y checklist.
 - `docs/ARCHITECTURE.md` — procesos, protocolo, estado y contratos.
 - `docs/STATE.md` — estado e hitos.
 - `docs/research/technology-assessment.md` — evaluación de tecnologías.

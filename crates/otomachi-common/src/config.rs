@@ -77,16 +77,12 @@ pub fn preset_params(preset: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// Maps a preset name to its canonical value. Case-insensitive; also accepts
-/// the pre-ADR-022 English labels (`Balanced`, ...) found in old config files.
+/// Maps a preset name to its canonical value, ignoring case and outer spaces.
 pub fn normalize_quality_preset(name: &str) -> Option<&'static str> {
-    match name.trim().to_lowercase().as_str() {
-        "rendimiento" | "efficiency" | "performance" => Some("rendimiento"),
-        "equilibrado" | "balanced" => Some("equilibrado"),
-        "alta" | "highquality" | "high" => Some("alta"),
-        "personalizado" | "custom" => Some("personalizado"),
-        _ => None,
-    }
+    let name = name.trim();
+    QUALITY_PRESETS
+        .into_iter()
+        .find(|preset| preset.eq_ignore_ascii_case(name))
 }
 
 /// Audio source configuration.
@@ -102,8 +98,7 @@ pub struct AudioConfig {
 
 /// Main configuration for the engine.
 ///
-/// Fields missing from a file take their [`Default`] value, so files written
-/// by older versions keep loading.
+/// Fields missing from a file take their [`Default`] value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineConfig {
@@ -124,12 +119,11 @@ pub struct EngineConfig {
     /// Performance governor for buffer management. Runtime state: not persisted.
     #[serde(skip, default = "default_performance_governor")]
     pub performance_governor: PerformanceGovernor,
-    /// Capture source spec (`monitor:N`, `auto` or `process:<exe>`; older files may
-    /// hold `window:HWND`), used at startup when no `--source` is given. Dynamic
-    /// specs are re-resolved on every (re)start; a pid is never stored.
+    /// Capture source spec (`monitor:N`, `auto`, `process:<exe>` or `window:TITLE`),
+    /// used at startup when no `--source` is given. Dynamic specs are re-resolved
+    /// on every (re)start; a pid is never stored.
     pub capture_source_id: String,
-    /// System audio (loopback) capture. Old files call it `audio_enabled`.
-    #[serde(alias = "audio_enabled")]
+    /// System audio (loopback) capture.
     pub system_audio_enabled: bool,
     /// Microphone capture (mixed into the clip audio by Block 2).
     pub mic_enabled: bool,
@@ -277,11 +271,11 @@ impl EngineConfig {
     fn parse_valid(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|err| format!("not valid UTF-8: {err}"))?;
         let mut config: Self = toml::from_str(text).map_err(|err| err.to_string())?;
-        // Old files hold English labels ("Balanced"); unknown ones become manual.
+        // A hand-edited unknown preset becomes manual instead of dropping the file.
         config.quality_preset = normalize_quality_preset(&config.quality_preset)
             .unwrap_or("personalizado")
             .to_string();
-        // Replays are at most one minute; older files may hold longer ones.
+        // Replays are at most one minute (ADR-027), whatever the file says.
         config.replay_duration_seconds = config.replay_duration_seconds.min(60);
         config.validate().map_err(|err| err.to_string())?;
         Ok(config)
@@ -448,26 +442,14 @@ mod tests {
     }
 
     #[test]
-    fn old_file_with_audio_enabled_and_english_preset_still_loads() {
+    fn unknown_preset_in_the_file_becomes_manual() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "audio_enabled = false\nquality_preset = \"Balanced\"\n",
-        )
-        .unwrap();
-        let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
-        assert_eq!(outcome, LoadOutcome::Loaded);
-        assert!(!config.system_audio_enabled);
-        assert_eq!(config.quality_preset, "equilibrado");
-
-        // An unknown label is kept as a manual setup instead of dropping the file.
         std::fs::write(&path, "quality_preset = \"Ultra\"\n").unwrap();
         let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(config.quality_preset, "personalizado");
     }
-
     #[test]
     fn replay_longer_than_a_minute_is_clamped_on_load() {
         let dir = tempfile::tempdir().unwrap();

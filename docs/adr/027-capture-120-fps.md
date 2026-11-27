@@ -1,6 +1,6 @@
 # ADR-027: Grabación a 120 fps estable
 
-Estado: aceptado e implementado (pasos 1-3; el paso 6 no hizo falta). Amplía ADR-022 (valores de fps) y ADR-026 (ritmo de captura).
+Estado: aceptado e implementado (pasos 1-3; el paso 6 no hizo falta). Amplía ADR-022 (valores de fps) y ADR-026 (ritmo de captura). [ADR-030](030-gap-backfill-and-padding.md) corrige el relleno de huecos cuando WGC entrega los frames antes de su marca de tiempo.
 
 ## Contexto
 Objetivo: grabar a 30, 60 o 120 fps; 120 debe sostenerse con un juego a 120 fps o más.
@@ -42,8 +42,8 @@ Banco de pruebas temporal: `WgcCapture` con ruta GPU, `next_frame` en bucle dura
 2. **Pool de WGC de 2 a 4** (`crates/otomachi-capture-win/src/lib.rs`: `CreateFreeThreaded` y `Recreate`). Medido: elimina los huecos perdidos. Cuesta 2 texturas BGRA más (16 MB de VRAM).
 3. **Valor 120 permitido**:
    - `strict_fps` en `service.rs` pasa a aceptar 30, 60 o 120, y el texto del error cambia con él.
-   - Se añade `<option value="120">` en `apps/otomachi-desktop/ui/index.html`.
-   - `EngineConfig::validate` ya admite 1-240. `SettingsPatch.fps` y `Reconfigure.fps` son `u32`: **no cambia el esquema serde ni hace falta versionar**. Solo amplía los valores aceptados. Un desktop nuevo con un engine viejo recibe un error de validación claro, y se distribuyen juntos.
+   - El dashboard ofrece el valor 120.
+   - `EngineConfig::validate` ya admite 1-240. `SettingsPatch.fps` y `Reconfigure.fps` son `u32`: **no cambia el esquema serde ni hace falta versionar**. Solo amplía los valores aceptados. El dashboard y el motor se distribuyen juntos.
    - Sin preset nuevo: 120 es "personalizado". Si se quiere, puede añadirse "alta" a (120, 40 000) más adelante.
 4. **Encoder**:
    - `gop_frames = fps` ya es 1 s.

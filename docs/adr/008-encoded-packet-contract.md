@@ -48,7 +48,7 @@ Además, la base de tiempo de `CompressedPacket::pts` es ambigua: el doc dice "e
 ## Consecuencias
 
 - `MockEncoder` y el trait `Encoder` siguen funcionando. Los tests existentes no cambian.
-- El engine usará `VideoEncoder` para el pipeline real. `Encoder` queda como API legacy hasta una versión mayor.
+- El engine usará `VideoEncoder` para el pipeline real. `Encoder` se mantiene hasta una versión mayor.
 - El muxer MP4 (M2/M10) recibirá `EncodedPacket` y `codec_config()`. El trait `Muxer` también se extenderá de forma aditiva cuando se implemente.
 
 ## Alternativas rechazadas

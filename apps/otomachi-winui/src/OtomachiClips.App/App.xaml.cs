@@ -37,7 +37,6 @@ public partial class App : Application
     {
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         Services = new AppServices(dispatcher);
-        MigrateAutostart();
 
         Window = new MainWindow();
         _tray = new TrayIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"), TrayMenu, Window.ShowAndActivate);
@@ -54,6 +53,26 @@ public partial class App : Application
         }
     }
 
+    /// <summary>Stops the engine, removes the tray icon and hands over to the updater.</summary>
+    public async Task UpdateAndRestartAsync()
+    {
+        try
+        {
+            // A clean stop; the updater would otherwise kill the engine to replace its exe.
+            await Services.ShutdownEngineAsync();
+        }
+        catch (EngineException e)
+        {
+            Log.Warn($"actualizar, detener motor: {e.Message}");
+        }
+
+        _tray?.Dispose();
+        _tray = null;
+        _instance?.Dispose();
+        _instance = null;
+        Services.Updates.ApplyAndRestart();
+    }
+
     /// <summary>Ends the app; the engine keeps running unless it was shut down first.</summary>
     public void Quit()
     {
@@ -63,18 +82,6 @@ public partial class App : Application
         _instance?.Dispose();
         _instance = null;
         Exit();
-    }
-
-    private static void MigrateAutostart()
-    {
-        try
-        {
-            Services.Autostart.MigrateLegacy();
-        }
-        catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException)
-        {
-            Log.Warn($"no se pudo migrar el autoarranque anterior: {e.Message}");
-        }
     }
 
     private IReadOnlyList<TrayItem> TrayMenu()

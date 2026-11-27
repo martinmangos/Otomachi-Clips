@@ -23,7 +23,7 @@ public sealed class LibraryTests
         foreach (var clip in clips)
         {
             using var insert = connection.CreateCommand();
-            insert.CommandText = "INSERT INTO clips VALUES ($id, 0, 1000, $path, '1920x1080', 60, 16000, 'Balanced', $created)";
+            insert.CommandText = "INSERT INTO clips VALUES ($id, 0, 1000, $path, '1920x1080', 60, 16000, 'equilibrado', $created)";
             insert.Parameters.AddWithValue("$id", clip.Id);
             insert.Parameters.AddWithValue("$path", clip.Path);
             insert.Parameters.AddWithValue("$created", clip.Created);
@@ -69,7 +69,6 @@ public sealed class LibraryTests
         using var dir = new TempDir();
         var mp4 = dir.File("100_a.mp4");
         var clip = dir.File("100_a.clip");
-        var h264 = dir.File("100_a.h264");
         var thumbnail = dir.File("100_a.jpg");
         var other = dir.File("200_b.mp4");
         var database = CreateDatabase(dir.Path, 1, ("a", mp4, 1));
@@ -77,9 +76,9 @@ public sealed class LibraryTests
 
         var report = await library.DeleteAsync("a");
 
-        Assert.Equal(4, report.Removed.Count);
+        Assert.Equal(3, report.Removed.Count);
         Assert.Empty(report.SkippedOutside);
-        Assert.All(new[] { mp4, clip, h264, thumbnail }, path => Assert.False(File.Exists(path)));
+        Assert.All(new[] { mp4, clip, thumbnail }, path => Assert.False(File.Exists(path)));
         Assert.True(File.Exists(other));
         Assert.True(File.Exists(database));
         Assert.Empty(await library.ListAsync());
@@ -179,7 +178,7 @@ public sealed class LibraryTests
     {
         Assert.Empty(ClipPaths.Candidates(@"C:\x\clips.db"));
         Assert.Empty(ClipPaths.Candidates(@"C:\x\notes.txt"));
-        Assert.Equal(4, ClipPaths.Candidates(@"C:\x\a.mp4").Count);
+        Assert.Equal(3, ClipPaths.Candidates(@"C:\x\a.mp4").Count);
     }
 
     [Theory]

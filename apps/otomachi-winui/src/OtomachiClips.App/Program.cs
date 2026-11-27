@@ -23,7 +23,6 @@ public static class Program
             return;
         }
 
-        AppPaths.MigrateLegacyDirs();
         Log.Start(paths.LogDirectory);
 
         WinRT.ComWrappersSupport.InitializeComWrappers();

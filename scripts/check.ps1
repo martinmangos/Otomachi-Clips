@@ -1,4 +1,5 @@
-# Local quality gate (spec §24): format, clippy (default lints as errors), tests.
+# Local quality gate (spec §24): format, clippy (default lints as errors), Rust tests.
+# The WinUI dashboard has its own gate: dotnet test + scripts\build-installer.ps1 (see CI).
 # Pedantic/nursery/cargo lints stay as non-blocking warnings (workspace Cargo.toml).
 # Also run by .github/workflows/ci.yml on windows-latest.
 $ErrorActionPreference = 'Stop'
