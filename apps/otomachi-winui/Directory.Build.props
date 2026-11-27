@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <!-- Newer CsWinRT than the SDK default: it has DynamicWindowsRuntimeCast for Native AOT. -->
+    <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>0.2.0</Version>
+    <Company>OtomachiClips</Company>
+    <Product>OtomachiClips</Product>
+  </PropertyGroup>
+</Project>

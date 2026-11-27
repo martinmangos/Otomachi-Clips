@@ -1,0 +1,122 @@
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using OtomachiClips.App.Services;
+using OtomachiClips.App.Shell;
+using OtomachiClips.Core;
+using OtomachiClips.Core.Engine;
+using OtomachiClips.Core.Platform;
+
+namespace OtomachiClips.App;
+
+public partial class App : Application
+{
+    private TrayIcon? _tray;
+    private SingleInstance? _instance;
+
+    internal App(SingleInstance instance, bool startInBackground)
+    {
+        _instance = instance;
+        StartInBackground = startInBackground;
+        UnhandledException += (_, e) =>
+        {
+            Log.Error($"excepción XAML no controlada: {e.Message}", e.Exception);
+            // A failed click must not take down the tray, the notices and auto upload with it.
+            e.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("excepción no controlada", e.ExceptionObject as Exception);
+        InitializeComponent();
+    }
+
+    private bool StartInBackground { get; }
+
+    public static AppServices Services { get; private set; } = null!;
+
+    public static MainWindow Window { get; private set; } = null!;
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        var dispatcher = DispatcherQueue.GetForCurrentThread();
+        Services = new AppServices(dispatcher);
+        MigrateAutostart();
+
+        Window = new MainWindow();
+        _tray = new TrayIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"), TrayMenu, Window.ShowAndActivate);
+        _instance?.OnSecondLaunch(() => dispatcher.TryEnqueue(Window.ShowAndActivate));
+
+        Services.Start();
+        if (StartInBackground)
+        {
+            Services.Monitor.WindowVisible = false;
+        }
+        else
+        {
+            Window.ShowAndActivate();
+        }
+    }
+
+    /// <summary>Ends the app; the engine keeps running unless it was shut down first.</summary>
+    public void Quit()
+    {
+        _tray?.Dispose();
+        _tray = null;
+        Services.Dispose();
+        _instance?.Dispose();
+        _instance = null;
+        Exit();
+    }
+
+    private static void MigrateAutostart()
+    {
+        try
+        {
+            Services.Autostart.MigrateLegacy();
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            Log.Warn($"no se pudo migrar el autoarranque anterior: {e.Message}");
+        }
+    }
+
+    private IReadOnlyList<TrayItem> TrayMenu()
+    {
+        var status = Services.Monitor.Status;
+        var online = status is not null;
+        var recording = status?.IsRecording ?? false;
+        return (TrayItem[])
+        [
+            new("Abrir OtomachiClips", true, Window.ShowAndActivate),
+            new("Guardar clip", recording, () => RunTray("guardar", () => Services.SaveReplayAsync("tray"))),
+            new(recording ? "Detener replay" : "Iniciar replay", online, () => RunTray("replay", () => Services.SetReplayAsync(!recording))),
+            TrayItem.Separator,
+            new("Salir (el motor sigue)", true, Quit),
+            new("Detener motor y salir", online, () => RunTray("detener motor", async () =>
+            {
+                try
+                {
+                    await Services.ShutdownEngineAsync();
+                }
+                finally
+                {
+                    Quit();
+                }
+            })),
+        ];
+    }
+
+    // The engine reports save failures in its status, which raises the notice; here only log.
+    private static async void RunTray(string action, Func<Task> work)
+    {
+        try
+        {
+            await work();
+        }
+        catch (EngineException e)
+        {
+            Log.Warn($"bandeja, {action}: {e.Message}");
+        }
+        catch (Exception e)
+        {
+            Log.Error($"bandeja, {action}", e);
+        }
+    }
+}

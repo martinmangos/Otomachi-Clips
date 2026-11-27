@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="OtomachiClips.App.Controls.ClipCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    HorizontalContentAlignment="Stretch"
+    VerticalContentAlignment="Stretch">
+
+    <!-- Fills its grid cell: a 16:9 thumbnail over a 60 px text area (see ClipGridLayout). -->
+    <Grid
+        AutomationProperties.Name="{x:Bind Item.Name, Mode=OneWay}"
+        Style="{StaticResource CardStyle}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="60" />
+        </Grid.RowDefinitions>
+
+        <Grid Background="{ThemeResource ControlSolidFillColorDefaultBrush}" CornerRadius="7,7,0,0">
+            <FontIcon FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE768;" />
+            <Image Source="{x:Bind Item.Thumbnail, Mode=OneWay}" Stretch="UniformToFill" />
+            <Border
+                Margin="8"
+                Padding="6,1"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Background="#B3000000"
+                CornerRadius="4">
+                <TextBlock Foreground="White" Style="{StaticResource CaptionTextBlockStyle}" Text="{x:Bind Item.Duration, Mode=OneWay}" />
+            </Border>
+            <ProgressBar
+                VerticalAlignment="Bottom"
+                Maximum="100"
+                Visibility="{x:Bind Item.BusyVisibility, Mode=OneWay}"
+                Value="{x:Bind Item.UploadPercent, Mode=OneWay}" />
+        </Grid>
+
+        <!-- 12 px at the left; the 32 px button leaves the same 12 px from its glyph to the right edge. -->
+        <Grid Grid.Row="1" Padding="12,0,4,0" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="32" />
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center" Spacing="2">
+                <!-- The icon brings its own spacing, so a hidden icon leaves no indent. -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon
+                        Margin="0,0,6,0"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                        Glyph="&#xE753;"
+                        ToolTipService.ToolTip="Subido"
+                        Visibility="{x:Bind Item.UploadedVisibility, Mode=OneWay}" />
+                    <TextBlock
+                        Grid.Column="1"
+                        Text="{x:Bind Item.Date, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis"
+                        ToolTipService.ToolTip="{x:Bind Item.Name, Mode=OneWay}" />
+                </Grid>
+                <TextBlock Style="{StaticResource CaptionStyle}" Text="{x:Bind Item.Details, Mode=OneWay}" />
+            </StackPanel>
+            <Button
+                Grid.Column="1"
+                Width="32"
+                Height="32"
+                Padding="0"
+                VerticalAlignment="Center"
+                AutomationProperties.Name="Acciones del clip"
+                Background="Transparent"
+                BorderThickness="0"
+                ToolTipService.ToolTip="Acciones">
+                <FontIcon FontSize="14" Glyph="&#xE712;" />
+                <Button.Flyout>
+                    <MenuFlyout x:Name="Actions" Opening="OnActionsOpening" />
+                </Button.Flyout>
+            </Button>
+        </Grid>
+    </Grid>
+</UserControl>

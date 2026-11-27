@@ -20,6 +20,14 @@ En esta máquina Rust no está en PATH por defecto:
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ```
 
+## Dashboard WinUI 3 (`apps/otomachi-winui`, ADR-029)
+- `src/OtomachiClips.Core`: protocolo del pipe, biblioteca, preferencias, subida (sin XAML, con pruebas).
+- `src/OtomachiClips.App`: XAML, bandeja y aviso. Native AOT: solo `x:Bind`, JSON con generadores, `LibraryImport`.
+- Compilar: `dotnet build src/OtomachiClips.App`; pruebas: `dotnet test --project tests/OtomachiClips.Core.Tests`.
+- Verificar AOT con `dotnet publish` (necesita `vswhere.exe` en el PATH) y arrancar el resultado.
+- Los contratos de abajo (IPC, `clips.db`) también los usa C#: un cambio exige actualizar ambos lados.
+- Estado: `docs/winui-parity.md`. Aislar pruebas de interfaz con `OTOMACHI_PIPE`, `OTOMACHI_DB` y `OTOMACHI_CONFIG`.
+
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
 - `apps/otomachi-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker).

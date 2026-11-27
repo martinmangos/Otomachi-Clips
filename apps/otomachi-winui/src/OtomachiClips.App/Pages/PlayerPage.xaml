@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="OtomachiClips.App.Pages.PlayerPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    SizeChanged="OnSizeChanged">
+
+    <Page.KeyboardAccelerators>
+        <KeyboardAccelerator Key="Escape" Invoked="OnBackAccelerator" />
+        <KeyboardAccelerator Key="Left" Invoked="OnBackAccelerator" Modifiers="Menu" />
+    </Page.KeyboardAccelerators>
+
+    <!-- Same column and header position as the other pages; the video takes the remaining height. -->
+    <Grid x:Name="Column" Padding="56,0,56,28">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Style="{StaticResource PageHeaderStyle}">
+            <!-- "Clips / date" at title size: the way back is part of the title, which keeps its left edge. -->
+            <StackPanel Height="36" Orientation="Horizontal" Spacing="12">
+                <HyperlinkButton Margin="0" Padding="0" VerticalAlignment="Center" AutomationProperties.Name="Volver a Clips" Click="OnBack">
+                    <TextBlock Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource TitleTextBlockStyle}" Text="Clips" />
+                </HyperlinkButton>
+                <!-- The margin puts the chevron on the optical center of the title digits and letters. -->
+                <FontIcon Margin="0,6,0,0" VerticalAlignment="Center" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE76C;" />
+                <TextBlock x:Name="ClipTitle" Style="{StaticResource TitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ClipName" VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                <Button x:Name="ShareButton" Grid.Column="1" Width="152" Height="32" Click="OnShare" />
+                <Button Grid.Column="2" Width="152" Height="32" Click="OnReveal" Content="Mostrar en carpeta" />
+                <Button Grid.Column="3" Width="152" Height="32" Click="OnDelete" Content="Borrar clip" />
+            </Grid>
+        </StackPanel>
+
+        <Grid Grid.Row="1" Background="Black" CornerRadius="{ThemeResource OverlayCornerRadius}">
+            <MediaPlayerElement x:Name="Player" AreTransportControlsEnabled="True" AutoPlay="True" />
+            <TextBlock
+                x:Name="Message"
+                MaxWidth="460"
+                Margin="24"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Foreground="White"
+                TextAlignment="Center"
+                TextWrapping="WrapWholeWords"
+                Visibility="Collapsed" />
+        </Grid>
+
+        <!-- Five equal columns. -->
+        <Grid x:Name="Facts" Grid.Row="2" Margin="0,16,0,0" Padding="15,11" ColumnSpacing="16" Style="{StaticResource CardStyle}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="2">
+                <TextBlock Style="{StaticResource CaptionStyle}" Text="Duración" />
+                <TextBlock x:Name="FactDuration" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Spacing="2">
+                <TextBlock Style="{StaticResource CaptionStyle}" Text="Resolución" />
+                <TextBlock x:Name="FactResolution" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Spacing="2">
+                <TextBlock Style="{StaticResource CaptionStyle}" Text="FPS" />
+                <TextBlock x:Name="FactFps" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <StackPanel Grid.Column="3" Spacing="2">
+                <TextBlock Style="{StaticResource CaptionStyle}" Text="Tamaño" />
+                <TextBlock x:Name="FactSize" Text="…" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <StackPanel Grid.Column="4" Spacing="2">
+                <TextBlock Style="{StaticResource CaptionStyle}" Text="Creado" />
+                <TextBlock x:Name="FactCreated" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Page>

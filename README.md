@@ -41,6 +41,27 @@ El motor arranca la captura automáticamente. El dashboard se conecta por el pip
 
 Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `otomachi-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa **Detener motor** en Ajustes o **Detener motor y salir** en el icono de la bandeja del sistema. Cerrar la ventana (X) la oculta en la bandeja; para salir usa el menú de la bandeja.
 
+## Dashboard WinUI 3 (en transición)
+
+`apps/otomachi-winui/` es la nueva interfaz nativa (C#, WinUI 3, Native AOT). Usa el mismo motor y sustituirá a la de Tauri cuando se complete `docs/winui-parity.md`. Decisiones y mediciones en `docs/adr/029-ui-winui3.md`.
+
+Requisitos extra: SDK de .NET 10.0.404 o posterior y las herramientas de C++ de Visual Studio.
+
+```powershell
+# Desde la raíz. El motor se copia junto a la app al compilar.
+cargo build -p otomachi-engine
+dotnet run --project apps/otomachi-winui/src/OtomachiClips.App
+
+# Pruebas (desde apps/otomachi-winui; las de contrato usan el motor compilado)
+cd apps/otomachi-winui
+dotnet test --project tests/OtomachiClips.Core.Tests
+
+# Instalador Velopack (desde la raíz) -> apps/otomachi-winui/releases/
+powershell -ExecutionPolicy Bypass -File scriptsuild-winui-installer.ps1
+```
+
+Las dos interfaces comparten biblioteca, configuración y `ui-prefs.txt`: no las abras a la vez, porque ambas mostrarían avisos y subirían los clips.
+
 ## Instalador
 
 Genera un instalador NSIS para Windows con el dashboard y el motor (sidecar):

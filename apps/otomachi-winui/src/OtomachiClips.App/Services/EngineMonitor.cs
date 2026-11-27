@@ -1,0 +1,203 @@
+using Microsoft.UI.Dispatching;
+using OtomachiClips.Core;
+using OtomachiClips.Core.Engine;
+using OtomachiClips.Core.Notifications;
+
+namespace OtomachiClips.App.Services;
+
+/// <summary>
+/// The only poller of the engine. The window, the tray and the notices all read from here. Lives on
+/// the UI thread, so its events can touch controls directly.
+/// </summary>
+public sealed class EngineMonitor
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(500);
+
+    private readonly EngineClient _client;
+    private readonly DispatcherQueueTimer _timer;
+    private readonly SaveTracker _tracker = new();
+    private bool _polling;
+    private int _ticks;
+    private ulong? _clipsSaved;
+
+    public EngineMonitor(EngineClient client, DispatcherQueue dispatcher)
+    {
+        _client = client;
+        _timer = dispatcher.CreateTimer();
+        _timer.Interval = Interval;
+        _timer.Tick += async (_, _) => await PollAsync();
+    }
+
+    /// <summary>Null while the engine is offline.</summary>
+    public EngineStatus? Status { get; private set; }
+
+    public EngineConfig? Config { get; private set; }
+
+    public ActiveSource? ActiveSource { get; private set; }
+
+    public CaptureSource[] Sources { get; private set; } = [];
+
+    public EncoderEntry[] Encoders { get; private set; } = [];
+
+    public AudioDevice[] Devices { get; private set; } = [];
+
+    public bool Online => Status is not null;
+
+    /// <summary>Set by the window: while hidden, only the status needed by tray and notices is fetched.</summary>
+    public bool WindowVisible { get; set; } = true;
+
+    /// <summary>Status, connection or the active source changed.</summary>
+    public event Action? Changed;
+
+    /// <summary>Config, sources, encoders or devices were reloaded.</summary>
+    public event Action? ConfigChanged;
+
+    /// <summary>The engine saved a clip from any origin (button, tray or hotkey).</summary>
+    public event Action? ClipSaved;
+
+    public event Action<Notice>? NoticeRaised;
+
+    public void Start()
+    {
+        _timer.Start();
+        _ = PollAsync();
+    }
+
+    public async Task PollAsync()
+    {
+        if (_polling)
+        {
+            return;
+        }
+
+        _polling = true;
+        try
+        {
+            EngineStatus status;
+            try
+            {
+                status = await _client.GetStatusAsync();
+            }
+            catch (EngineException)
+            {
+                GoOffline();
+                return;
+            }
+
+            var reconnected = !Online;
+            Apply(status);
+
+            if (reconnected)
+            {
+                await ReloadCatalogAsync();
+            }
+            else if (WindowVisible && _ticks++ % 3 == 0)
+            {
+                await RefreshActiveSourceAsync();
+            }
+        }
+        catch (Exception e)
+        {
+            // A UI handler failed: log it and keep polling.
+            Log.Error("error al procesar el estado del motor", e);
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
+
+    /// <summary>Takes the status a command returned, without waiting for the next poll.</summary>
+    public void Apply(EngineStatus status)
+    {
+        // Whole percentages: the fill level alone must not redraw the UI on every poll.
+        status = status with { BufferUsagePercent = Math.Round(status.BufferUsagePercent) };
+        var changed = status != Status;
+        Status = status;
+        if (_tracker.Observe(status) is { } notice)
+        {
+            NoticeRaised?.Invoke(notice);
+        }
+
+        if (_clipsSaved is { } previous && status.ClipsSaved > previous)
+        {
+            ClipSaved?.Invoke();
+        }
+
+        _clipsSaved = status.ClipsSaved;
+        if (changed && WindowVisible)
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Redraws after the window comes back: changes were not published while hidden.</summary>
+    public void Refresh() => Changed?.Invoke();
+
+    public async Task ReloadConfigAsync()
+    {
+        try
+        {
+            if (Encoders.Length == 0)
+            {
+                Encoders = await _client.GetEncodersAsync();
+            }
+
+            Config = await _client.GetConfigAsync();
+            ConfigChanged?.Invoke();
+            Changed?.Invoke();
+        }
+        catch (EngineException e)
+        {
+            Log.Warn($"no se pudo leer la configuración: {e.Message}");
+        }
+    }
+
+    /// <summary>Everything that rarely changes: sources, encoders, audio devices and config.</summary>
+    public async Task ReloadCatalogAsync()
+    {
+        try
+        {
+            Sources = await _client.GetSourcesAsync();
+            Devices = await _client.GetAudioDevicesAsync();
+        }
+        catch (EngineException e)
+        {
+            Log.Warn($"no se pudo leer fuentes o dispositivos: {e.Message}");
+        }
+
+        await ReloadConfigAsync();
+        await RefreshActiveSourceAsync();
+    }
+
+    private async Task RefreshActiveSourceAsync()
+    {
+        try
+        {
+            var active = await _client.GetActiveSourceAsync();
+            if (active != ActiveSource)
+            {
+                ActiveSource = active;
+                Changed?.Invoke();
+            }
+        }
+        catch (EngineException)
+        {
+            // The next status poll reports the disconnection.
+        }
+    }
+
+    private void GoOffline()
+    {
+        _tracker.Reset();
+        _clipsSaved = null;
+        if (!Online)
+        {
+            return;
+        }
+
+        Status = null;
+        ActiveSource = null;
+        Changed?.Invoke();
+    }
+}
