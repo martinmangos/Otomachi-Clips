@@ -23,6 +23,10 @@ pub struct Sequence {
     pub out_of_order: usize,
     /// Longest run of workload frames missed at once.
     pub longest_gap: u32,
+    /// How many times the picture moved on by 1, 2, 3... source frames between
+    /// two clip frames: how regularly a faster source was sampled.
+    #[serde(default)]
+    pub steps: std::collections::BTreeMap<u32, u32>,
 }
 
 /// Analyses the frame numbers read from consecutive clip frames.
@@ -43,6 +47,7 @@ pub fn sequence(numbers: &[Option<u32>]) -> Sequence {
             } else if number < previous {
                 out.out_of_order += 1;
             } else {
+                *out.steps.entry(number - previous).or_default() += 1;
                 let gap = number - previous - 1;
                 out.missed += u64::from(gap);
                 out.longest_gap = out.longest_gap.max(gap);
@@ -233,6 +238,7 @@ mod tests {
     fn repeats_gaps_and_disorder_are_counted() {
         let numbers = [Some(5), Some(6), Some(6), Some(9), None, Some(10), Some(8)];
         let s = sequence(&numbers);
+        let steps = [(1, 2), (3, 1)].into_iter().collect();
         assert_eq!(
             s,
             Sequence {
@@ -242,6 +248,7 @@ mod tests {
                 missed: 2,
                 out_of_order: 1,
                 longest_gap: 2,
+                steps,
             }
         );
     }

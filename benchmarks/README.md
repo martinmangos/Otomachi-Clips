@@ -1,6 +1,6 @@
 # Banco de pruebas
 
-Mide cuánto cuesta grabar y comprueba que los clips salgan bien. Decisiones, definiciones y límites en [ADR-035](../docs/adr/035-benchmark-harness-and-frame-pacing.md). Para medir un juego real, ver [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
+Mide cuánto cuesta grabar y comprueba que los clips salgan bien. Decisiones, definiciones y límites en [ADR-035](../docs/adr/035-benchmark-harness-and-frame-pacing.md) y [ADR-036](../docs/adr/036-small-changes-do-not-take-slots.md). Para medir un juego real, ver [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
 
 **Antes de ejecutar:** aparece una ventana sin bordes siempre visible en la pantalla principal y la GPU elegida se carga. `Esc` cierra la ventana (esa prueba queda como fallida). No uses el equipo si quieres cifras comparables, y deja el cursor fuera de la ventana de prueba salvo que quieras medir ese caso.
 
@@ -37,9 +37,45 @@ target\release\otomachi-bench.exe validate C:\ruta\clip.mp4 --seconds 15 --fps 6
 
 `validate` espera un clip de la ventana de prueba; en otros clips el marcador sale como ilegible.
 
+## Sonda de captura y cursor
+
+La sonda captura **sin el motor** y dice qué cuadro de la carga trae cada entrega de Windows, cuándo se marcó, cuándo llegó y cuánto cambió. Con `--spawn` lanza ella la carga:
+
+```powershell
+target\release\otomachi-bench.exe probe OtomachiProbe --spawn 1280x720@60 --seconds 30 --out benchmarks\results\sonda
+```
+
+Añade `--monitor` para capturar la pantalla (la carga debe estar arriba a la izquierda de la principal) y `--no-cursor` para no capturar el cursor. Escribe `<out>.csv`, `<out>.json` (repetidos, perdidos, huecos de más de 50 ms) y `<out>.frames.csv` (cada `Present` de la carga).
+
+El cursor de las pruebas se mueve solo y **mueve tu ratón de verdad**; al acabar lo devuelve a su sitio. Patrones `still`, `circle` y `sweep`; centro, radio y segundos:
+
+```powershell
+target\release\otomachi-bench.exe cursor circle 640 400 200 330
+```
+
+## Escenarios disponibles
+
+| Escenario | Qué compara |
+|---|---|
+| `smoke.toml`, `quick.toml` | Coste sobre la carga (perfiles de `bench.ps1`). |
+| `cursor-window.toml`, `cursor-screen.toml` | Cuadros repetidos con el cursor sobre la captura: ventana y pantalla completa. Lanza a la vez `cursor circle` (centro 640 400 radio 200, o 1280 720 radio 300). |
+| `cadences.toml` | Fuentes de 30 a 180 fps y sin límite, grabadas a 60. |
+
+Se ejecutan con `target\release\otomachi-bench.exe run benchmarks\scenarios\<nombre>.toml --out <carpeta>`. Con `engine.monitor = true` se graba la pantalla; la carga debe cubrirla (`width = 0`, `height = 0`) para que los clips solo contengan la carga. El replay no puede pasar de 60 s (ADR-027). Cada prueba guarda además el `frames.csv` de la carga.
+
+## PresentMon y WPR (administrador)
+
+Opcional y **todavía sin probar**. Desde una PowerShell normal; Windows pide confirmación y solo el grabador corre elevado. Requiere PresentMon 2.6.0 en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`.
+
+```powershell
+.\tools\profiling\Start-Trace.ps1 -Out benchmarks\results\traza -Seconds 300 -Wpr
+```
+
+WPR graba en memoria (búfer circular). Crear `dump.request` en la carpeta guarda lo acumulado; `stop.request` termina antes.
+
 ## Resultados
 
-Cada ejecución escribe en su carpeta (`target\bench\<fecha>-<perfil>` con `bench.ps1`) `results.json` (datos completos: equipo, commit, escenario, cada prueba) y `report.md` (tablas), y los actualiza tras cada prueba. Los clips se borran tras validarlos; `--keep-clips` los conserva. No se versionan resultados ni clips.
+Cada ejecución escribe en su carpeta (`target\bench\<fecha>-<perfil>` con `bench.ps1`) `results.json` (datos completos: equipo, commit, escenario, cada prueba) y `report.md` (tablas), y los actualiza tras cada prueba. Los clips se borran tras validarlos; `--keep-clips` los conserva. No se versionan resultados ni clips: `benchmarks/results/` está en `.gitignore` (los resultados llevan rutas locales).
 
 Código de salida: 0 correcto; 1 falló alguna prueba o clip; 2 no se pudo ejecutar.
 

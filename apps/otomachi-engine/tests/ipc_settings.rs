@@ -166,6 +166,18 @@ async fn update_settings_applies_persists_and_rejects_atomically() {
     h.server.abort();
 }
 
+/// `N` combinations nothing on this PC holds right now (keyboard utilities
+/// take some): found by binding each and letting go.
+fn free_combos<const N: usize>(modifiers: &str) -> [String; N] {
+    let mut free = (13..=24)
+        .map(|key| format!("{modifiers}+F{key}"))
+        .filter(|combo| {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            HotkeyController::with_events(tx).rebind(combo).is_ok()
+        });
+    std::array::from_fn(|_| free.next().expect("enough free combinations"))
+}
+
 #[tokio::test]
 async fn hotkey_is_reregistered_and_a_taken_combo_keeps_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -181,38 +193,38 @@ async fn hotkey_is_reregistered_and_a_taken_combo_keeps_the_old_one() {
         ..SettingsPatch::default()
     };
 
-    // Unusual combos (F17..F19): registrations are system-wide.
+    // Registrations are system-wide: use combinations nothing else holds.
+    let [first, second, taken] = free_combos("Alt+Shift");
     assert!(matches!(
-        h.update(set("Ctrl+Alt+Shift+F18")).await,
-        MessageType::EngineStatusResponse(s) if s.hotkey == "Ctrl+Alt+Shift+F18" && s.hotkey_registered
+        h.update(set(&first)).await,
+        MessageType::EngineStatusResponse(s) if s.hotkey == first && s.hotkey_registered
     ));
     assert!(matches!(
-        h.update(set("Ctrl+Alt+Shift+F19")).await,
-        MessageType::EngineStatusResponse(s) if s.hotkey == "Ctrl+Alt+Shift+F19" && s.hotkey_registered
+        h.update(set(&second)).await,
+        MessageType::EngineStatusResponse(s) if s.hotkey == second && s.hotkey_registered
     ));
 
-    // Another registration holds F17: the request fails, F19 stays.
+    // Another registration holds the third: the request fails, the second stays.
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut squatter = HotkeyController::with_events(tx);
-    squatter.rebind("Ctrl+Alt+Shift+F17").unwrap();
-    let message = error_text(h.update(set("Ctrl+Alt+Shift+F17")).await);
+    squatter.rebind(&taken).unwrap();
+    let message = error_text(h.update(set(&taken)).await);
     assert_eq!(message, "Atajo en uso por otra aplicación");
     let status = h.status().await;
-    assert_eq!(status.hotkey, "Ctrl+Alt+Shift+F19");
+    assert_eq!(status.hotkey, second);
     assert!(status.hotkey_registered);
     let (saved, _) = EngineConfig::load_or_default(&config_path).unwrap();
-    assert_eq!(saved.hotkey_save, "Ctrl+Alt+Shift+F19");
+    assert_eq!(saved.hotkey_save, second);
 
     let message = error_text(h.update(set("Ctrl+Foo")).await);
     assert!(message.contains("hotkey"), "{message}");
 
-    // The failed switch released nothing: F19 is still ours, F18 is free again.
+    // The failed switch released nothing: the second is still ours, the first
+    // is free again.
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut probe = HotkeyController::with_events(tx);
-    probe
-        .rebind("Ctrl+Alt+Shift+F18")
-        .expect("F18 was released");
-    assert!(probe.rebind("Ctrl+Alt+Shift+F19").is_err());
+    probe.rebind(&first).expect("the first was released");
+    assert!(probe.rebind(&second).is_err());
     h.server.abort();
 }
 

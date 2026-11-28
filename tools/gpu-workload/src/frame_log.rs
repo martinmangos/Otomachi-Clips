@@ -9,16 +9,19 @@ use std::path::PathBuf;
 
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
-/// What DXGI says about presents. `shown_*` describe the newest present known
-/// to have reached the screen; zero when DXGI has no statistics yet.
+/// What DXGI says about presents (`DXGI_FRAME_STATISTICS`). `shown_*` describe
+/// the newest present known to have reached the screen; `sync_*` are a later
+/// refresh and its time, from which the time of `shown_refresh` follows. All
+/// zero while DXGI has no statistics.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PresentStats {
     /// The present just made.
     pub present_id: u32,
     pub shown_id: u32,
     pub shown_refresh: u32,
-    /// QPC time of that refresh, in 100 ns ticks.
-    pub shown_ticks: i64,
+    pub sync_refresh: u32,
+    /// QPC time of `sync_refresh`, in 100 ns ticks.
+    pub sync_ticks: i64,
 }
 
 /// A QPC counter value in 100 ns ticks.
@@ -74,20 +77,21 @@ impl FrameLog {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&self.path)?);
         writeln!(
             out,
-            "frame,present_before,present_after,present_id,shown_id,shown_refresh,shown_qpc"
+            "frame,present_before,present_after,present_id,shown_id,shown_refresh,sync_refresh,sync_qpc"
         )?;
         for r in &self.rows {
             let s = r.stats;
             writeln!(
                 out,
-                "{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{}",
                 r.frame,
                 r.before,
                 r.after,
                 s.present_id,
                 s.shown_id,
                 s.shown_refresh,
-                s.shown_ticks
+                s.sync_refresh,
+                s.sync_ticks
             )?;
         }
         out.flush()

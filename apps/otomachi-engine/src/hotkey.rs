@@ -446,40 +446,49 @@ mod platform {
             drop(first);
         }
 
+        /// `N` combinations nothing on this PC holds right now: registrations
+        /// are system-wide and other programs (keyboard utilities) take some.
+        /// Each test uses its own modifiers, so they never pick the same one.
+        fn free_combos<const N: usize>(modifiers: &str) -> [String; N] {
+            let mut free = (13..=24)
+                .map(|key| format!("{modifiers}+F{key}"))
+                .filter(|combo| spawn(combo, unbounded_channel().0).is_ok());
+            std::array::from_fn(|_| free.next().expect("enough free combinations"))
+        }
+
         #[test]
         fn rebind_switches_combo_and_failure_keeps_the_old_one() {
-            // F20..F22 are used by no other test: registrations are system-wide.
+            let [first, second, taken] = free_combos("Ctrl+Shift");
             let (tx, _rx) = unbounded_channel();
             let mut controller = HotkeyController::with_events(tx);
             assert_eq!(controller.active(), None);
 
-            controller.rebind("Ctrl+Alt+Shift+F20").expect("first bind");
-            assert_eq!(controller.active(), Some("Ctrl+Alt+Shift+F20"));
+            controller.rebind(&first).expect("first bind");
+            assert_eq!(controller.active(), Some(first.as_str()));
             // Same combo again (any spelling) is a no-op, not "in use".
-            controller.rebind("ctrl+alt+shift+f20").expect("same combo");
+            controller
+                .rebind(&first.to_lowercase())
+                .expect("same combo");
 
-            controller.rebind("Ctrl+Alt+Shift+F21").expect("switch");
-            assert_eq!(controller.active(), Some("Ctrl+Alt+Shift+F21"));
+            controller.rebind(&second).expect("switch");
+            assert_eq!(controller.active(), Some(second.as_str()));
             // The old combo was released...
-            let (tx, _rx) = unbounded_channel();
-            drop(spawn("Ctrl+Alt+Shift+F20", tx).expect("F20 must be free again"));
+            drop(spawn(&first, unbounded_channel().0).expect("the first must be free again"));
 
             // ...and a taken combo is refused without losing the current one.
-            let (tx, _rx) = unbounded_channel();
-            let squatter = spawn("Ctrl+Alt+Shift+F22", tx).expect("squatter");
+            let squatter = spawn(&taken, unbounded_channel().0).expect("squatter");
             assert!(matches!(
-                controller.rebind("Ctrl+Alt+Shift+F22"),
+                controller.rebind(&taken),
                 Err(HotkeyError::Register { .. })
             ));
             assert!(matches!(
                 controller.rebind("nonsense"),
                 Err(HotkeyError::Parse { .. })
             ));
-            assert_eq!(controller.active(), Some("Ctrl+Alt+Shift+F21"));
-            let (tx, _rx) = unbounded_channel();
+            assert_eq!(controller.active(), Some(second.as_str()));
             assert!(
-                spawn("Ctrl+Alt+Shift+F21", tx).is_err(),
-                "F21 must still be registered by the controller"
+                spawn(&second, unbounded_channel().0).is_err(),
+                "the controller must still hold the second"
             );
             drop(squatter);
         }

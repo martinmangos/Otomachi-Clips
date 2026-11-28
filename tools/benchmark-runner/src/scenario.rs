@@ -112,6 +112,10 @@ impl Scenario {
                 u64::from(self.replay_seconds) <= self.measure_seconds,
                 "the replay must fit in the measured window",
             ),
+            (
+                self.replay_seconds <= 60,
+                "the app keeps at most 60 s of replay (ADR-027)",
+            ),
         ];
         match checks.iter().find(|(ok, _)| !ok) {
             Some((_, message)) => Err((*message).to_string()),

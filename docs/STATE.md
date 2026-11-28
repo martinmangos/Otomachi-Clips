@@ -20,6 +20,17 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-28 — Cursor y cambios pequeños (ADR-036)
+
+- Causa de la mayor parte de los repetidos, reproducida sin la app: mover el cursor (u otros cambios pequeños del escritorio) hace que Windows entregue otra vez la misma imagen, y esas entregas quitaban turnos a los cuadros nuevos.
+- Corregido con `DirtyRegions` (Windows 11 24H2+). Pantalla completa con cursor en movimiento: antes hasta 50 % de repetidos, ahora como mucho 0,7 %. Matriz de 30 a 180 fps y sin límite sin repetidos evitables.
+- Coste frente a la versión anterior: −0,9 % de fps sin límite; sin diferencia clara con la GPU saturada. Unos 2,5 puntos más de 3D al grabar la pantalla con el cursor en movimiento.
+- Herramientas nuevas: sonda de captura independiente, cursor reproducible, registro por cuadro de la carga y escenarios de cursor y cadencias.
+- **Sin reproducir:** los cortes de 100–170 ms. **No disponible:** PresentMon y WPR (elevación cancelada).
+- **Pendiente:** regularidad temporal con fuentes rápidas, cargas más parecidas a juegos, perfiles de estrés y duración, audio y sincronía, comparación con OBS y otros, y otras pantallas y GPUs.
+
+**Verificado:** `scripts/check.ps1` completo en verde (408 pruebas, 4 ignoradas; las 2 de atajos ahora eligen combinaciones libres). `dotnet test` 49 de 49.
+
 ## 2026-11-28 — Banco de pruebas y cuadros repetidos (ADR-035)
 
 - Banco repetible (`scripts/bench.ps1`, [benchmarks/README.md](../benchmarks/README.md)): carga gráfica propia, motor aislado, comparación pareada entre versiones y validación de cada clip, contando cuadros repetidos y perdidos con un marcador en la imagen.
@@ -125,7 +136,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Reproducir el caso del cursor sobre la zona capturada y los cortes de captura, y medir con un juego real (ADR-035).
+0. Muestrear con más regularidad las fuentes rápidas y medir con un juego real; localizar los cortes de captura si vuelven (ADR-036).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

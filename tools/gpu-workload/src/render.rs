@@ -280,7 +280,8 @@ impl Renderer {
             present_id,
             shown_id: statistics.PresentCount,
             shown_refresh: statistics.PresentRefreshCount,
-            shown_ticks: qpc_ticks(statistics.SyncQPCTime),
+            sync_refresh: statistics.SyncRefreshCount,
+            sync_ticks: qpc_ticks(statistics.SyncQPCTime),
         }
     }
 

@@ -61,6 +61,52 @@ target\release\otomachi-bench.exe cursor circle 1280 720 300 340
 
 mientras en otra terminal corre `otomachi-bench run benchmarks\scenarios\cursor-screen.toml` (o `cursor-window.toml` con el centro 640 400 y radio 200).
 
+### Comprobación de regresiones
+
+`quick` con 3 parejas, frente a `c9871a0`, cursor fuera de la carga. Los 12 clips grabados de cada carga decodificaron sin errores.
+
+| Carga | Efecto sobre la carga, nueva frente a anterior | Repetidos |
+|---|---|---|
+| GPU saturada, 60 fps | 60 fps en ambas. 1 % low y 0,1 % low sin diferencia clara (los intervalos admiten hasta −8 % y −34 %). | 0 a 2 cuadros por clip en ambas |
+| Sin límite | **−0,9 % de fps y −1,4 % de 1 % low** (diferencias claras); p99 +0,1 ms. CPU del motor +1,5 puntos de un núcleo. Dentro del objetivo del 1–2 %, pero es un coste. | 0 en ambas |
+
+No se ha separado de dónde sale ese coste (lectura de las zonas cambiadas en cada entrega o trabajo de Windows al calcularlas).
+
+### Cadencias de la fuente
+
+Carga a 720p grabada a 60 fps, una prueba por cadencia con la versión nueva. Los repetidos «obligados» son (60 − N)/60 con una fuente de N < 60 fps.
+
+| Fuente | 30 | 50 | 59 | 60 | 61 | 75–180 y sin límite (≈448) |
+|---|---|---|---|---|---|---|
+| Repetidos en el clip | 49,89 % | 16,69 % | 1,72 % | 0 % | 0,14 % | 0 % |
+| Obligados | 50 % | 16,67 % | 1,66 % | 0 % | 0 % | 0 % |
+
+Por encima de 60 fps, los cuadros de origen que faltan coinciden con los esperados ((N − 60)/60).
+
+**Regularidad con fuentes rápidas** (2 parejas por cadencia). Cuadros de origen que avanza la imagen entre dos cuadros del clip:
+
+| Fuente → ideal | Anterior: media, desviación, proporción en el ideal | Nueva |
+|---|---|---|
+| 120 → 2 | 2,00 · 0,75 · 52 % | 2,00 · 0,59 · 65 % |
+| 144 → 2,4 (2 o 3) | 2,40 · 0,92 · 70 % | 2,40 · 0,88 · 73 % |
+| 180 → 3 | 3,00 · 1,07 · 6 % | 3,00 · 0,92 · 38 % |
+
+La nueva no repite nada y es algo más regular, pero queda lejos del ideal: el regulador toma el primer cuadro admisible de cada turno, no el más cercano a su hora. Es la siguiente mejora candidata (hipótesis, sin probar).
+
+## Cortes de captura de 100–170 ms (ADR-035): no reproducidos
+
+4 min con la sonda sin la app y 4 min grabando con la app: ningún hueco de más de 50 ms salvo el de arranque; en la sonda, entrega más lenta 20,8 ms tras su marca. Antes, 60 s de traza tampoco los mostraron. **La causa sigue sin identificarse.** Si vuelven, la sonda y `frames.csv` (hora de cada `Present`) dicen si faltan en lo que entrega Windows o en el motor.
+
+## Observabilidad
+
+- **PresentMon y WPR: no disponibles.** Necesitan administrador y en esta sesión se canceló el aviso de elevación. `tools/profiling` los ejecuta con elevación limitada a ellos; ese script **aún no se ha ejecutado**.
+- **Alternativa sin administrador:** la carga registra por cuadro (`frames.csv`) la hora QPC de cada `Present` y `DXGI_FRAME_STATISTICS`. Da la cadencia en pantalla (refrescos entre cuadros mostrados; refresco medido 5,5556 ms = 180,0 Hz). Las demoras hasta la pantalla salen negativas en parte de los casos: **no se usan como latencia**.
+- Esa cadencia muestra que la propia carga a 60 fps no sale cada 3 refrescos exactos: entre 0 % y 40 % de sus cuadros salen a 2 o 4, según la fase de cada ejecución, porque su reloj no es el de la pantalla.
+
+## Pruebas de atajos
+
+Fallaban porque otro programa de este equipo tiene registradas `Ctrl+Alt+Shift+F13` a `F21` (error 1409; Windows no dice cuál; Armoury Crate es un candidato sin confirmar). La app ya lo detecta y avisa. Las pruebas eligen ahora combinaciones libres en el momento. No se tocó ningún programa.
+
 ## Consecuencias y límites
 
 - Un juego o una aplicación que de verdad cambie menos del 5 % por cuadro (animaciones pequeñas sobre un fondo fijo) entra en los clips por el plazo de cada turno: se graba la versión más reciente, con hasta unos 9 ms de margen. No se ha medido con una aplicación así.

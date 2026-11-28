@@ -1,0 +1,113 @@
+# Sources at, below and above the clip's 60 fps. Below it the clip must repeat
+# (60 - N)/60 of its frames; above it every frame must be new. The benchmark
+# tells the two apart from these numbers.
+name = "cadences"
+repetitions = 1
+warmup_seconds = 4
+measure_seconds = 15
+replay_seconds = 12
+calibrate_seconds = 4
+seed = 5
+conditions = ["D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+[[loads]]
+name = "fps-030"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 30
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-050"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 50
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-059"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 59
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-060"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 60
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-061"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 61
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-075"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 75
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-090"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 90
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-120"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 120
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-144"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 144
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-165"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 165
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "fps-180"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 180
+target_gpu_ms = 3.0
+
+[[loads]]
+name = "sin-limite"
+adapter = "minimum-power"
+width = 1280
+height = 720
+fps = 0
+target_gpu_ms = 3.0
