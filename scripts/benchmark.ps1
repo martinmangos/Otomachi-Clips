@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Mide cuanto le cuesta OtomachiClips a un juego: FPS con PresentMon SIN el motor (fase A)
   y CON el motor grabando a -Fps (fase B), mas las estadisticas del motor.
@@ -191,8 +191,8 @@ function Invoke-PresentMon([string]$csv, [int]$secs, [scriptblock]$during = $nul
 }
 
 # ---------- Fase A: sin motor ----------
-$wasEngine = @(Get-Process -Name 'otomachi-engine', 'otomachi-desktop' -ErrorAction SilentlyContinue)
-$desktopExe = ($wasEngine | Where-Object { $_.ProcessName -eq 'otomachi-desktop' } | Select-Object -First 1).Path
+$wasEngine = @(Get-Process -Name 'otomachi-engine', 'OtomachiClips' -ErrorAction SilentlyContinue)
+$desktopExe = ($wasEngine | Where-Object { $_.ProcessName -eq 'OtomachiClips' } | Select-Object -First 1).Path
 if (-not $DryRun -and $wasEngine) {
     Write-Host "Cierro OtomachiClips durante la prueba (se reabre al final)."
     $wasEngine | Stop-Process -Force

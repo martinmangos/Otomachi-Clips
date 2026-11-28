@@ -1,11 +1,11 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 
 namespace OtomachiClips.Core.Settings;
 
 /// <summary>
-/// Desktop-only preferences in <c>ui-prefs.txt</c> next to the engine config. Same format as the
-/// Tauri app, so both can be used during the migration.
+/// Desktop-only preferences in <c>ui-prefs.txt</c> next to the engine config. The six-line format
+/// is kept for compatibility with files written by earlier builds.
 /// </summary>
 public sealed class UiPrefs
 {

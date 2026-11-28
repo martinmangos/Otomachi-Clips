@@ -1,15 +1,15 @@
-# OtomachiClips
+﻿# OtomachiClips
 
 Aplicación nativa de escritorio para Windows que captura gameplay de forma continua y guarda los últimos N segundos con un solo atajo (replay retroactivo).
 
-> **Estado:** beta/funcional. Captura real (WGC), codificación H.264 (Media Foundation), captura de audio WASAPI con pista AAC-LC en contenedor MP4 propio, buffer circular de replay retroactivo, UI Tauri 2, hotkey global (`Ctrl+Shift+F9`), persistencia TOML, pausa en reposo (`Ready`) y autoarranque con Windows integrados.
+> **Estado:** beta/funcional. Captura real (WGC), codificación H.264 (Media Foundation), captura de audio WASAPI con pista AAC-LC en contenedor MP4 propio, buffer circular de replay retroactivo, dashboard WinUI 3, hotkey global (`Ctrl+Shift+F9`), persistencia TOML, pausa en reposo (`Ready`) y autoarranque con Windows integrados.
 
 ---
 
 ## Stack
 
 - **Rust 2024** (1.85+), workspace con crates desacoplados.
-- **Tauri 2** para el dashboard (HTML/CSS/JS sin bundler).
+- **WinUI 3** (C# / .NET 10, Native AOT) para el dashboard.
 - **Named Pipes** de Windows + JSON con framing length-prefixed.
 - **SQLite** para la biblioteca de clips.
 - **Media Foundation / WGC / WASAPI** para captura y audio reales.
@@ -19,7 +19,7 @@ Aplicación nativa de escritorio para Windows que captura gameplay de forma cont
 1. Windows 10/11.
 2. [Rust](https://rustup.rs) estable (MSVC). Verificado con 1.100.0.
 3. Visual Studio Build Tools 2022 con la carga de trabajo **Desktop development with C++**.
-4. WebView2 Runtime (viene con Windows 11 y con Edge actualizado).
+4. SDK de .NET 10.0.404 o posterior (para compilar el dashboard WinUI 3).
 
 ## Compilar y ejecutar
 
@@ -33,17 +33,19 @@ cargo test --workspace
 # Terminal 1: motor de captura (escucha en \\.\pipe\otomachi-engine)
 cargo run -p otomachi-engine
 
-# Terminal 2: dashboard
-cargo run -p otomachi-desktop
+# Terminal 2: dashboard WinUI 3
+dotnet run --project apps/otomachi-winui/src/OtomachiClips.App
 ```
 
 El motor arranca la captura automáticamente. El dashboard se conecta por el pipe, muestra el estado del buffer y permite guardar clips.
 
 Si al abrir el dashboard el motor no está en marcha, el dashboard lanza `otomachi-engine.exe` desde su misma carpeta (sin ventana de consola). El motor **no se cierra** al cerrar el dashboard, para que el replay siga activo; para detenerlo usa **Detener motor** en Ajustes o **Detener motor y salir** en el icono de la bandeja del sistema. Cerrar la ventana (X) la oculta en la bandeja; para salir usa el menú de la bandeja.
 
-## Dashboard WinUI 3 (en transición)
+## Dashboard WinUI 3
 
-`apps/otomachi-winui/` es la nueva interfaz nativa (C#, WinUI 3, Native AOT). Usa el mismo motor y sustituirá a la de Tauri cuando se complete `docs/winui-parity.md`. Decisiones y mediciones en `docs/adr/029-ui-winui3.md`.
+`apps/otomachi-winui/` es la interfaz nativa (C#, WinUI 3, Native AOT) y sustituye al antiguo
+dashboard Tauri (retirado el 2026-11-27). Usa el mismo motor y el mismo protocolo IPC. Decisiones,
+mediciones y paridad en `docs/adr/029-ui-winui3.md` y `docs/winui-parity.md`.
 
 Requisitos extra: SDK de .NET 10.0.404 o posterior y las herramientas de C++ de Visual Studio.
 
@@ -60,25 +62,23 @@ dotnet test --project tests/OtomachiClips.Core.Tests
 powershell -ExecutionPolicy Bypass -File scriptsuild-winui-installer.ps1
 ```
 
-Las dos interfaces comparten biblioteca, configuración y `ui-prefs.txt`: no las abras a la vez, porque ambas mostrarían avisos y subirían los clips.
-
 ## Instalador
 
-Genera un instalador NSIS para Windows con el dashboard y el motor (sidecar):
+Genera el instalador Velopack (y el portable) con el dashboard WinUI 3 y el motor:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+powershell -ExecutionPolicy Bypass -File scripts\build-winui-installer.ps1
 ```
 
-El script compila el motor en release, lo copia a `apps/otomachi-desktop/binaries/` con el nombre que exige Tauri, instala `tauri-cli ^2` si falta (tarda varios minutos la primera vez) y ejecuta `cargo tauri build --bundles nsis` con `apps/otomachi-desktop/tauri.installer.conf.json`. El resultado se copia a `dist/OtomachiClips_<versión>_x64-setup.exe`.
+El script compila el motor en release, publica la app con Native AOT (motor y `sounds\` junto al
+ejecutable) y empaqueta con `vpk`. El resultado queda en `apps/otomachi-winui/releases/`
+(`OtomachiClips.Desktop-win-Setup.exe` y el `.zip` portable).
 
 Detalles:
 
-- **Instalación por usuario:** no pide administrador; se instala en `%LOCALAPPDATA%\OtomachiClips`.
-- **WebView2:** si falta el runtime, el instalador lo descarga (modo `downloadBootstrapper`).
-- **Primera build:** Tauri descarga NSIS automáticamente; requiere conexión.
+- **Instalación por usuario:** no pide administrador; se instala en `%LOCALAPPDATA%\OtomachiClips.Desktop`.
 - **Sin firma de código:** Windows SmartScreen puede avisar al ejecutar el instalador.
-- **Motor:** el instalador deja `otomachi-engine.exe` junto a `OtomachiClips.exe`. Una build de `cargo tauri build` sin el overlay `tauri.installer.conf.json` genera un instalador **sin motor**; usa siempre el script.
+- **Motor:** el instalador deja `otomachi-engine.exe` junto a `OtomachiClips.exe`.
 - **Autoarranque con Windows:** configurable con un toggle en los Ajustes del dashboard (escribe en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
 - **Pendiente:** firma de código.
 - El hotkey global ya no forma parte de M10 (ver AGENTS.md).
@@ -136,24 +136,24 @@ El códec de vídeo (`video_codec = "h264" | "hevc" | "av1"`, por defecto `h264`
 - Protocolo IPC tipado con framing y errores (`otomachi-ipc`).
 - Transporte real sobre Named Pipes de Windows con servidor y cliente async (`otomachi-ipc::transport`).
 - Motor con máquina de estados, pipeline real WGC + H.264 (o ticker simulado con `--simulated`), guardado de clips y SQLite (`otomachi-engine`).
-- Dashboard Tauri 2 con estado en vivo, buffer, guardado, biblioteca, ajustes y fuentes (`otomachi-desktop`).
-- 181 tests pasando en Windows (`cargo test --workspace`).
+- Dashboard WinUI 3 con estado en vivo, buffer, guardado, biblioteca, ajustes y fuentes (`apps/otomachi-winui`).
+- 403 tests de Rust pasando en Windows (`cargo test --workspace`) y 42 de C# (`OtomachiClips.Core.Tests`).
 
 ## Limitaciones actuales
 
 - Encoders por hardware vía Media Foundation (H.264, HEVC, AV1). Solo probado en NVIDIA RTX 3060 (H.264 y HEVC); AMD, Intel y AV1 sin probar. La CPU solo se usa con `allow_software_encoder` (solo H.264).
-- Copia de cada frame GPU→CPU y conversión BGRA→NV12 en CPU (sin ruta zero-copy).
+- La ruta NVENC usa texturas NV12 en GPU (zero-copy); la ruta MFT asíncrona y el encoder software sí hacen readback cuando hace falta.
 - Audio: solo audio del sistema (loopback); sin micrófono en el motor ni audio por aplicación.
 - Cada clip se guarda como `.mp4` y además como `.clip` (formato interno).
 - Hotkey global `Ctrl+Shift+F9` en el engine: guarda el replay con el juego enfocado y sin dashboard (`--hotkey <COMBO>` / `--no-hotkey`). Si la combinación ya está en uso, el motor lo registra en el log y sigue sin hotkey.
-- Sin protección de instancia única en el dashboard.
+- Protección de instancia única en el dashboard WinUI 3 (un segundo arranque muestra la ventana existente).
 
 ## Estructura
 
 ```
 apps/
   otomachi-engine/     Motor + servidor IPC (binario)
-  otomachi-desktop/    Dashboard Tauri 2 (binario)
+  otomachi-winui/      Dashboard WinUI 3 (C#, Native AOT)
 crates/
   otomachi-common/     Tipos, estado, config, errores
   otomachi-replay/     Buffer circular + snapshots
@@ -162,7 +162,6 @@ crates/
   otomachi-encoder/    Trait Encoder + Mock
   otomachi-media/      Trait Muxer + Mock
   otomachi-storage/    SQLite + rutas por defecto
-  otomachi-ui-components/Temas y colores
   otomachi-capture-win/ Windows Graphics Capture (M1)
   otomachi-encoder-win/ Media Foundation H.264 (M2)
   otomachi-audio/      WASAPI (stub, M3)
@@ -179,7 +178,7 @@ docs/                  Arquitectura, ADRs, estado
 | M3 — Audio WASAPI | ⬜ |
 | M4 — Replay buffer | ✅ |
 | M5 — Engine + IPC Named Pipes | ✅ |
-| M6 — UI Tauri 2 | 🟡 funcional con fuentes reales y selector de fuente |
+| M6 — UI WinUI 3 | ✅ dashboard nativo; paridad verificada en `docs/winui-parity.md` |
 | M7 — Multi-GPU | 🟡 detección NVIDIA/AMD/Intel; validado solo en NVIDIA |
 | M8 — Performance Governor | ❌ Eliminado el 2026-11-27 (código muerto) |
 | M9 — Biblioteca SQLite | ✅ |

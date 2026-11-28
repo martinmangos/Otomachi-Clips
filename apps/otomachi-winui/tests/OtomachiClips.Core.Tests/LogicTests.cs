@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using OtomachiClips.Core.Engine;
 using OtomachiClips.Core.Notifications;
 using OtomachiClips.Core.Platform;
@@ -31,7 +31,7 @@ public sealed class PrefsTests
         Assert.Equal(expected, UiPrefs.Parse($"sound_volume={value}\n").SoundVolume);
 
     [Fact]
-    public void Round_trips_in_the_format_of_the_tauri_app()
+    public void Round_trips_in_the_legacy_prefs_format()
     {
         using var dir = new TempDir();
         var path = Path.Combine(dir.Path, "ui-prefs.txt");

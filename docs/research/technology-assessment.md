@@ -1,7 +1,7 @@
-# Technology Assessment — OtomachiClips (M0)
+﻿# Technology Assessment — OtomachiClips (M0)
 
 **Fecha:** 2026-11-22  
-**Estado:** Provisional, requiere validación en Windows real.
+**Estado:** Documento histórico de M0. La UI elegida fue Tauri 2 y después se retiró en favor de WinUI 3 (ADR-029, 2026-11-27); la comparación de esta sección no refleja la decisión final.
 
 ## 1. Captura de video: Windows Graphics Capture vs DXGI Desktop Duplication
 

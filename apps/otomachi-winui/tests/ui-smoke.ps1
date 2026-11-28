@@ -188,7 +188,8 @@ try {
         if ([DateTime]::UtcNow -gt $deadline) { throw 'SaveReplay did not create an .mp4' }
         Start-Sleep -Milliseconds 500
     }
-    Invoke-El (Find-El $win 'Ver todos')
+    Select-Nav $win 'HomeItem'
+    Invoke-El (Find-El $win 'Ver todos' 15000)
     Wait-Text $win 'Summary' '1 clip'
     Write-Step 'ok Guardar clip + Ver todos + 1 clip en la biblioteca'
 
@@ -204,7 +205,8 @@ try {
     # Sin motor: la biblioteca sigue visible; reconectar restaura el estado.
     Stop-OurProcess $engineProc
     Wait-Text $win 'EngineText' 'Motor sin conexión'
-    Assert-Contains $win 'Summary' '1 clip'
+    Select-Nav $win 'LibraryItem'
+    Wait-Text $win 'Summary' '1 clip'
     Write-Step 'ok biblioteca sin motor'
     Start-Engine
     Invoke-El (Find-El $win 'Reconectar con el motor')

@@ -1,4 +1,9 @@
-# OtomachiClips — Agent Quick Reference
+﻿# OtomachiClips — Agent Quick Reference
+
+## Reparto de modelos
+- **Opus 5.5** → Arquitectura, planificación, orquestación y problemas complejos.
+- **Sonnet 5.5** → Implementación, refactorización y pruebas.
+- **Haiku 5.5** → Exploración del repositorio, lectura de archivos y búsqueda de contexto.
 
 ## Objetivo central
 Aplicación nativa de escritorio (Windows) para captura de videojuegos con replay retroactivo, escrita en Rust.
@@ -6,11 +11,11 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 331 tests unitarios + integración
+cargo test --workspace                  # 403 tests unitarios + integración
 .\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests
-cargo build --release -p otomachi-engine -p otomachi-desktop
+cargo build --release -p otomachi-engine
 cargo run -p otomachi-engine            # Motor + servidor IPC (autostart)
-cargo run -p otomachi-desktop           # Dashboard Tauri 2
+dotnet run --project apps/otomachi-winui/src/OtomachiClips.App   # Dashboard WinUI 3
 cd crates/otomachi-common && cargo test # Test por crate
 ```
 
@@ -31,7 +36,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
 - `apps/otomachi-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker).
-- `apps/otomachi-desktop/` — Dashboard Tauri 2: `src/main.rs` (comandos), `ui/` (HTML/CSS/JS).
+- `apps/otomachi-winui/` — Dashboard WinUI 3 (C#, Native AOT): `src/OtomachiClips.App` (XAML, bandeja, aviso) y `src/OtomachiClips.Core` (IPC, preferencias, biblioteca).
 - `crates/otomachi-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.
 - `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
@@ -39,7 +44,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ## Puntos de extensión
 - **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Pausa de captura/encode en `Ready`.
 - **M10:** instalador NSIS (ADR-015), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
-- **Pendiente:** firma de código, zero-copy GPU (`IMFDXGIDeviceManager`), verificar AMD/Intel/AV1, miniaturas y pantalla de diagnósticos.
+- **Pendiente:** firma de código, verificar AMD/Intel/AV1, miniaturas y pantalla de diagnósticos.
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`otomachi-ipc`) y framing `[u32 BE][JSON]`.
@@ -50,7 +55,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
-- `cargo test --workspace` pasa (331 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
+- `cargo test --workspace` pasa (403 tests; incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
 - Sin warnings nuevos.
 - ADRs actualizados cuando cambia una decisión arquitectónica.
 - `docs/STATE.md` reflejando hitos completados.
@@ -69,8 +74,3 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - `docs/research/technology-assessment.md` — evaluación de tecnologías.
 - `docs/adr/` — decisiones con contexto y alternativas.
 - `docs/testing/` — metodología de pruebas.
-
-## Reparto de modelos
-- **Opus 5.5** → Arquitectura, planificación, orquestación y problemas complejos.
-- **Sonnet 5.5** → Implementación, refactorización y pruebas.
-- **Haiku 5.5** → Exploración del repositorio, lectura de archivos y búsqueda de contexto.

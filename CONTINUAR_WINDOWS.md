@@ -1,4 +1,4 @@
-# 🪟 OtomachiClips — Continuar en Windows
+﻿# 🪟 OtomachiClips — Continuar en Windows
 
 **Fecha de documentación:** 2026-11-23
 
@@ -14,8 +14,8 @@
 |------|--------|
 | Workspace / toolchain | ✅ Rust 1.100.0, MSVC, VS Build Tools 2022 |
 | `cargo check --workspace --all-targets` | ✅ Sin errores ni warnings |
-| `cargo test --workspace` | ✅ **331 tests** (4 ignorados de hardware) |
-| UI Tauri 2 | ✅ Dashboard, biblioteca, ajustes, bandeja y aviso de clip |
+| `cargo test --workspace` | ✅ **403 tests** (8 ignorados de hardware) |
+| UI WinUI 3 | ✅ Dashboard, biblioteca, ajustes, bandeja y aviso de clip |
 | IPC Named Pipes | ✅ Servidor, cliente y tests E2E |
 | Captura WGC | ✅ M1 (monitor y ventana) |
 | Encoder Media Foundation | ✅ M2 (H.264/HEVC/AV1 por hardware; software solo con permiso) |
@@ -33,7 +33,7 @@ Requisitos:
 1. Windows 10/11.
 2. Rust estable con host MSVC (verificado con 1.100.0).
 3. Visual Studio Build Tools 2022 con **Desktop development with C++**.
-4. WebView2 Runtime (incluido en Windows 11 y en Edge actualizado).
+4. SDK de .NET 10.0.404 o posterior (dashboard WinUI 3).
 
 ```powershell
 # Validar todo el workspace
@@ -45,8 +45,8 @@ cargo test --workspace
 # Terminal 1: motor de captura
 cargo run -p otomachi-engine
 
-# Terminal 2: dashboard
-cargo run -p otomachi-desktop
+# Terminal 2: dashboard WinUI 3
+dotnet run --project apps/otomachi-winui/src/OtomachiClips.App
 ```
 
 El motor escucha en `\\.\pipe\otomachi-engine` y arranca la captura simulada automáticamente. El dashboard se conecta al pipe, consulta el estado cada 1.5 s y permite guardar clips.
@@ -67,13 +67,14 @@ El motor escucha en `\\.\pipe\otomachi-engine` y arranca la captura simulada aut
 ### Build de release
 
 ```powershell
-cargo build --release -p otomachi-engine -p otomachi-desktop
+cargo build --release -p otomachi-engine
+powershell -ExecutionPolicy Bypass -File scripts\build-winui-installer.ps1
 ```
 
 Artefactos:
 
 - `target/release/otomachi-engine.exe`
-- `target/release/otomachi-desktop.exe`
+- `apps/otomachi-winui/releases/OtomachiClips.Desktop-win-Setup.exe` (y el portable)
 
 ---
 
@@ -87,10 +88,10 @@ otoclips/
 │   │   ├── src/service.rs      # Estado, buffer, guardado, SQLite
 │   │   ├── src/server.rs       # Dispatch IPC
 │   │   └── tests/ipc_server.rs # E2E engine + pipe + archivo
-│   └── otomachi-desktop/       # Dashboard Tauri 2 (binario) ✅
-│       ├── src/main.rs         # Comandos Tauri
-│       ├── ui/                 # HTML/CSS/JS sin bundler
-│       └── tauri.conf.json
+│   └── otomachi-winui/         # Dashboard WinUI 3 (C#, Native AOT) ✅
+│       ├── src/OtomachiClips.App/     # XAML, bandeja y aviso
+│       ├── src/OtomachiClips.Core/    # IPC, preferencias y biblioteca
+│       └── tests/OtomachiClips.Core.Tests/
 ├── crates/
 │   ├── otomachi-common/        # Tipos, estado, config, errores
 │   ├── otomachi-replay/        # Buffer circular + snapshots
@@ -99,7 +100,6 @@ otoclips/
 │   ├── otomachi-encoder/       # Trait Encoder + Mock
 │   ├── otomachi-media/         # Trait Muxer + Mock
 │   ├── otomachi-storage/       # SQLite + rutas por defecto
-│   ├── otomachi-ui-components/ # Temas y colores
 │   ├── otomachi-capture-win/   # WGC (stub, M1)
 │   ├── otomachi-encoder-win/   # Media Foundation (stub, M2)
 │   ├── otomachi-audio/         # WASAPI (stub, M3)
@@ -116,8 +116,8 @@ otoclips/
 
 ```
 ┌─────────────────────┐   Named Pipes (JSON, length-prefixed)   ┌──────────────────────┐
-│  otomachi-desktop   │ ◄─────────────────────────────────────► │  otomachi-engine     │
-│  Tauri 2 + WebView  │                                         │  EngineService       │
+│  WinUI 3 (C# AOT)   │ ◄─────────────────────────────────────► │  otomachi-engine     │
+│  Dashboard/Library  │                                         │  EngineService       │
 │  Dashboard/Library  │                                         │  ReplayBuffer        │
 └─────────────────────┘                                         │  Storage (SQLite)    │
                                                                 └──────────────────────┘
@@ -139,7 +139,7 @@ Detalle completo en `docs/ARCHITECTURE.md` y decisiones en `docs/adr/`.
 - [x] Migrar workspace a Windows
 - [x] Validar `cargo check --workspace --all-targets`
 - [x] Validar `cargo test --workspace` (189 tests)
-- [x] Implementar UI Tauri 2
+- [x] Implementar UI WinUI 3 (Tauri retirado; ADR-029)
 - [x] Implementar transporte IPC Named Pipes
 - [x] Escribir integration tests (pipe + engine E2E)
 - [x] Build `--release` de engine y desktop
@@ -243,7 +243,8 @@ Los tests de integración relevantes:
 - `docs/ARCHITECTURE.md` — procesos, protocolo, estado y contratos.
 - `docs/STATE.md` — estado e hitos.
 - `docs/adr/001-encoding-backend.md` — Media Foundation como encoder inicial.
-- `docs/adr/006-ui-tauri2.md` — decisión de UI.
+- `docs/adr/006-ui-tauri2.md` — decisión de UI original (sustituida).
+- `docs/adr/029-ui-winui3.md` — dashboard WinUI 3 actual.
 - `docs/adr/007-ipc-named-pipes.md` — decisión de transporte.
 - `AGENTS.md` — comandos y convenciones para agentes.
 

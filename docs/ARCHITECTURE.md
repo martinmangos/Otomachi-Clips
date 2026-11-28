@@ -1,4 +1,4 @@
-# Architecture — OtomachiClips
+﻿# Architecture — OtomachiClips
 
 **Fecha:** 2026-11-23
 
@@ -8,8 +8,8 @@
 
 ```
 ┌──────────────────────────┐        Named Pipes (IPC)        ┌──────────────────────────┐
-│  otomachi-desktop        │ ◄─────────────────────────────► │  otomachi-engine         │
-│  Tauri 2 + WebView2      │                                 │  EngineService           │
+│  WinUI 3 (C# AOT)        │ ◄─────────────────────────────► │  otomachi-engine         │
+│  Dashboard, Library,     │                                 │  EngineService           │
 │  Dashboard, Library,     │                                 │  Capture → Encode →      │
 │  Settings                │                                 │  ReplayBuffer → Storage  │
 └──────────────────────────┘                                 └──────────────────────────┘
@@ -18,7 +18,7 @@
 Dos procesos independientes:
 
 - **`otomachi-engine`** — dueño de la captura, el buffer y la persistencia. Sobrevive al cierre de la UI.
-- **`otomachi-desktop`** — dashboard Tauri 2. No captura ni escribe clips; solo habla con el motor por IPC y lee metadatos de SQLite.
+- **Dashboard WinUI 3** (`apps/otomachi-winui`) — no captura ni escribe clips; solo habla con el motor por IPC y lee metadatos de SQLite.
 
 ## Carga de crates
 
@@ -33,20 +33,19 @@ otomachi-audio         ← WASAPI loopback y microfono (M3)
 otomachi-replay        ← buffer circular + snapshots
 otomachi-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
 otomachi-storage       ← SQLite + rutas por defecto
-otomachi-ui-components ← temas y colores compartidos
 otomachi-test-support  ← mocks y fixtures
 ```
 
 Aplicaciones:
 
 - `otomachi-engine` — binario + librería (`service`, `server`).
-- `otomachi-desktop` — binario Tauri 2 + UI estática.
+- `apps/otomachi-winui` — dashboard WinUI 3 (C#, Native AOT).
 
 ## Reglas de dependencia
 
 - `otomachi-common` → **no depende** de ningún otro crate.
 - `otomachi-capture` → no depende de `otomachi-storage`.
-- `otomachi-encoder` → no depende de `otomachi-ui-components`.
+- `otomachi-encoder` → no depende de la UI.
 - `otomachi-replay` → no depende de implementaciones concretas de encoder.
 - `otomachi-ipc` → depende de `otomachi-common`; el módulo `transport` es Windows-only.
 - La UI consume contratos IPC y metadatos, no detalles de Direct3D.
@@ -301,24 +300,16 @@ created_at INTEGER
 
 `StorageManager` abre una conexión por operación dentro de `spawn_blocking`, así que es seguro usarlo desde el motor y desde la UI. `list_clips()` ordena por `created_at DESC`.
 
-## UI (`otomachi-desktop`)
+## UI (dashboard WinUI 3)
 
-- **Tauri 2** con HTML/CSS/JS estático (`ui/`), sin Node ni bundler.
-- Comandos expuestos al WebView:
-  - `engine_status`, `start_replay`, `stop_capture`, `save_replay`
-  - `get_config`, `get_sources`, `reconfigure`
-  - `set_source`, `get_active_source`, `open_clips_dir`
-  - `list_clips`, `connection_info`, `reveal_clip`
-  - `delete_clip { id }` → `{ removed_files, skipped_files }`. Borrado completo (ver "Borrado de clips"); funciona con el motor apagado porque solo toca SQLite y la carpeta de clips.
-  - `clip_file_info { id }` → `{ size_bytes }`. Solo lee ficheros dentro de la carpeta de clips.
-- Biblioteca: clic en un clip abre el reproductor (modal). Un `<video controls>` reproduce el `.mp4` por el protocolo de assets de Tauri (`convertFileSrc`). Muestra duración (del vídeo), resolución (del vídeo), FPS (valor configurado, no medido), tamaño y fecha. Los clips `.clip` antiguos muestran "formato antiguo, no reproducible". Desde el modal se puede mostrar en carpeta o borrar.
-- Borrado con confirmación propia en HTML (no `confirm()`). Antes de borrar se libera el `<video>` para soltar el fichero, que Windows bloquea mientras está abierto.
-- Asset protocol (`tauri.conf.json` → `app.security.assetProtocol`): habilitado, con scope estático `$VIDEO/OtomachiClips/**`. Además, `setup` concede acceso recursivo al directorio que contiene la BD (`OTOMACHI_DB` o el `--output-dir` del motor), así que funciona con carpetas no por defecto. Requiere la feature `protocol-asset` de `tauri`. El protocolo sirve peticiones `Range`, necesarias para hacer seek.
-- Settings: la lista de fuentes es seleccionable ("Usar esta fuente"); la activa aparece marcada y el dashboard muestra su resolución.
-- Cada comando IPC usa `one_shot` con un `sequence_id` atómico.
-- Polling de estado cada 1.5 s; biblioteca bajo demanda.
-- Hotkey global `Ctrl+Shift+F9` en el engine (`RegisterHotKey`, ADR-013): guarda un clip sin dashboard y con el juego enfocado. El dashboard no tiene atajo propio.
-- Variables de entorno: `OTOMACHI_PIPE`, `OTOMACHI_DB`.
+- C# / .NET 10 con Native AOT, Windows App SDK y XAML; capas `OtomachiClips.Core` (sin XAML) y
+  `OtomachiClips.App`. Tauri 2 quedó retirado el 2026-11-27 (ADR-029).
+- Habla con el motor por los mismos mensajes IPC (`GetEngineStatus`, `SaveReplay`, `GetConfig`,
+  `Reconfigure`, `SetSource`, `UpdateSettings`, `ShutdownEngine`, …) con framing `[u32 BE][JSON]`.
+- La biblioteca se lee directamente de `clips.db` (el motor no necesita estar abierto); reglas de
+  borrado seguro y formatos antiguos portadas a C#. El reproductor usa `MediaPlayerElement`.
+- Ajustes, bandeja (`TrayIcon`) y aviso de guardado (`NoticeWindow`) viven en la app WinUI 3.
+- Variables de entorno: `OTOMACHI_PIPE`, `OTOMACHI_DB`, `OTOMACHI_CONFIG` (ADR-029).
 
 ## Configuración persistente
 
@@ -371,7 +362,7 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 ## Limitaciones actuales
 
 - Encoder H.264 **software** (MFT sincrono de Microsoft); el camino hardware async (NVENC/AMF/QuickSync) esta pendiente.
-- Conversion BGRA->NV12 en CPU; la captura WGC copia a RAM (sin zero-copy GPU).
+- La ruta NVENC convierte BGRA->NV12 en GPU y codifica sin readback (ADR-030); la ruta MFT asíncrona y el encoder software sí copian a RAM.
 - MP4 sin B-frames (`ctts`), sin `edts` y con `moov` al final (no faststart).
 - Audio: sin audio por proceso ni micrófono como pista; sin reconexión si el dispositivo desaparece (la pista termina antes que el vídeo); el encoder AAC añade ~21 ms de retardo sin compensar (el MP4 no tiene `edts`); el `.clip` no contiene audio.
 - Fuentes de tipo `application` no soportadas por WGC todavia.
@@ -383,7 +374,7 @@ Validación: duración `5..=600` s, FPS `1..=240`, bitrate `≥ 1000` kbps.
 ## Decisiones relacionadas
 
 - `docs/adr/001-encoding-backend.md` — Media Foundation como encoder inicial.
-- `docs/adr/006-ui-tauri2.md` — Tauri 2 como framework de UI.
+- `docs/adr/029-ui-winui3.md` — WinUI 3 como framework de UI.
 - `docs/adr/007-ipc-named-pipes.md` — Named Pipes + Tokio como transporte IPC.
 - `docs/adr/011-audio-wasapi.md` - captura WASAPI loopback (M3).
 - `docs/adr/012-audio-aac-mux.md` - AAC-LC y pista de audio en el MP4 (M3).

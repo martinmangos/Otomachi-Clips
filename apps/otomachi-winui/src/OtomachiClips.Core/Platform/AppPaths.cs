@@ -1,7 +1,7 @@
-namespace OtomachiClips.Core.Platform;
+﻿namespace OtomachiClips.Core.Platform;
 
 /// <summary>
-/// Where things live, with the same defaults and environment overrides as the engine and the Tauri app.
+/// Where things live, with the same defaults and environment overrides as the engine.
 /// </summary>
 public sealed record AppPaths(string PipeName, string DatabasePath, string ConfigPath)
 {

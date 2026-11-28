@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -20,3 +20,15 @@ jobs:
       - name: check.ps1
         shell: pwsh
         run: ./scripts/check.ps1
+      # The dashboard is C#/WinUI 3; its Core tests also exercise the Rust IPC contract.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: build engine for IPC tests
+        shell: pwsh
+        run: cargo build -p otomachi-engine
+      - name: dotnet test (WinUI Core)
+        shell: pwsh
+        run: |
+          cd apps/otomachi-winui
+          dotnet test tests/OtomachiClips.Core.Tests

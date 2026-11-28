@@ -1,8 +1,7 @@
-[workspace]
+﻿[workspace]
 resolver = "3"
 members = [
     "apps/otomachi-engine",
-    "apps/otomachi-desktop",
     "crates/otomachi-common",
     "crates/otomachi-ipc",
     "crates/otomachi-capture",
@@ -13,7 +12,6 @@ members = [
     "crates/otomachi-replay",
     "crates/otomachi-media",
     "crates/otomachi-storage",
-    "crates/otomachi-ui-components",
     "crates/otomachi-test-support",
 ]
 

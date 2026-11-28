@@ -1,4 +1,4 @@
-# Paridad del dashboard WinUI 3 (ADR-029)
+﻿# Paridad del dashboard WinUI 3 (ADR-029)
 
 Inventario sacado del código de `apps/otomachi-desktop` (29 comandos, `ui/`, bandeja, aviso).
 
@@ -99,4 +99,4 @@ restaurado. Lo que comprobó ese script se marca `(ui-smoke)`; el resto queda en
 - [x] README y `AGENTS.md` actualizados
 - [ ] Origen de actualizaciones (Velopack está listo, falta dónde publicarlas)
 - [ ] Firma de código
-- [ ] Retirar `apps/otomachi-desktop` (solo con el visto bueno del usuario; las voces viven ahí)
+- [x] `apps/otomachi-desktop` retirado (2026-11-27): voces en `assets/sounds/`, tag local `tauri-final`, Tauri fuera del workspace

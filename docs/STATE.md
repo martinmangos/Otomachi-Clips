@@ -1,8 +1,17 @@
-# OtomachiClips — Project State
+﻿# OtomachiClips — Project State
 
-**Última actualización:** 2026-11-26
+**Última actualización:** 2026-11-27
 
-**Plataforma de desarrollo:** Windows (Rust 1.100.0, MSVC, VS Build Tools 2022, RTX 3060, WebView2 157)
+**Plataforma de desarrollo:** Windows (Rust 1.100.0, MSVC, VS Build Tools 2022, RTX 3060, SDK .NET 10.0.404)
+
+## Tauri retirado (2026-11-27)
+
+El dashboard WinUI 3 (ADR-029) sustituye a Tauri. Se borraron `apps/otomachi-desktop/` y el crate
+`otomachi-ui-components` (solo lo usaba la UI antigua), además de `scripts/build-installer.ps1` y
+`scripts/build-portable.ps1`; el instalador/portable es `scripts/build-winui-installer.ps1`.
+Las voces compartidas viven en `assets/sounds/`. El código recuperable queda en el tag local
+`tauri-final` (no subido). Paridad y comprobación manual: `docs/winui-parity.md` y
+`docs/winui-manual-checklist.md`. Las entradas históricas de abajo se conservan tal cual.
 
 | Hito | Estado | Notas |
 |------|--------|-------|

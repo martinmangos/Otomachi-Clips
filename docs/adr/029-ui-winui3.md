@@ -1,7 +1,7 @@
-# ADR-029: UI de escritorio = WinUI 3 (C#, .NET 10, Native AOT)
+﻿# ADR-029: UI de escritorio = WinUI 3 (C#, .NET 10, Native AOT)
 
 - **Fecha:** 2026-11-26
-- **Estado:** Aceptado. Sustituye a [ADR-006](006-ui-tauri2.md) cuando se complete la lista de paridad.
+- **Estado:** Aceptado y completado el 2026-11-27. Sustituye a [ADR-006](006-ui-tauri2.md); Tauri quedó retirado.
 
 ## Contexto
 
@@ -60,8 +60,8 @@ perdería eso. El precio es que dos lenguajes conocen la tabla `clips`. Se limit
 - Desaparecen WebView2 y sus procesos. El ahorro real se mide con el mismo script al terminar; no se
   da por supuesto.
 - El repositorio pasa a tener dos toolchains: Cargo (motor) y .NET (UI).
-- Mientras convivan, `apps/otomachi-desktop` sigue siendo la app de referencia. Se retira cuando la
-  lista de paridad (`docs/winui-parity.md`) esté verificada.
+- La lista de paridad (`docs/winui-parity.md`) quedó verificada y `apps/otomachi-desktop` se retiró
+  el 2026-11-27 (tag local `tauri-final`); las voces están en `assets/sounds/`.
 
 ## Reglas de diseño
 
