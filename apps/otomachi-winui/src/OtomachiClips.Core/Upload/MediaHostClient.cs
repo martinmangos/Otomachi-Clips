@@ -1,8 +1,11 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace OtomachiClips.Core.Upload;
 
@@ -53,14 +56,14 @@ internal sealed record UploadResponse(
 /// <summary>JSON body of <c>POST /api/v1/uploads</c>.</summary>
 internal sealed record UploadCreateRequest(string Name, long Size);
 
-/// <summary>201 response of <c>POST /api/v1/uploads</c>.</summary>
-internal sealed record UploadSession(string UploadId, long ChunkSize, long Offset);
+/// <summary>201 response of <c>POST /api/v1/uploads</c>; older servers omit <c>parallel</c>.</summary>
+internal sealed record UploadSession(string UploadId, long ChunkSize, long Offset, int? Parallel = null);
 
 /// <summary>200 response of a PATCH; a 409 also carries the real offset in this shape.</summary>
-internal sealed record UploadOffset(long Offset);
+internal sealed record ChunkAck(long? Offset, long? Received);
 
 /// <summary>200 response of <c>GET /api/v1/uploads/{id}</c>.</summary>
-internal sealed record UploadStatus(long Offset, long Size);
+internal sealed record UploadStatus(long Offset, long Size, long Received, long[]? Missing);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(UploadInfo))]
@@ -68,7 +71,7 @@ internal sealed record UploadStatus(long Offset, long Size);
 [JsonSerializable(typeof(UploadResponse))]
 [JsonSerializable(typeof(UploadCreateRequest))]
 [JsonSerializable(typeof(UploadSession))]
-[JsonSerializable(typeof(UploadOffset))]
+[JsonSerializable(typeof(ChunkAck))]
 [JsonSerializable(typeof(UploadStatus))]
 internal sealed partial class UploadJson : JsonSerializerContext;
 
@@ -79,10 +82,17 @@ public sealed class MediaHostClient : IDisposable
     private const string NetworkError = "Fallo de red al subir";
     /// <summary>The proxy allows 100 MB per request; keep a margin for multipart overhead.</summary>
     internal const long SingleRequestMax = 90L * 1024 * 1024;
+    /// <summary>256 KiB per worker, rented from the shared pool (never a 16 MiB chunk buffer).</summary>
+    internal const int BufferSize = 256 * 1024;
+    /// <summary>No connection cap below the pool the server advertises.</summary>
+    internal const int MaxConnections = int.MaxValue;
     private static readonly TimeSpan MeTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromHours(1);
     private static readonly TimeSpan ChunkTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan RetryDelay1 = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan RetryDelay2 = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan InProgressDelay = TimeSpan.FromMilliseconds(500);
 
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _queue = new(1, 1);
@@ -94,15 +104,31 @@ public sealed class MediaHostClient : IDisposable
     public MediaHostClient()
     {
         // Redirects are off so the API key is never forwarded to another server.
-        var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(15), AllowAutoRedirect = false };
-        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        // HTTP/1.1 stays exact: HTTP/2 would multiplex every chunk onto one connection.
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            AllowAutoRedirect = false,
+            MaxConnectionsPerServer = MaxConnections,
+        };
+        _http = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
     }
 
     /// <summary>Test hook: no sockets, no redirects to exercise.</summary>
     internal MediaHostClient(HttpMessageHandler handler)
     {
-        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        _http = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
     }
 
@@ -137,60 +163,19 @@ public sealed class MediaHostClient : IDisposable
                 : LinkBase(host, await FetchMeAsync(host, key).ConfigureAwait(false));
             _linkBase = (host, key, linkBase);
 
-            FileStream file;
+            long total;
             try
             {
-                file = new FileStream(clip, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, useAsync: true);
+                total = new FileInfo(clip).Length;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 throw new UploadException($"No se pudo abrir el clip: {e.Message}", e);
             }
 
-            UploadResponse body;
-            await using (file.ConfigureAwait(false))
-            {
-                if (file.Length <= SingleRequestLimit)
-                {
-                    // Small clips keep the original single multipart POST, byte for byte.
-                    var lastPercent = -1;
-                    void ReportSingle(long sent)
-                    {
-                        var percent = file.Length == 0 ? 0 : (int)Math.Min(sent * 100 / file.Length, 100);
-                        if (percent > lastPercent)
-                        {
-                            lastPercent = percent;
-                            progress?.Invoke(percent);
-                        }
-                    }
-
-                    for (var attempt = 0; ; attempt++)
-                    {
-                        file.Position = 0;
-                        using var part = new ProgressContent(file, ReportSingle);
-                        part.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
-                        using var form = new MultipartFormDataContent { { part, "file", Path.GetFileName(clip) } };
-                        using var request = Authorized(HttpMethod.Post, $"{host}/api/v1/upload", key);
-                        request.Content = form;
-                        try
-                        {
-                            body = await SendAsync(request, UploadTimeout, UploadJson.Default.UploadResponse, NetworkError, cancel)
-                                .ConfigureAwait(false);
-                            break;
-                        }
-                        catch (UploadException e) when (attempt < 2 && e.InnerException is HttpRequestException or IOException)
-                        {
-                            // Connection cut mid-body: 4xx and timeouts carry no such inner exception.
-                            Log.Warn($"subida: reintento {attempt + 1}/2 tras {e.Message}");
-                            await Task.Delay(attempt == 0 ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3), cancel).ConfigureAwait(false);
-                        }
-                    }
-                }
-                else
-                {
-                    body = await UploadChunkedAsync(host, key, clip, file, progress, cancel).ConfigureAwait(false);
-                }
-            }
+            UploadResponse body = total <= SingleRequestLimit
+                ? await UploadSingleAsync(host, key, clip, total, progress, cancel).ConfigureAwait(false)
+                : await UploadChunkedAsync(host, key, clip, total, progress, cancel).ConfigureAwait(false);
 
             var info = new UploadInfo(
                 linkBase + (body.Url ?? $"/{body.Id}"),
@@ -312,206 +297,421 @@ public sealed class MediaHostClient : IDisposable
         };
     }
 
-    /// <summary>Resumable upload for clips above the proxy's per-request limit.</summary>
-    private async Task<UploadResponse> UploadChunkedAsync(
-        string host,
-        string key,
-        string clip,
-        FileStream file,
-        Action<int>? progress,
-        CancellationToken cancel)
+    /// <summary>The original single multipart POST, byte for byte, for clips up to the proxy limit.</summary>
+    private async Task<UploadResponse> UploadSingleAsync(
+        string host, string key, string clip, long total, Action<int>? progress, CancellationToken cancel)
     {
-        var total = file.Length;
-        var name = Path.GetFileName(clip);
-        var uploadId = "";
-        var reported = -1;
-
-        void Report(long sent)
-        {
-            if (progress is null)
-            {
-                return;
-            }
-
-            var percent = total == 0 ? 100 : (int)Math.Min(sent * 100 / total, 100);
-            // A resync after a 409 can move backwards; the UI must never see that.
-            if (percent > reported)
-            {
-                reported = percent;
-                progress(percent);
-            }
-        }
-
+        FileStream file;
         try
         {
-            var session = await CreateSessionAsync(host, key, name, total, cancel).ConfigureAwait(false);
-            uploadId = session.UploadId;
-            if (session.ChunkSize is <= 0 or > int.MaxValue)
-            {
-                throw new UploadException("El servidor devolvió un tamaño de trozo no válido");
-            }
-
-            // At most one chunk in memory at any time.
-            var buffer = new byte[(int)session.ChunkSize];
-            var offset = session.Offset < 0 || session.Offset > total ? 0 : session.Offset;
-            var restarted = false;
-
-            while (offset < total)
-            {
-                var ready = await ReadChunkAsync(file, offset, buffer, ChunkLength(total, offset, buffer.Length), cancel).ConfigureAwait(false);
-                var failures = 0;
-                var mismatches = 0;
-                var needRestart = false;
-                while (true)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    if (failures >= 3)
-                    {
-                        throw new UploadException($"{NetworkError}: se agotaron los reintentos");
-                    }
-
-                    if (failures > 0)
-                    {
-                        await Task.Delay(failures == 1 ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3), cancel).ConfigureAwait(false);
-                    }
-
-                    var (status, text, serverOffset) = await SendChunkAsync(
-                        host, key, uploadId, offset, buffer, ready, sent => Report(offset + sent), cancel).ConfigureAwait(false);
-                    if (status == HttpStatusCode.OK && serverOffset >= 0)
-                    {
-                        if (serverOffset <= offset || serverOffset > total)
-                        {
-                            throw new UploadException("El servidor devolvió un offset no válido");
-                        }
-
-                        offset = serverOffset;
-                        break;
-                    }
-
-                    if (status == HttpStatusCode.Conflict && serverOffset >= 0)
-                    {
-                        // The server kept only part of the chunk: seek to its real
-                        // offset and send the rest again, without a retry delay.
-                        if (++mismatches >= 3)
-                        {
-                            throw new UploadException("El servidor no acepta el offset del trozo");
-                        }
-
-                        offset = Math.Clamp(serverOffset, 0, total);
-                        if (offset >= total)
-                        {
-                            // The server has everything; only the response was lost.
-                            break;
-                        }
-
-                        file.Position = offset;
-                        ready = await ReadChunkAsync(file, offset, buffer, ChunkLength(total, offset, buffer.Length), cancel).ConfigureAwait(false);
-                        continue;
-                    }
-
-                    if (status == HttpStatusCode.NotFound)
-                    {
-                        if (restarted)
-                        {
-                            throw new UploadException("La sesión de subida se perdió dos veces");
-                        }
-
-                        restarted = true;
-                        session = await CreateSessionAsync(host, key, name, total, cancel).ConfigureAwait(false);
-                        uploadId = session.UploadId;
-                        offset = 0;
-                        needRestart = true;
-                        break;
-                    }
-
-                    if (status == (HttpStatusCode)0 || (int)status >= 500)
-                    {
-                        failures++;
-                        var current = await GetSessionAsync(host, key, uploadId).ConfigureAwait(false);
-                        if (current.Lost)
-                        {
-                            if (restarted)
-                            {
-                                throw new UploadException("La sesión de subida se perdió dos veces");
-                            }
-
-                            restarted = true;
-                            session = await CreateSessionAsync(host, key, name, total, cancel).ConfigureAwait(false);
-                            uploadId = session.UploadId;
-                            offset = 0;
-                            needRestart = true;
-                            break;
-                        }
-
-                        // A lost response may still have been written: resync from
-                        // the server's offset before the next attempt.
-                        if (current.Offset >= 0)
-                        {
-                            offset = Math.Min(current.Offset, total);
-                            if (offset >= total)
-                            {
-                                break;
-                            }
-
-                            file.Position = offset;
-                            ready = await ReadChunkAsync(file, offset, buffer, ChunkLength(total, offset, buffer.Length), cancel).ConfigureAwait(false);
-                        }
-
-                        continue;
-                    }
-
-                    throw new UploadException(ApiError(status, text));
-                }
-
-                if (needRestart)
-                {
-                    continue;
-                }
-            }
-
-            using var complete = Authorized(HttpMethod.Post, $"{host}/api/v1/uploads/{uploadId}/complete", key);
-            var body = await SendAsync(
-                complete, ChunkTimeout, UploadJson.Default.UploadResponse, "Fallo de red al completar la subida", cancel).ConfigureAwait(false);
-            Report(total);
-            return body;
+            file = new FileStream(clip, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, useAsync: true);
         }
-        catch (Exception e) when (e is OperationCanceledException or UploadException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // Best effort: never hide the original failure behind a cleanup error.
-            await AbortAsync(host, key, uploadId).ConfigureAwait(false);
-            if (e is OperationCanceledException)
+            throw new UploadException($"No se pudo abrir el clip: {e.Message}", e);
+        }
+
+        await using (file.ConfigureAwait(false))
+        {
+            var lastPercent = -1;
+            void ReportSingle(long sent)
             {
-                throw new UploadException($"{NetworkError}: cancelado", e);
+                var percent = total == 0 ? 0 : (int)Math.Min(sent * 100 / total, 100);
+                if (percent > lastPercent)
+                {
+                    lastPercent = percent;
+                    progress?.Invoke(percent);
+                }
             }
 
-            throw;
+            for (var attempt = 0; ; attempt++)
+            {
+                file.Position = 0;
+                using var part = new ProgressContent(file, ReportSingle);
+                part.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
+                using var form = new MultipartFormDataContent { { part, "file", Path.GetFileName(clip) } };
+                using var request = Authorized(HttpMethod.Post, $"{host}/api/v1/upload", key);
+                request.Content = form;
+                try
+                {
+                    return await SendAsync(request, UploadTimeout, UploadJson.Default.UploadResponse, NetworkError, cancel)
+                        .ConfigureAwait(false);
+                }
+                catch (UploadException e) when (attempt < 2 && e.InnerException is HttpRequestException or IOException)
+                {
+                    // Connection cut mid-body: 4xx and timeouts carry no such inner exception.
+                    Log.Warn($"subida: reintento {attempt + 1}/2 tras {e.Message}");
+                    await Task.Delay(attempt == 0 ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3), cancel).ConfigureAwait(false);
+                }
+            }
         }
     }
 
-    private static int ChunkLength(long total, long offset, int bufferLength) =>
-        (int)Math.Min(bufferLength, total - offset);
-
-    private static async Task<int> ReadChunkAsync(FileStream file, long offset, byte[] buffer, int count, CancellationToken cancel)
+    /// <summary>Resumable upload for clips above the proxy's per-request limit.</summary>
+    private async Task<UploadResponse> UploadChunkedAsync(
+        string host, string key, string clip, long total, Action<int>? progress, CancellationToken cancel)
     {
-        file.Position = offset;
-        var read = 0;
-        while (read < count)
+        SafeFileHandle handle;
+        try
         {
-            var n = await file.ReadAsync(buffer.AsMemory(read, count - read), cancel).ConfigureAwait(false);
-            if (n == 0)
+            // Positional reads do not share a cursor: all workers use this one handle.
+            handle = File.OpenHandle(clip, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.Asynchronous);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new UploadException($"No se pudo abrir el clip: {e.Message}", e);
+        }
+
+        using (handle)
+        {
+            var counter = new ProgressCounter(total, progress);
+            var uploadId = "";
+            try
             {
-                break;
+                var session = await CreateSessionAsync(host, key, Path.GetFileName(clip), total, cancel).ConfigureAwait(false);
+                uploadId = session.UploadId;
+                var chunkSize = session.ChunkSize;
+                if (chunkSize is <= 0 or > int.MaxValue)
+                {
+                    throw new UploadException("El servidor devolvió un tamaño de trozo no válido");
+                }
+
+                var size = (int)chunkSize;
+                uploadId = session.Parallel is > 1
+                    ? await UploadParallelAsync(host, key, Path.GetFileName(clip), total, size, session, handle, counter, cancel).ConfigureAwait(false)
+                    : await UploadSequentialAsync(host, key, Path.GetFileName(clip), total, size, session, handle, counter, cancel).ConfigureAwait(false);
+
+                using var complete = Authorized(HttpMethod.Post, $"{host}/api/v1/uploads/{uploadId}/complete", key);
+                var body = await SendAsync(
+                    complete, ChunkTimeout, UploadJson.Default.UploadResponse, "Fallo de red al completar la subida", cancel).ConfigureAwait(false);
+                counter.Finish();
+                return body;
+            }
+            catch (Exception e) when (e is OperationCanceledException or UploadException)
+            {
+                // Best effort: never hide the original failure behind a cleanup error.
+                await AbortAsync(host, key, uploadId).ConfigureAwait(false);
+                if (e is OperationCanceledException)
+                {
+                    throw new UploadException($"{NetworkError}: cancelado", e);
+                }
+
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Old servers: one chunk at a time, resuming from the server's contiguous offset.</summary>
+    private async Task<string> UploadSequentialAsync(
+        string host, string key, string name, long total, int chunkSize, UploadSession initial,
+        SafeFileHandle handle, ProgressCounter counter, CancellationToken cancel)
+    {
+        var session = initial;
+        var uploadId = session.UploadId;
+        var restarted = false;
+        var offset = StartOffset(session.Offset, total, chunkSize);
+        var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+        try
+        {
+            while (offset < total)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var length = (int)Math.Min(chunkSize, total - offset);
+                var result = await UploadOneChunkAsync(
+                    host, key, uploadId, handle, offset, length, buffer, counter, cancel).ConfigureAwait(false);
+                if (result.Restart)
+                {
+                    (uploadId, session, offset) = await RestartAsync(host, key, name, total, chunkSize, restarted, counter, cancel).ConfigureAwait(false);
+                    restarted = true;
+                    continue;
+                }
+
+                if (result.ServerOffset <= offset || result.ServerOffset > total)
+                {
+                    throw new UploadException("El servidor devolvió un offset no válido");
+                }
+
+                offset = result.ServerOffset;
             }
 
-            read += n;
+            return uploadId;
         }
-
-        if (read == 0)
+        finally
         {
-            throw new UploadException($"{NetworkError}: el clip cambió durante la subida");
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>New servers: a queue of offsets drained by <c>parallel</c> workers.</summary>
+    private async Task<string> UploadParallelAsync(
+        string host, string key, string name, long total, int chunkSize, UploadSession initial,
+        SafeFileHandle handle, ProgressCounter counter, CancellationToken cancel)
+    {
+        var session = initial;
+        var uploadId = session.UploadId;
+        var restarted = false;
+
+        while (true)
+        {
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            var queue = new ConcurrentQueue<long>();
+            for (var offset = StartOffset(session.Offset, total, chunkSize); offset < total; offset += chunkSize)
+            {
+                queue.Enqueue(offset);
+            }
+
+            var workers = Math.Min(Math.Max(session.Parallel!.Value, 1), queue.Count);
+            var tasks = new Task[workers];
+            var buffers = new byte[workers][];
+            UploadException? fatal = null;
+            var restart = 0;
+            try
+            {
+                for (var i = 0; i < workers; i++)
+                {
+                    buffers[i] = ArrayPool<byte>.Shared.Rent(BufferSize);
+                    tasks[i] = Worker(buffers[i]);
+                }
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var buffer in buffers)
+                {
+                    if (buffer is not null)
+                    {
+                        ArrayPool<byte>.Shared.Return(buffer);
+                    }
+                }
+            }
+
+            if (fatal is not null)
+            {
+                throw fatal;
+            }
+
+            cancel.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref restart) == 0)
+            {
+                return uploadId;
+            }
+
+            if (restarted)
+            {
+                throw new UploadException("La sesión de subida se perdió dos veces");
+            }
+
+            restarted = true;
+            session = await CreateSessionAsync(host, key, name, total, cancel).ConfigureAwait(false);
+            uploadId = session.UploadId;
+            counter.Reset();
+
+            async Task Worker(byte[] buffer)
+            {
+                while (!run.IsCancellationRequested)
+                {
+                    if (!queue.TryDequeue(out var offset))
+                    {
+                        return;
+                    }
+
+                    var length = (int)Math.Min(chunkSize, total - offset);
+                    try
+                    {
+                        var result = await UploadOneChunkAsync(
+                            host, key, uploadId, handle, offset, length, buffer, counter, run.Token).ConfigureAwait(false);
+                        if (result.Restart)
+                        {
+                            Interlocked.Exchange(ref restart, 1);
+                            run.Cancel();
+                            return;
+                        }
+                    }
+                    catch (OperationCanceledException) when (run.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (UploadException e)
+                    {
+                        Interlocked.CompareExchange(ref fatal, e, null);
+                        run.Cancel();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Creates a fresh session after a 404; only one restart is allowed.</summary>
+    private async Task<(string Id, UploadSession Session, long Offset)> RestartAsync(
+        string host, string key, string name, long total, int chunkSize, bool restarted,
+        ProgressCounter counter, CancellationToken cancel)
+    {
+        if (restarted)
+        {
+            throw new UploadException("La sesión de subida se perdió dos veces");
         }
 
-        return read;
+        var session = await CreateSessionAsync(host, key, name, total, cancel).ConfigureAwait(false);
+        counter.Reset();
+        return (session.UploadId, session, StartOffset(session.Offset, total, chunkSize));
+    }
+
+    private static long StartOffset(long serverOffset, long total, int chunkSize) =>
+        serverOffset < 0 || serverOffset > total || serverOffset % chunkSize != 0 ? 0 : serverOffset;
+
+    /// <summary>
+    /// Sends one chunk with its own retry budget. Progress counts bytes as they leave;
+    /// a failed attempt gives back what it counted, while the published percentage never drops.
+    /// </summary>
+    private async Task<(bool Restart, long ServerOffset)> UploadOneChunkAsync(
+        string host, string key, string uploadId, SafeFileHandle handle, long offset, int length,
+        byte[] buffer, ProgressCounter counter, CancellationToken cancel)
+    {
+        var failures = 0;
+        var conflicts = 0;
+        long claimed = 0;
+
+        void Report(long cumulative)
+        {
+            var delta = cumulative - claimed;
+            if (delta > 0)
+            {
+                claimed += delta;
+                counter.Add(delta);
+            }
+        }
+
+        void Settle(bool done)
+        {
+            if (done)
+            {
+                if (claimed < length)
+                {
+                    counter.Add(length - claimed);
+                    claimed = length;
+                }
+            }
+            else if (claimed > 0)
+            {
+                counter.Subtract(claimed);
+                claimed = 0;
+            }
+        }
+
+        while (true)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (failures >= 3)
+            {
+                throw new UploadException($"{NetworkError}: se agotaron los reintentos");
+            }
+
+            if (failures > 0)
+            {
+                await Task.Delay(failures == 1 ? RetryDelay1 : RetryDelay2, cancel).ConfigureAwait(false);
+            }
+
+            var (status, text, serverOffset, _) = await SendChunkAsync(
+                host, key, uploadId, handle, offset, length, buffer, Report, cancel).ConfigureAwait(false);
+
+            if (status == HttpStatusCode.OK)
+            {
+                if (serverOffset < 0)
+                {
+                    throw new UploadException($"{NetworkError}: respuesta sin offset");
+                }
+
+                Settle(true);
+                return (false, serverOffset);
+            }
+
+            if (status == HttpStatusCode.Conflict)
+            {
+                if (IsChunkInProgress(text))
+                {
+                    Settle(false);
+                    if (++conflicts > 6)
+                    {
+                        throw new UploadException("El servidor no termina de aceptar el trozo");
+                    }
+
+                    await Task.Delay(InProgressDelay, cancel).ConfigureAwait(false);
+                    continue;
+                }
+
+                // Older servers answer a partial write with the real offset.
+                if (serverOffset >= 0)
+                {
+                    Settle(false);
+                    return (false, serverOffset);
+                }
+
+                throw new UploadException(ApiError(status, text));
+            }
+
+            if (status == HttpStatusCode.NotFound)
+            {
+                Settle(false);
+                return (true, -1);
+            }
+
+            if (status == HttpStatusCode.BadRequest)
+            {
+                Settle(false);
+                throw new UploadException(ApiError(status, text));
+            }
+
+            if (status == (HttpStatusCode)0 || (int)status >= 500)
+            {
+                Settle(false);
+                failures++;
+                var current = await GetSessionAsync(host, key, uploadId, cancel).ConfigureAwait(false);
+                if (current.Lost)
+                {
+                    return (true, -1);
+                }
+
+                // A lost response may have been committed: skip it if GET says it is no longer missing.
+                if (current.Missing is not null && !current.Missing.Contains(offset))
+                {
+                    Settle(true);
+                    return (false, current.Offset >= 0 ? current.Offset : offset + length);
+                }
+
+                if (current.Offset >= offset + length)
+                {
+                    Settle(true);
+                    return (false, current.Offset);
+                }
+
+                continue;
+            }
+
+            Settle(false);
+            throw new UploadException(ApiError(status, text));
+        }
+    }
+
+    private static bool IsChunkInProgress(string text)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("error", out var error)
+                && error.ValueKind == JsonValueKind.String)
+            {
+                return error.GetString()?.Contains("chunk in progress", StringComparison.OrdinalIgnoreCase) == true;
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall through to a plain-text server.
+        }
+
+        return text.Contains("chunk in progress", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<UploadSession> CreateSessionAsync(string host, string key, string name, long size, CancellationToken cancel)
@@ -551,21 +751,15 @@ public sealed class MediaHostClient : IDisposable
     }
 
     /// <summary>One PATCH. Network trouble and per-request timeouts become a retryable status.</summary>
-    private async Task<(HttpStatusCode Status, string Text, long Offset)> SendChunkAsync(
-        string host,
-        string key,
-        string uploadId,
-        long offset,
-        byte[] buffer,
-        int count,
-        Action<long> report,
-        CancellationToken cancel)
+    private async Task<(HttpStatusCode Status, string Text, long Offset, long Received)> SendChunkAsync(
+        string host, string key, string uploadId, SafeFileHandle handle, long offset, int length,
+        byte[] buffer, Action<long> report, CancellationToken cancel)
     {
         using var timeout = new CancellationTokenSource(ChunkTimeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, timeout.Token);
         try
         {
-            using var content = new ProgressContent(new MemoryStream(buffer, 0, count, writable: false), report);
+            using var content = new FileRangeContent(handle, offset, length, buffer, report);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/offset+octet-stream");
             using var request = Authorized(HttpMethod.Patch, $"{host}/api/v1/uploads/{uploadId}", key);
             request.Headers.TryAddWithoutValidation("Upload-Offset", offset.ToString(CultureInfo.InvariantCulture));
@@ -574,60 +768,53 @@ public sealed class MediaHostClient : IDisposable
             var text = await response.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false);
             if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Conflict)
             {
-                var parsed = ParseOffset(text);
-                if (parsed < 0 && response.IsSuccessStatusCode)
+                var ack = JsonSerializer.Deserialize(text, UploadJson.Default.ChunkAck);
+                var parsedOffset = ack?.Offset ?? -1;
+                if (parsedOffset < 0 && response.IsSuccessStatusCode)
                 {
                     throw new UploadException($"{NetworkError}: respuesta sin offset");
                 }
 
-                return (response.StatusCode, text, parsed);
+                return (response.StatusCode, text, parsedOffset, ack?.Received ?? -1);
             }
 
-            return (response.StatusCode, text, -1);
+            return (response.StatusCode, text, -1, -1);
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or UriFormatException or InvalidOperationException
+        catch (Exception e) when (e is HttpRequestException or IOException or UriFormatException or InvalidOperationException or JsonException
             || (e is OperationCanceledException && !cancel.IsCancellationRequested))
         {
-            return ((HttpStatusCode)0, e.Message, -1);
+            return ((HttpStatusCode)0, e.Message, -1, -1);
         }
     }
 
-    /// <summary>True when the server says the session no longer exists.</summary>
-    private async Task<(bool Lost, long Offset)> GetSessionAsync(string host, string key, string uploadId)
+    /// <summary>Status, including the offsets still missing, used to avoid resending committed chunks.</summary>
+    private async Task<(bool Lost, long Offset, long[]? Missing)> GetSessionAsync(
+        string host, string key, string uploadId, CancellationToken cancel)
     {
         try
         {
             using var timeout = new CancellationTokenSource(StatusTimeout);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel, timeout.Token);
             using var request = Authorized(HttpMethod.Get, $"{host}/api/v1/uploads/{uploadId}", key);
-            using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
-            var text = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            using var response = await _http.SendAsync(request, linked.Token).ConfigureAwait(false);
+            var text = await response.Content.ReadAsStringAsync(linked.Token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                return (true, -1);
+                return (true, -1, null);
             }
 
-            return response.IsSuccessStatusCode ? (false, ParseOffset(text)) : (false, -1);
-        }
-        catch (Exception e) when (e is HttpRequestException or IOException or UriFormatException or InvalidOperationException or OperationCanceledException)
-        {
-            return (false, -1);
-        }
-    }
+            if (!response.IsSuccessStatusCode)
+            {
+                return (false, -1, null);
+            }
 
-    private static long ParseOffset(string text)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(text);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("offset", out var value)
-                && value.TryGetInt64(out var offset)
-                ? offset
-                : -1;
+            var status = JsonSerializer.Deserialize(text, UploadJson.Default.UploadStatus);
+            return (false, status?.Offset ?? -1, status?.Missing);
         }
-        catch (JsonException)
+        catch (Exception e) when (e is HttpRequestException or IOException or UriFormatException or InvalidOperationException
+            or JsonException or OperationCanceledException)
         {
-            return -1;
+            return (false, -1, null);
         }
     }
 
@@ -651,6 +838,112 @@ public sealed class MediaHostClient : IDisposable
         }
     }
 
+    /// <summary>Monotonic whole-percent progress across all workers; 100 % is published explicitly.</summary>
+    private sealed class ProgressCounter(long total, Action<int>? report)
+    {
+        private readonly object _gate = new();
+        private long _sent;
+        private int _reported = -1;
+
+        public void Add(long bytes)
+        {
+            if (bytes <= 0)
+            {
+                return;
+            }
+
+            Interlocked.Add(ref _sent, bytes);
+            Publish(Interlocked.Read(ref _sent), finished: false);
+        }
+
+        public void Subtract(long bytes)
+        {
+            if (bytes > 0)
+            {
+                Interlocked.Add(ref _sent, -bytes);
+            }
+        }
+
+        public void Reset() => Interlocked.Exchange(ref _sent, 0);
+
+        public void Finish() => Publish(total, finished: true);
+
+        private void Publish(long sent, bool finished)
+        {
+            if (report is null)
+            {
+                return;
+            }
+
+            // The last byte is not the end: 100 % belongs to the complete response.
+            var percent = total == 0
+                ? (finished ? 100 : 0)
+                : (int)Math.Clamp(sent * 100 / total, 0, finished ? 100 : 99);
+            lock (_gate)
+            {
+                if (percent <= _reported)
+                {
+                    return;
+                }
+
+                _reported = percent;
+            }
+
+            report(percent);
+        }
+    }
+
+    /// <summary>Streams one file range from disk, a few blocks at a time, with no chunk-sized buffer.</summary>
+    internal sealed class FileRangeContent : HttpContent
+    {
+        private readonly SafeFileHandle _handle;
+        private readonly long _offset;
+        private readonly int _length;
+        private readonly byte[] _buffer;
+        private readonly Action<long>? _report;
+
+        internal FileRangeContent(SafeFileHandle handle, long offset, int length, byte[] buffer, Action<long>? report)
+        {
+            _handle = handle;
+            _offset = offset;
+            _length = length;
+            _buffer = buffer;
+            _report = report;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            var block = Math.Min(_buffer.Length, BufferSize);
+            var position = _offset;
+            var remaining = _length;
+            long sent = 0;
+            while (remaining > 0)
+            {
+                var count = (int)Math.Min(block, remaining);
+                var read = await RandomAccess.ReadAsync(_handle, _buffer.AsMemory(0, count), position, cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    throw new IOException("El clip cambió durante la subida");
+                }
+
+                await stream.WriteAsync(_buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                position += read;
+                remaining -= read;
+                sent += read;
+                _report?.Invoke(sent);
+            }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _length;
+            return true;
+        }
+    }
+
     /// <summary>Streams bytes from disk and reports how many have left this request.</summary>
     private sealed class ProgressContent(Stream source, Action<long>? report) : HttpContent
     {
@@ -659,7 +952,7 @@ public sealed class MediaHostClient : IDisposable
 
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
         {
-            var buffer = new byte[256 * 1024];
+            var buffer = new byte[BufferSize];
             long sent = 0;
             while (true)
             {
