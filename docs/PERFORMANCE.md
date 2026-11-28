@@ -98,3 +98,125 @@ Mismo equipo; Fortnite en primer plano en el lobby (sin `-StartDelay`), 120 s po
 - Contenido estático: el bitrate real y la carga del encoder serán mayores con un juego en movimiento.
 - Tasa de frames reales: el motor registra cada 60 s `pipeline stats` (`captured_fps` reales de WGC, `encoded_fps`, repeticiones, descartes, encodes lentos, kbps) y el script lo copia al informe. Con el escritorio quieto (2026-11-23): `captured_fps=0.0`, `encoded_fps=59.9`, 0 encodes lentos, 7 Mbps. Falta medirlo con un juego en movimiento antes de decidir la ruta GPU sin copias.
 - El 3.4 % de CPU en C/D incluye la copia GPU→CPU y la conversión BGRA→NV12 en CPU (sin zero-copy).
+
+## Memoria del motor (2026-11-27)
+
+Medición solo, sin cambios de producto. `scripts/measure-engine-memory.ps1` arranca
+`target\release\otomachi-engine.exe` con config, biblioteca y pipe desechables (`OTOMACHI_CONFIG`,
+`OTOMACHI_DB`, `OTOMACHI_PIPE` y `--config`, `--output-dir`, `--pipe`), siempre con `monitor:0`
+(1920×1080, 60 fps, 16 Mbps configurados, replay 60 s, audio loopback salvo el escenario 3). Muestras
+a t ≤ 4 s (`arranque`, antes de que arranque el pipeline), t ≈ 30 s y con el búfer lleno (replay + 15 s;
+`buffer_usage_percent = 100` en todos los reales). Un solo barrido por escenario, escritorio estático:
+el bitrate real de `pipeline stats` fue 3,2–8,1 Mbps en ese barrido, no 16 (en repeticiones del
+escenario 2 subió a 11,6 y 12,2 Mbps, con 265 y 276 MB de bytes privados respectivamente: el contenido
+del escritorio cambia el resultado).
+
+**Métricas de la tabla** (MB = MiB): `WS privado` = `WorkingSetPrivate` del contador
+`Win32_PerfFormattedData_PerfProc_Process`; `Bytes privados` = `PrivateMemorySize64` de `Get-Process`;
+`Commit` = `PageFileUsage × 1024` de `Win32_Process` (coincide con bytes privados en todos los casos);
+`WS total` = `WorkingSet64` (incluye páginas compartidas). Hilos y handles de `Get-Process`. El búfer se
+estima con `kbps × 1000 / 8 × segundos` de `pipeline stats` y se contrasta guardando el replay completo
+por IPC; `GetEngineStatus` no expone `total_bytes`.
+
+| Escenario | WS privado arr / 30 s / lleno | Bytes privados arr / 30 s / lleno | Commit arr / 30 s / lleno | WS total arr / 30 s / lleno | Hilos arr / 30 s / lleno | Handles arr / 30 s / lleno |
+|---|---|---|---|---|---|---|
+| 1 `--simulated` | 1,9 / 3,9 / 5,7 | 0,5 / 4,6 / 6,6 | 2,7 / 4,6 / 6,6 | 2,6 / 12,0 / 14,0 | 1 / 17 / 14 | 38 / 151 / 151 |
+| 2 real (NVENC SDK) | 40,0 / 31,9 / 61,7 | 0,5 / 191,3 / 217,8 | 2,1 / 191,3 / 217,8 | 2,6 / 37,6 / 67,8 | 1 / 35 / 30 | 39 / 585 / 578 |
+| 3 real `--no-audio` | 29,9 / 64,3 / 95,8 | 0,5 / 189,8 / 221,6 | 2,2 / 189,8 / 221,6 | 2,6 / 103,8 / 135,6 | 1 / 30 / 28 | 40 / 471 / 468 |
+| 4 `OTOMACHI_NVENC_SDK=0` (MFT) | 22,7 / 23,5 / 63,4 | 0,5 / 178,9 / 207,9 | 0,6 / 178,9 / 207,9 | 2,6 / 28,2 / 69,6 | 1 / 37 / 32 | 40 / 616 / 611 |
+| 5 `OTOMACHI_GPU_PATH=0` (CPU) | 47,2 / 101,1 / 129,1 | 0,5 / 176,6 / 205,2 | 2,3 / 176,6 / 205,2 | 2,6 / 149,3 / 177,9 | 1 / 45 / 41 | 40 / 689 / 687 |
+| 6 replay 300 s (ver nota) | 39,8 / 41,6 / 50,9 | 0,5 / 197,0 / 210,5 | 2,1 / 197,1 / 210,5 | 2,6 / 47,1 / 57,9 | 1 / 34 / 30 | 40 / 582 / 579 |
+| 7 encoder software | 13,5 / 59,9 / 85,9 | 0,5 / 278,9 / 297,1 | 0,5 / 278,9 / 297,1 | 2,6 / 63,3 / 90,0 | 1 / 48 / 44 | 40 / 673 / 673 |
+
+| Escenario | `EngineStatus.encoder` | Búfer lleno | kbps reales | Búfer estimado 60 s | Clip `.mp4` guardado | Pico bytes privados |
+|---|---|---|---|---|---|---|
+| 1 `--simulated` | – | 50,5 % | – | – | 3,7 | 7,9 |
+| 2 real | NVENC SDK H.264 | 100 % | 5404 | 38,7 | 42,4 | 221,3 |
+| 3 `--no-audio` | NVENC SDK H.264 | 100 % | 8060 | 57,7 | 54,5 | 221,6 |
+| 4 MFT | NVIDIA H.264 Encoder MFT | 100 % | 6430 | 46,0 | 49,9 | 212,0 |
+| 5 CPU | NVIDIA H.264 Encoder MFT | 100 % | 7673 | 54,9 | 51,0 | 209,6 |
+| 6 replay 300 s | NVENC SDK H.264 | 100 % | 6700 | 47,9 | 32,8 | 224,6 |
+| 7 software | H264 Encoder MFT | 100 % | 3198 | 22,9 | 28,0 | 302,1 |
+
+**Escenario 6 no válido como se pidió:** el producto limita el replay a 60 s tanto al cargar config
+(`crates/otomachi-common/src/config.rs:286`, `min(60)`) como por IPC
+(`apps/otomachi-engine/src/service.rs:1248`, rango 5–60). El log dice `replay capture started ...
+duration_s=60` aunque `config.toml` contenga 300. Por tanto `6 − 2` no mide el crecimiento del búfer:
+la diferencia (-7,3 MB de bytes privados) es ruido de muestreo/bitrate (6700 frente a 5404 kbps).
+Analíticamente, un replay de 300 s a 5404 kbps retendría ≈ 193 MiB de video en vez de ≈ 39 MiB, pero
+**no hay medida** porque no se puede configurar sin cambiar código. Sí se comprobó la dependencia con el
+bitrate: un segundo barrido del mismo escenario (también 60 s) registró 11582 kbps, un clip de 106,7 MB
+y 265,2 MB de bytes privados (pico 277,7 MB), es decir +47,4 MB frente a 5404 kbps, en línea con
+(11582 − 5404) kbps × 60 s / 8 ≈ 44 MB.
+
+### Desglose del escenario 2 con el búfer lleno
+
+VMMap no está instalado en esta máquina. Se usó `Get-Process`, los contadores del proceso
+(`\Process(...)\Working Set - Private` / `Bytes privados`, bajo el nombre localizado `\Proceso(...)`)
+y `VirtualQueryEx` para agrupar páginas confirmadas por tipo. No se puede separar Heap de Private Data
+ni Shareable como hace VMMap.
+
+| Concepto | Valor | Métrica / origen |
+|---|---|---|
+| Bytes privados = commit | 217,8 MB | `PrivateMemorySize64` = `PageFileUsage` |
+| Working set privado | 61,7 MB | `WorkingSetPrivate` |
+| Working set total | 67,8 MB | `WorkingSet64` (incluye DLLs compartidas) |
+| `MEM_PRIVATE` confirmado | 184,8 MB | `VirtualQueryEx` (heap + datos + texturas D3D/NVENC) |
+| `MEM_IMAGE` confirmado | 301,4 MB | `VirtualQueryEx` (páginas de DLL, compartibles) |
+| `MEM_MAPPED` confirmado | 12,3 MB | `VirtualQueryEx` (archivos mapeados, compartibles) |
+| Espacio reservado | 6,17 GB | `VirtualQueryEx` (direcciones, **no** RAM) |
+| Regiones / hilos / handles | 1100 / 30 / 578 | `VirtualQueryEx`, `Get-Process` |
+
+En una repetición del escenario 2 con el búfer lleno, los contadores del proceso dieron
+`Working Set - Private` = 150,9 MB, `Private Bytes` = 276,4 MB, `Pool Nonpaged Bytes` = 31 KB y
+`Pool Paged Bytes` = 762 KB: la memoria no residente no está en los pools del kernel.
+
+### Por qué las cifras no cuadran
+
+- `docs/PERFORMANCE.md` (145–163 MB de media, 215 MB de máx.) usa **working set** según su propia
+  metodología (§ "Metodología anterior"). Con escritorio estático el working set del motor es
+  **53–74 MB** de media (escenario 2: 67,8 MB lleno), así que **no se reproduce** esa media: dependía de
+  la escena (juego en movimiento) y/o de otra versión. Su máximo de 215 MB, en cambio, coincide con
+  el **pico de bytes privados** actual (221,3 MB), lo que indica que la tabla antigua mezclaba métricas
+  o contabilizaba un pico de commit, no un pico de working set.
+- `docs/adr/029-ui-winui3.md:97` (~410–420 MB "del motor") **no se reproduce** con esta configuración:
+  el motor real mide **217,8 MB de bytes privados / commit** y **67,8 MB de working set**. La cifra del
+  ADR correspondería a otra métrica (p. ej. `MEM_PRIVATE` + `MEM_IMAGE` = ~486 MB de commit total,
+  incluyendo DLLs compartidas) o a otra configuración (un replay mucho más largo), **no a una regresión
+  actual**: el consumo medido está muy por debajo de 410 MB.
+- Bytes privados crecen mucho antes de que el búfer se llene (191 MB a los 30 s, 218 MB lleno): la
+  mayoría del coste es fijo desde que arranca el pipeline, no crece con la ventana de replay.
+
+### Los 3 consumidores más grandes (por bytes privados, escenario 2)
+
+1. **Captura + codificación y sus superficies GPU/MF/NVENC: ≈ 168 MB.** Es `217,8 − 6,6` (escenario 1)
+   menos ≈ 39 MB de búfer y ≈ 4 MB de audio. Evidencia: `MEM_PRIVATE` confirmado de 184,8 MB;
+   `GpuConverter` mantiene `POOL_SIZE = 12` texturas NV12 (`crates/otomachi-encoder-win/src/gpu.rs:38`,
+   ≈ 38 MB a 1080p), WGC usa `FRAME_POOL_SIZE = 4` frames BGRA
+   (`crates/otomachi-capture-win/src/lib.rs:78`, ≈ 33 MB) y hay 2 staging NV12 (≈ 6 MB). El SDK NVENC
+   añade 9,9 MB (2 − 4) y la ruta CPU *reduce* 12,6 MB de commit (5 − 2) pero aumenta el WS privado en
+   67,4 MB por las copias BGRA/NV12 en heap. El encoder software añade 79,3 MB (7 − 2).
+   - *Hipótesis (no implementada):* reducir el anillo NV12 al mínimo seguro medido con
+     `skipped_slots`/`slow_encodes` en vez de 12, compartir un único device y pool de texturas entre
+     WGC y el encoder (ya se hace en la ruta GPU), liberar samples de MF en cuanto se entregan y
+     reutilizar el mismo staging para la miniatura (ahora lee un frame cada 2 s).
+2. **Búfer de replay de paquetes comprimidos: ≈ 39 MB** a 5404 kbps × 60 s; el clip completo pesa
+   42,4 MB. Evidencia: `kbps` de `pipeline stats`, `total_bytes` en
+   `crates/otomachi-replay/src/lib.rs:196-249` y `replay_capacity = (60+1) × 60` paquetes en
+   `apps/otomachi-engine/src/service.rs:1716-1723`. A 300 s serían ≈ 193 MB si el límite lo permitiera.
+   - *Hipótesis:* almacenar los paquetes en un arena contiguo (o un archivo temporal mapeado para las
+     muestras más antiguas) en vez de un `Vec<u8>` por paquete, y deduplicar frames repetidos —con
+     `captured_fps=37,5` frente a `encoded_fps=60,0` hay ≈ 25 fps repetidos— antes de contabilizarlos.
+3. **Audio y estado del proceso: ≈ 4 MB de bytes privados** (2 − 3), con 30 hilos y 578 handles.
+   Evidencia: la pista AAC del escenario 2 (`replay_capacity` de audio usa
+   `AAC_FRAMES_PER_SECOND_MAX`) y el delta de bytes privados entre 2 y 3. Si se cuenta el commit total
+   en vez de bytes privados, el consumidor dominante sería `MEM_IMAGE` (301,4 MB de DLLs compartidas),
+   que no es coste privado y explica por qué el working set (67,8 MB) es tres veces menor que los bytes
+   privados (217,8 MB).
+   - *Hipótesis:* cargar NVENC/Media Foundation bajo demanda solo cuando haya un primer frame, unificar
+     el ticker y el servidor IPC en menos hilos, y recortar el working set cuando el búfer esté lleno
+     (`EmptyWorkingSet`), sin tocar la configuración ni los valores por defecto.
+
+Para repetir: `.\scripts\measure-engine-memory.ps1` (los 7 escenarios, ~16 min) o
+`.\scripts\measure-engine-memory.ps1 -Scenarios 2-real,3-no-audio`. Los CSV y logs quedan en
+`%TEMP%\otoclips-mem\<escenario>\`.

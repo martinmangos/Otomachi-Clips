@@ -94,7 +94,7 @@ Se verificó midiendo rectángulos por UI Automation a 100 % de escala, en 1200�
 ## Resultado medido (2026-11-26)
 
 Mismo script y portátil, binarios release. Memoria privada y CPU del proceso del dashboard y sus hijos,
-sin el motor (~410-420 MB en ambos casos). Una sola pasada por escenario, muestras de 20 s.
+sin el motor; el paréntesis `(~410-420 MB en ambos casos)` correspondía a otra métrica o configuración, no al consumo actual del motor: con los valores por defecto mide ~218 MB de bytes privados y ~68 MB de working set (medición del 2026-11-27 en `docs/PERFORMANCE.md`). Una sola pasada por escenario, muestras de 20 s.
 
 | Medida | Tauri | WinUI 3 |
 |--------|-------|---------|
