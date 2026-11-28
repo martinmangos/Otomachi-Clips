@@ -294,11 +294,11 @@ fn one_slow_encode_does_not_stop_the_filling() {
 
 #[test]
 fn repeat_slack_is_at_least_one_and_a_half_refreshes() {
-    // 120 fps on 143 Hz: ~10.4 ms (above interval / 2 = 4.2 ms).
+    // 120 fps on 143 Hz: ~10.4 ms (above one interval, 8.3 ms).
     let s = repeat_slack_ns(8_333_333, 143.0);
     assert!((10_000_000..=10_600_000).contains(&s), "{s}");
-    // 30 fps: half an interval (16.7 ms) wins.
-    assert_eq!(repeat_slack_ns(33_333_333, 143.0), 16_666_666);
+    // 60 fps on 180 Hz: a whole interval wins.
+    assert_eq!(repeat_slack_ns(16_666_666, 180.0), 16_666_666);
 }
 
 #[test]

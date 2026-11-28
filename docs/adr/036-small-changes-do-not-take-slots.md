@@ -91,7 +91,38 @@ Por encima de 60 fps, los cuadros de origen que faltan coinciden con los esperad
 | 144 → 2,4 (2 o 3) | 2,40 · 0,92 · 70 % | 2,40 · 0,88 · 73 % |
 | 180 → 3 | 3,00 · 1,07 · 6 % | 3,00 · 0,92 · 38 % |
 
-La nueva no repite nada y es algo más regular, pero queda lejos del ideal: el regulador toma el primer cuadro admisible de cada turno, no el más cercano a su hora. Es la siguiente mejora candidata (hipótesis, sin probar).
+La nueva no repite nada y es algo más regular, pero queda lejos del ideal. La hipótesis siguiente se probó:
+
+### Elegir el cuadro más cercano a la hora de cada turno: descartado
+
+Se simularon reglas sobre capturas reales de la sonda (fuentes de 60 a 180 fps y sin límite, con las entregas tal como las recibe el motor, en los dos relojes de composición de abajo). La irregularidad se mide con la hora de `Present` de cada cuadro: cuánto se aparta de 16,67 ms lo que avanza la imagen entre dos cuadros del clip.
+
+| Promedio de 16 casos | Irregularidad (RMS) | Repetidos evitables |
+|---|---|---|
+| Regla actual, repetir tras 8,3 ms sin cuadro | 5,42 ms | 1,12 % |
+| Regla actual, repetir tras 16,7 ms | 5,33 ms | 0,74 % |
+| Más cercano al turno, ajustando la hora a la fuente | 4,80–4,95 ms | 0,68–0,78 % |
+
+Elegir el más cercano mejora la irregularidad alrededor de un 10 %, pero empeora en algunos casos (165 fps a 180 Hz, 144 fps a 165 Hz) y obliga a retener cuadros sin copiar y decidir con uno de antelación. El límite con fuentes rápidas es cada cuánto entrega Windows (espaciado para no costar fps). **No se implementa.** La simulación no es fiel caso por caso: predijo una mejora a 75 fps que en la app no existe.
+
+### Repetir tras un intervalo completo: aplicado
+
+Un turno sin imagen nueva se repite pasado **un intervalo** de su hora (16,7 ms a 60 fps), no medio; el mínimo de 1,5 refrescos no cambia. Los cuadros que llegan tarde ocupan su turno; en un replay la demora no importa. En la app, frente a `efb80a2`:
+
+| Caso | Parejas | Repetidos evitables, antes → después | Irregularidad, diferencia (IC 95 %) |
+|---|---|---|---|
+| 60 fps | 3 | 0,43–0,73 % → 0 % (IC 95 % de −0,74 a −0,43 puntos) | −1,46 ms [−2,02, −0,77] |
+| 75 fps | 6 | 0 % → 0 % (una prueba 0,28 %) | sin diferencia clara |
+| 90 fps | 8 | 0 % → 0 % | +0,00 ms [−0,09, +0,12] |
+| GPU saturada, 60 fps | 5 | media 0,40 % → 0,00 % (sin diferencia clara) | fps y 1 % low sin diferencia clara |
+
+En las 25 parejas juntas, el uso 3D total cambió +0,10 puntos [−1,08, +1,24] y el del motor +0,11 [−0,02, +0,24].
+
+Una primera tanda de 90 fps con 3 parejas dio +0,87 ms con un intervalo que excluía el cero; con 8 no apareció. Con 3 parejas, "claro" no basta en estas pruebas. No se repitió el caso del cursor con este cambio.
+
+### El reloj con que Windows compone la captura cambia solo
+
+Con el monitor grabado a 180 Hz y la pantalla integrada a 165 Hz, las marcas de la captura salieron unas veces en múltiplos de 5,56 ms (180 Hz) y otras de 6,06 ms (165 Hz), sin cambiar nada en la configuración; `DXGI_FRAME_STATISTICS` seguía dando 180 Hz para la ventana. La causa no se conoce. Explica parte de las diferencias entre tandas: la regla anterior, con una fuente de 60 fps, repetía en la simulación a 165 Hz (1,2 %) y no a 180 Hz. Al comparar versiones conviene anotar el paso de composición (`probe` con `--min-interval-us 1000`: mediana de `stamp_gap_ms`).
 
 ## Cortes de captura de 100–170 ms (ADR-035): no reproducidos
 

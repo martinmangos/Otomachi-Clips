@@ -162,12 +162,14 @@ pub fn repeat_timeout(fps: u32) -> Duration {
 }
 
 /// How long past a slot's due time the thread waits for a real frame before
-/// repeating the last one: half an interval, but at least 1.5 display refresh
+/// repeating the last one: a whole interval, and at least 1.5 display refresh
 /// periods (WGC delivers on vblanks, with jitter of about one) (ADR-027).
+/// Waiting costs a replay nothing; after half an interval, a repeat took the
+/// slot of frames that came late, mostly with sources near 75 fps (ADR-036).
 #[must_use]
 pub fn repeat_slack_ns(interval_ns: i64, refresh_hz: f64) -> i64 {
     let refresh_ns = (1e9 / refresh_hz.max(1.0)) as i64;
-    (interval_ns / 2).max(refresh_ns * 3 / 2)
+    interval_ns.max(refresh_ns * 3 / 2)
 }
 
 #[cfg(test)]
