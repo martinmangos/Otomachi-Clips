@@ -5,16 +5,18 @@
 
 #![cfg(windows)]
 
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+#[path = "support/recording.rs"]
+mod recording;
+
 use std::io::Write;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use otomachi_common::EngineConfig;
 use otomachi_encoder_win::fault::{self, Fault};
-use otomachi_engine::pipeline::{
-    PipelineConfig, PipelineEvent, parse_source, resolve_source, spawn_pipeline,
-};
-use otomachi_engine::service::EngineService;
+use recording::Recording;
 
 const CPU_FALLBACK: &str = "GPU frame path unavailable; using the CPU path";
 const ENCODE_FALLBACK: &str = "GPU encode failed; switching to the CPU path";
@@ -58,14 +60,6 @@ fn log_count(needle: &str) -> usize {
         .count()
 }
 
-fn tool(name: &str, args: &[&str], path: &std::path::Path) -> Option<std::process::Output> {
-    std::process::Command::new(name)
-        .args(args)
-        .arg(path)
-        .output()
-        .ok()
-}
-
 /// Packets the timeline checks need (the first 10 are the encoder warm-up).
 const MIN_PACKETS: usize = 30;
 
@@ -84,87 +78,44 @@ fn run_case(fault: Fault, expect_log: &str, streams: usize, max_gap_frames: i64)
 }
 
 async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
-    let dir = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::default();
     // Longer than the longest run, so nothing is evicted before the clip is checked.
     config.replay_duration_seconds = 60;
-    let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
-    let mut service = EngineService::new(config, dir.path()).unwrap();
-    service.set_real_pipeline("monitor:0");
-    service.start_replay().unwrap();
-    let Ok(source) = resolve_source(parse_source("monitor:0").unwrap()) else {
-        eprintln!("SKIP: monitor:0 unavailable");
+    let fps = config.target_fps;
+    let Some(mut recording) = Recording::start(config, |_| {}) else {
         return;
     };
-    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-    let mut handle = spawn_pipeline(
-        PipelineConfig {
-            source,
-            fps,
-            bitrate_kbps,
-            audio: false,
-            mic_enabled: false,
-            mic_device_id: None,
-            output_resolution: otomachi_common::OutputResolution::Native,
-            allow_software_encoder: false,
-            codec: otomachi_common::Codec::H264,
-        },
-        tx,
-        1,
-    );
-
     // Runs until there is enough to check, not for a fixed time: a debug build
     // converts on the CPU at a few frames per second on large screens.
-    let deadline = Instant::now() + Duration::from_secs(40);
-    let (mut pts, mut stream_events) = (Vec::new(), 0usize);
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        if pts.len() >= MIN_PACKETS && stream_events >= streams && log_count(expect_log) > 0 {
-            break;
-        }
-        let next = async { rx.recv().await.map(|(_, event)| event) };
-        match tokio::time::timeout(remaining, next).await {
-            Ok(Some(PipelineEvent::Fatal(message))) => {
-                handle.stop();
-                if pts.is_empty() {
-                    eprintln!("SKIP: real pipeline unavailable: {message}");
-                    return;
-                }
-                panic!("pipeline died after {} packets: {message}", pts.len());
-            }
-            Ok(Some(event)) => {
-                match &event {
-                    PipelineEvent::Packet(p) => pts.push(p.pts_ns),
-                    PipelineEvent::Stream(_) => stream_events += 1,
-                    _ => {}
-                }
-                service.handle_pipeline_event(event);
-            }
-            Ok(None) | Err(_) => break,
-        }
+    let enough = |c: &recording::Counts| {
+        c.video >= MIN_PACKETS && c.streams >= streams && log_count(expect_log) > 0
+    };
+    if !recording.record(Duration::from_secs(40), enough).await {
+        return;
     }
-    handle.stop();
-    while let Ok((_, event)) = rx.try_recv() {
-        if let PipelineEvent::Packet(p) = &event {
-            pts.push(p.pts_ns);
-        }
-        service.handle_pipeline_event(event);
-    }
-
-    if pts.is_empty() || log_count(expect_log) == 0 {
+    recording.stop();
+    if recording.counts.video == 0 || log_count(expect_log) == 0 {
         // Headless session, no hardware MFT or no GPU path: nothing to test.
         assert!(
-            std::env::var_os("CI").is_some() || pts.is_empty(),
-            "fault did not trigger the expected fallback ({expect_log:?}); log:\n{}",
+            std::env::var_os("CI").is_some() || recording.counts.video == 0,
+            "fault did not trigger the expected fallback ({expect_log:?}); log:
+{}",
             String::from_utf8_lossy(&LOG.lock().unwrap())
         );
         eprintln!("SKIP: GPU path not exercised on this machine");
         return;
     }
     assert_eq!(log_count(expect_log), 1, "fallback must be logged once");
-    assert_eq!(stream_events, streams, "Stream events");
+    assert_eq!(recording.counts.streams, streams, "Stream events");
+    check_timeline(&recording.counts.pts, fps, max_gap_frames);
+    let pts = recording.counts.pts.clone();
+    let saved = recording.service.save_replay("fallback", 60).await.unwrap();
+    check_clip(&saved.path, &pts, fps);
+}
 
-    // Replay not reset: timestamps are strictly increasing across the switch
-    // and the largest hole is a couple of frames (an encoder re-creation).
+/// Replay not reset: timestamps are strictly increasing across the switch and
+/// the largest hole is a couple of frames (an encoder re-creation).
+fn check_timeline(pts: &[i64], fps: u32, max_gap_frames: i64) {
     assert!(pts.windows(2).all(|w| w[0] < w[1]), "pts not monotonic");
     let frame_ns = 1_000_000_000 / i64::from(fps);
     // The first packets include the encoder warm-up (same without any fault).
@@ -179,55 +130,33 @@ async fn case(expect_log: &str, streams: usize, max_gap_frames: i64) {
         cfg!(debug_assertions) || gap <= max_gap_frames * frame_ns,
         "gap of {gap} ns across the switch"
     );
+}
 
-    // The clip from across the switch decodes and holds every packet.
-    let saved = service.save_replay("fallback", 60).await.unwrap();
-    let first = pts[0];
-    let last = pts[pts.len() - 1];
-    let Some(probe) = tool(
-        "ffprobe",
-        &[
-            "-v",
-            "error",
-            "-count_frames",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=nb_read_frames:format=duration",
-            "-of",
-            "csv=p=0",
-        ],
-        &saved.path,
-    ) else {
-        eprintln!("SKIP ffprobe/ffmpeg validation: not installed");
+/// The clip from across the switch decodes and holds every packet, and spans
+/// exactly their timeline: no time lost or added by the switch.
+fn check_clip(path: &std::path::Path, pts: &[i64], fps: u32) {
+    let entries = [
+        "-count_frames",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=nb_read_frames:format=duration",
+        "-of",
+        "csv=p=0",
+    ];
+    let Some(text) = ffmpeg::probe(path, &entries) else {
         return;
     };
-    let text = String::from_utf8_lossy(&probe.stdout).into_owned();
     let mut lines = text.lines();
-    let frames: i64 = lines.next().unwrap().trim().parse().unwrap();
+    let frames: usize = lines.next().unwrap().trim().parse().unwrap();
     let duration: f64 = lines.next().unwrap().trim().parse().unwrap();
-    assert_eq!(
-        frames,
-        i64::try_from(pts.len()).unwrap(),
-        "decoded frames vs packets"
-    );
-    // The MP4 spans exactly the packets' timeline: no time lost or added by the switch.
-    let span = (last - first) as f64 / 1e9 + 1.0 / f64::from(fps);
+    assert_eq!(frames, pts.len(), "decoded frames vs packets");
+    let span = (pts[pts.len() - 1] - pts[0]) as f64 / 1e9 + 1.0 / f64::from(fps);
     assert!(
         (duration - span).abs() < 0.05,
         "clip {duration:.3}s vs packets {span:.3}s"
     );
-    let out = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&saved.path)
-        .args(["-f", "null", "-"])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success() && stderr.trim().is_empty(),
-        "ffmpeg: {stderr}"
-    );
+    ffmpeg::assert_decodes_cleanly(path);
 }
 
 #[test]

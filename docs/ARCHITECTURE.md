@@ -26,21 +26,31 @@ Dos procesos independientes:
 otomachi-common        ← tipos base, estado, errores, configuración, performance
 otomachi-ipc           ← protocolo Serde + transporte Named Pipe (Windows)
 otomachi-capture       ← trait Capture + implementación mock
-otomachi-capture-win   ← WGC / DXGI (stub, M1)
+otomachi-capture-win   ← Windows Graphics Capture + D3D11 (fuentes, sesión, copia)
 otomachi-encoder       ← trait Encoder + implementación mock
-otomachi-encoder-win   ← Media Foundation / NVENC / AMF (stub, M2)
-otomachi-audio         ← WASAPI loopback y microfono (M3)
+otomachi-encoder-win   ← Media Foundation: H.264/HEVC/AV1 por escalera de rutas (ADR-031), AAC y diagnóstico
+otomachi-audio         ← WASAPI loopback y micrófono (M3)
 otomachi-replay        ← buffer circular + snapshots
-otomachi-media         ← muxer MP4 en Rust puro (`mp4.rs`) + Annex-B/avcC (`annexb.rs`); trait `Muxer` (mock)
+otomachi-media         ← muxer MP4 en Rust puro (`mp4/`) + Annex-B/avcC, hvcC y av1C
 otomachi-storage       ← SQLite + rutas por defecto
 otomachi-performance   ← governor (re-export de common)
 otomachi-ui-components ← temas y colores compartidos
 otomachi-test-support  ← mocks y fixtures
 ```
 
+La organización en módulos y sus límites de tamaño están en [ADR-032](adr/032-code-quality-gate.md).
+
+## Codificación (ADR-031)
+
+El adaptador del dispositivo de captura (LUID) ordena los MFT. Cada ruta (texturas D3D11, NV12 en RAM y software con permiso) se usa solo si pasa una prueba de arranque. `otomachi-engine --diagnose-encoders` informa de todas las rutas en cualquier equipo.
+
+## Detección por PC (ADR-033)
+
+El motor se lanza a sí mismo con `--probe-encoders` para medir cada códec fuera del proceso que graba (`apps/otomachi-engine/src/capabilities/`). El resultado se guarda en `encoder-capabilities.json`, guía la escalera (ruta preferida y rutas excluidas) y alimenta `GetEncoders` (`status`, `fps_1080p`).
+
 Aplicaciones:
 
-- `otomachi-engine` — binario + librería (`service`, `server`).
+- `otomachi-engine` — binario + librería (`service/`, `pipeline/`, `audio/`, `server`).
 - `apps/otomachi-winui` — dashboard en C#: `OtomachiClips.Core` (sin XAML) y `OtomachiClips.App`.
 
 ## Reglas de dependencia

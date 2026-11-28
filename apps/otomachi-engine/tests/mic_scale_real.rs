@@ -4,19 +4,20 @@
 //! is missing: no capture device, no WGC/encoder, no ffprobe/ffmpeg.
 #![cfg(windows)]
 
-use std::process::Command;
+#[path = "support/ffmpeg.rs"]
+mod ffmpeg;
+#[path = "support/recording.rs"]
+mod recording;
+
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use otomachi_audio::{DeviceKind, list_devices, qpc_now_ns};
 use otomachi_common::{EngineConfig, OutputResolution};
 use otomachi_engine::audio::{AudioOptions, spawn_worker};
-use otomachi_engine::pipeline::{
-    PipelineConfig, PipelineEvent, fit_size, parse_source, real_sources, resolve_source,
-    spawn_pipeline,
-};
-use otomachi_engine::service::EngineService;
+use otomachi_engine::pipeline::{PipelineEvent, fit_size, real_sources};
+use recording::Recording;
 
 #[derive(Default)]
 struct Seen {
@@ -107,16 +108,9 @@ fn unknown_microphone_warns_and_does_not_start_audio() {
     assert!(!seen.stream.load(Ordering::SeqCst));
 }
 
-fn tool_available(name: &str) -> bool {
-    Command::new(name)
-        .arg("-version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 #[tokio::test]
 async fn pipeline_scales_to_720p_and_the_mp4_decodes() {
-    if !tool_available("ffprobe") || !tool_available("ffmpeg") {
+    if !ffmpeg::tool_available("ffprobe") || !ffmpeg::tool_available("ffmpeg") {
         eprintln!("SKIP: ffprobe/ffmpeg not found in PATH");
         return;
     }
@@ -130,96 +124,37 @@ async fn pipeline_scales_to_720p_and_the_mp4_decodes() {
     };
     let expected = fit_size(native.0 & !1, native.1 & !1, OutputResolution::P720);
 
-    let dir = tempfile::tempdir().unwrap();
     let mut config = EngineConfig::default();
     config.replay_duration_seconds = 10;
-    let (fps, bitrate_kbps) = (config.target_fps, config.target_bitrate_kbps);
-    let mut service = EngineService::new(config, dir.path()).unwrap();
-    service.set_real_pipeline("monitor:0");
-    service.start_replay().unwrap();
-
-    let Ok(source) = resolve_source(parse_source("monitor:0").unwrap()) else {
-        eprintln!("SKIP: monitor:0 unavailable");
+    let Some(mut recording) =
+        Recording::start(config, |p| p.output_resolution = OutputResolution::P720)
+    else {
         return;
     };
-    let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-    let mut handle = spawn_pipeline(
-        PipelineConfig {
-            source,
-            fps,
-            bitrate_kbps,
-            audio: false,
-            mic_enabled: false,
-            mic_device_id: None,
-            output_resolution: OutputResolution::P720,
-            allow_software_encoder: false,
-            codec: otomachi_common::Codec::H264,
-        },
-        tx,
-        1,
-    );
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let (mut packets, mut stream) = (0u64, None);
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        let next = async { rx.recv().await.map(|(_, event)| event) };
-        match tokio::time::timeout(remaining, next).await {
-            Ok(Some(PipelineEvent::Fatal(message))) => {
-                handle.stop();
-                if packets == 0 {
-                    eprintln!("SKIP: real pipeline unavailable: {message}");
-                    return;
-                }
-                panic!("pipeline failed: {message}");
-            }
-            Ok(Some(event)) => {
-                match &event {
-                    PipelineEvent::Packet(_) => packets += 1,
-                    PipelineEvent::Stream(info) => stream = Some((info.width, info.height)),
-                    _ => {}
-                }
-                service.handle_pipeline_event(event);
-            }
-            Ok(None) | Err(_) => break,
-        }
-    }
-    handle.stop();
-    while let Ok((_, event)) = rx.try_recv() {
-        service.handle_pipeline_event(event);
-    }
-    if packets == 0 && std::env::var_os("CI").is_some() {
-        // No way to tell "no display frames" from a bug on a headless runner.
-        eprintln!("SKIP: no frames captured on CI (headless session)");
+    if !recording.record(Duration::from_secs(3), |_| false).await {
         return;
     }
-    assert!(packets > 0, "no packets");
-    assert_eq!(stream, Some(expected), "stream size (source {native:?})");
+    recording.stop();
+    if recording.headless() {
+        return;
+    }
+    assert_eq!(
+        recording.counts.resolution,
+        Some(expected),
+        "stream size (source {native:?})"
+    );
 
-    let saved = service.save_replay("scaled", 10).await.unwrap();
-    let probe = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height",
-            "-of",
-            "csv=p=0:s=x",
-        ])
-        .arg(&saved.path)
-        .output()
-        .unwrap();
-    let size = String::from_utf8_lossy(&probe.stdout).trim().to_string();
+    let saved = recording.service.save_replay("scaled", 10).await.unwrap();
+    let entries = [
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0:s=x",
+    ];
+    let size = ffmpeg::probe(&saved.path, &entries).expect("ffprobe");
     eprintln!("source {native:?} -> ffprobe {size}");
     assert_eq!(size, format!("{}x{}", expected.0, expected.1));
-
-    let decode = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&saved.path)
-        .args(["-f", "null", "-"])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&decode.stderr);
-    assert!(decode.status.success(), "ffmpeg failed: {stderr}");
-    assert!(stderr.trim().is_empty(), "ffmpeg reported: {stderr}");
+    ffmpeg::assert_decodes_cleanly(&saved.path);
 }

@@ -213,7 +213,8 @@ try {
     # Config temporal: calidad "personalizado" para que fps/bitrate manden.
     "target_fps = $Fps`ntarget_bitrate_kbps = $Bitrate`nquality_preset = `"personalizado`"`ncapture_source_id = `"$Source`"`n" | Set-Content -Encoding ascii $cfg
     if (-not $DryRun) {
-        $pipe = "otomachi-bench-$PID"
+        # --pipe es la ruta completa del Named Pipe.
+        $pipe = "\\.\pipe\otomachi-bench-$PID"
         $engineArgs = "--pipe $pipe --config `"$cfg`" --output-dir `"$clips`" --source $Source --no-hotkey"
         $proc = Start-Process $Engine -ArgumentList $engineArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $run 'engine.out') -RedirectStandardError (Join-Path $run 'engine.err')
         Start-Sleep -Seconds 4

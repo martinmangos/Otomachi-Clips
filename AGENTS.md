@@ -6,10 +6,12 @@ Aplicación nativa de escritorio (Windows) para captura de videojuegos con repla
 ## Comandos básicos
 ```bash
 cargo check --workspace --all-targets   # Validar compilación (incluye tests/benches)
-cargo test --workspace                  # 354 tests unitarios + integración
-.\scripts\check.ps1                     # fmt + clippy (lints por defecto como error) + tests de Rust
+cargo test --workspace                  # tests unitarios + integración
+.\scripts\check.ps1                     # fmt + clippy de calidad + tamaños de archivo + tests (ADR-032)
+.\scripts\check-file-sizes.ps1          # Rust 500, C# 400, XAML 300, PowerShell 350 líneas
 cargo build --release -p otomachi-engine
 cargo run -p otomachi-engine            # Motor + servidor IPC (autostart)
+cargo run --release -p otomachi-engine -- --diagnose-encoders  # Rutas de encoder de este equipo (ADR-031)
 cd crates/otomachi-common && cargo test # Test por crate
 ```
 
@@ -30,7 +32,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
-- `apps/otomachi-engine/` — Motor: `service.rs` (estado/buffer/guardado), `server.rs` (IPC), `main.rs` (CLI/ticker), `pipeline.rs` (ritmo y captura).
+- `apps/otomachi-engine/` — Motor: `service/` (estado, buffer, guardado, ajustes), `server.rs` (IPC), `main.rs` (CLI), `pipeline/` (ritmo, captura y codificación en `pipeline/win/`), `audio/`.
 - `apps/otomachi-winui/` — Dashboard; las voces están en `sounds/`.
 - `crates/otomachi-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.
@@ -39,7 +41,8 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ## Puntos de extensión
 - **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Ruta GPU, ritmo CFR (ADR-026/027/030). Pausa de captura/encode en `Ready`.
 - **M10:** instalador y actualizaciones con Velopack (ADR-029), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
-- **Pendiente:** firma de código, publicar el primer release, verificar AMD, medir con un juego real y pantalla de diagnósticos.
+- **M7:** encoder por adaptador con prueba de arranque (ADR-031) y detección por PC en un proceso aparte (ADR-033).
+- **Pendiente:** firma de código, publicar el primer release, matriz de ADR-031 (AMD, escritorio NVIDIA, Intel Arc, juego real) y pantalla de diagnósticos.
 
 ## Contratos que no deben romperse sin versionar
 - Serialización Serde de mensajes IPC (`otomachi-ipc`) y framing `[u32 BE][JSON]`.
@@ -53,6 +56,7 @@ La app aún no es pública: no se escriben migraciones ni compatibilidad con ver
 
 ## Criterios de verificación
 - Todo código compila con `cargo check --workspace --all-targets`.
+- `scripts/check.ps1` en verde: sin excepciones de lint sin `reason` y sin archivos sobre el límite (ADR-032). Las pruebas van en `modulo/tests.rs`.
 - `cargo test --workspace` pasa (incluye Named Pipes reales, registro de Windows, WASAPI y WGC).
 - Si cambia C#: `dotnet test` pasa y `build-installer.ps1` termina bien.
 - Sin warnings nuevos.
@@ -60,6 +64,8 @@ La app aún no es pública: no se escriben migraciones ni compatibilidad con ver
 - `docs/STATE.md` reflejando hitos completados.
 - CI (`.github/workflows/ci.yml`): `check` ejecuta `scripts/check.ps1`; `winui` compila el motor, pasa las pruebas de C# y genera el instalador. Los tests de hardware real se saltan solos si falta el dispositivo.
 - Los tests que crean encoders de Media Foundation corren de uno en uno (`serial_media_test`): varios a la vez cierran el proceso dentro del driver de Intel.
+- Los MFT de hardware esperan 25 ms entre el fin del stream y su liberación (ADR-031 §9): no lo quites ni lo limites a un fabricante.
+- Soporte de hardware: nunca se asume por otra GPU ni se escriben reglas por modelo. Lo detecta el sondeo en cada PC (ADR-033); como evidencia, pide el informe de `--diagnose-encoders`.
 - `flip_source` hace parpadear toda la pantalla salvo en modo `irregular`: avisar antes de usarlo.
 
 ## Limitaciones conocidas

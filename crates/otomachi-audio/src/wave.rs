@@ -86,16 +86,16 @@ pub(crate) fn classify(
 pub(crate) unsafe fn read_mix_format(
     format: *const WAVEFORMATEX,
 ) -> Result<StreamFormat, OtomachiError> {
-    // SAFETY: the structs are `packed(1)`; fields are read by value (copy), never by reference.
-    let (tag, channels, sample_rate, bits, cb_size) = unsafe {
-        (
-            (*format).wFormatTag,
-            (*format).nChannels,
-            (*format).nSamplesPerSec,
-            (*format).wBitsPerSample,
-            (*format).cbSize,
-        )
-    };
+    // SAFETY: the caller guarantees a valid WAVEFORMATEX; copying the whole
+    // `packed(1)` structure never creates an unaligned reference.
+    let header = unsafe { std::ptr::read_unaligned(format) };
+    let (tag, channels, sample_rate, bits, cb_size) = (
+        header.wFormatTag,
+        header.nChannels,
+        header.nSamplesPerSec,
+        header.wBitsPerSample,
+        header.cbSize,
+    );
     let subformat = if tag == WAVE_FORMAT_EXTENSIBLE && cb_size >= EXTENSIBLE_CB_SIZE {
         // SAFETY: the caller guarantees a full WAVEFORMATEXTENSIBLE behind this pointer.
         Some(unsafe { (*format.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat })

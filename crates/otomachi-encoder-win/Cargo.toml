@@ -1,6 +1,6 @@
 [package]
 name = "otomachi-encoder-win"
-description = "Windows encoder backends: Media Foundation, NVENC, AMF, Intel VPL."
+description = "Windows video (H.264, HEVC, AV1) and AAC encoders on Media Foundation, with per-adapter route selection."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,15 +21,21 @@ tracing = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Ole",
+    "Win32_System_SystemInformation",
     "Win32_System_Variant",
 ] }
+# `#[windows::core::implement]` expands to paths of this crate.
+windows-core = "0.61"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

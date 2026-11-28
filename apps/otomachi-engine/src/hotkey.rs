@@ -156,7 +156,7 @@ impl Debouncer {
 pub use platform::HotkeyController;
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // Win32 hotkey registration and message loop.
+#[allow(unsafe_code, reason = "Win32 hotkey registration and message loop")]
 mod platform {
     use std::sync::mpsc::{SyncSender, sync_channel};
     use std::thread::JoinHandle;
@@ -165,7 +165,7 @@ mod platform {
     use std::sync::{Arc, Weak};
 
     use tokio::sync::Mutex;
-    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use tracing::{debug, info, warn};
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -256,50 +256,57 @@ mod platform {
         events: &UnboundedSender<HotkeyEvent>,
         ready: &SyncSender<Result<u32, String>>,
     ) {
-        // SAFETY: plain Win32 calls made on this thread only. `PeekMessageW`
-        // with `PM_NOREMOVE` creates the thread's message queue before the
-        // hotkey is registered and before its id is published, so
-        // `PostThreadMessageW` targets a valid queue. `RegisterHotKey` with
-        // a NULL window delivers `WM_HOTKEY` to this queue.
-        unsafe {
-            let mut msg = MSG::default();
-            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        create_message_queue();
+        if let Err(reason) = register(combo) {
+            let _ = ready.send(Err(reason));
+            return;
+        }
+        // SAFETY: plain query of the calling thread.
+        let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+        pump_presses(events);
+        // SAFETY: unregisters the id registered on this thread.
+        let _ = unsafe { UnregisterHotKey(None, HOTKEY_ID) };
+    }
 
-            if let Err(err) = RegisterHotKey(
-                None,
-                HOTKEY_ID,
-                HOT_KEY_MODIFIERS(combo.modifiers),
-                combo.vk,
-            ) {
-                let reason = if err.code() == HRESULT::from_win32(ERROR_HOTKEY_ALREADY_REGISTERED) {
-                    "combination already in use by another application".to_string()
-                } else {
-                    err.to_string()
-                };
-                let _ = ready.send(Err(reason));
-                return;
+    /// Creates this thread's message queue, so that `PostThreadMessageW`
+    /// targets a valid one once the thread id is published.
+    fn create_message_queue() {
+        let mut msg = MSG::default();
+        // SAFETY: valid out-pointer; nothing is removed from the queue.
+        let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
+    }
+
+    /// Registers `combo` for this thread (a null window delivers `WM_HOTKEY`
+    /// to its queue).
+    fn register(combo: Combo) -> Result<(), String> {
+        let modifiers = HOT_KEY_MODIFIERS(combo.modifiers);
+        // SAFETY: plain registration with no window.
+        unsafe { RegisterHotKey(None, HOTKEY_ID, modifiers, combo.vk) }.map_err(|err| {
+            if err.code() == HRESULT::from_win32(ERROR_HOTKEY_ALREADY_REGISTERED) {
+                "combination already in use by another application".to_string()
+            } else {
+                err.to_string()
             }
-            let _ = ready.send(Ok(GetCurrentThreadId()));
+        })
+    }
 
-            loop {
-                match GetMessageW(&mut msg, None, 0, 0).0 {
-                    -1 => {
-                        warn!("GetMessageW failed; stopping global hotkey");
-                        break;
-                    }
-                    0 => break, // WM_QUIT
-                    _ => {
-                        if msg.message == WM_HOTKEY
-                            && msg.wParam.0 == HOTKEY_ID as usize
-                            && events.send(HotkeyEvent::SaveReplay).is_err()
-                        {
-                            break; // receiver gone: nobody left to save clips
-                        }
-                    }
+    /// Forwards presses until `WM_QUIT` or nobody listens any more.
+    fn pump_presses(events: &UnboundedSender<HotkeyEvent>) {
+        let mut msg = MSG::default();
+        loop {
+            // SAFETY: valid out-pointer; messages of this thread only.
+            match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
+                -1 => {
+                    warn!("GetMessageW failed; stopping global hotkey");
+                    return;
                 }
+                0 => return, // WM_QUIT
+                _ => {}
             }
-
-            let _ = UnregisterHotKey(None, HOTKEY_ID);
+            let pressed = msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize;
+            if pressed && events.send(HotkeyEvent::SaveReplay).is_err() {
+                return; // receiver gone: nobody left to save clips
+            }
         }
     }
 
@@ -315,26 +322,10 @@ mod platform {
         /// Starts the task that saves the replay on each press. Registers
         /// nothing yet: call [`HotkeyBinding::rebind`]. Needs a Tokio runtime.
         pub fn new(service: &Arc<Mutex<EngineService>>) -> Self {
-            let (tx, mut rx) = unbounded_channel();
+            let (tx, rx) = unbounded_channel();
             // Weak: the service owns this controller, so a strong reference would be a cycle.
             let service: Weak<Mutex<EngineService>> = Arc::downgrade(service);
-            tokio::spawn(async move {
-                let mut debounce = Debouncer::new(SAVE_DEBOUNCE);
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        HotkeyEvent::SaveReplay => {
-                            if !debounce.accept(Instant::now()) {
-                                debug!("save hotkey ignored (debounce)");
-                                continue;
-                            }
-                            let Some(service) = service.upgrade() else {
-                                break;
-                            };
-                            save_from_hotkey(&service).await;
-                        }
-                    }
-                }
-            });
+            tokio::spawn(save_on_presses(rx, service));
             Self::with_events(tx)
         }
 
@@ -368,6 +359,24 @@ mod platform {
         }
     }
 
+    /// Saves the replay for each press, ignoring bounces, until the service goes.
+    async fn save_on_presses(
+        mut presses: UnboundedReceiver<HotkeyEvent>,
+        service: Weak<Mutex<EngineService>>,
+    ) {
+        let mut debounce = Debouncer::new(SAVE_DEBOUNCE);
+        while let Some(HotkeyEvent::SaveReplay) = presses.recv().await {
+            if !debounce.accept(Instant::now()) {
+                debug!("save hotkey ignored (debounce)");
+                continue;
+            }
+            let Some(service) = service.upgrade() else {
+                break;
+            };
+            save_from_hotkey(&service).await;
+        }
+    }
+
     async fn save_from_hotkey(service: &Mutex<EngineService>) {
         let mut guard = service.lock().await;
         match guard.save_quick("hotkey").await {
@@ -393,12 +402,8 @@ mod platform {
                 match rx.try_recv() {
                     Ok(event) => return Some(event),
                     Err(TryRecvError::Disconnected) => return None,
-                    Err(TryRecvError::Empty) => {
-                        if Instant::now() > deadline {
-                            return None;
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                    Err(TryRecvError::Empty) if Instant::now() > deadline => return None,
+                    Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
                 }
             }
         }
@@ -482,105 +487,4 @@ mod platform {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CTRL_SHIFT: u32 = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-
-    #[test]
-    fn parses_ctrl_shift_f9() {
-        assert_eq!(
-            parse_combo("Ctrl+Shift+F9").unwrap(),
-            Combo {
-                modifiers: CTRL_SHIFT,
-                vk: 0x78
-            }
-        );
-    }
-
-    #[test]
-    fn parses_alt_f10() {
-        assert_eq!(
-            parse_combo("Alt+F10").unwrap(),
-            Combo {
-                modifiers: MOD_ALT | MOD_NOREPEAT,
-                vk: 0x79
-            }
-        );
-    }
-
-    #[test]
-    fn parses_ctrl_alt_letter() {
-        assert_eq!(
-            parse_combo("Ctrl+Alt+S").unwrap(),
-            Combo {
-                modifiers: MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                vk: u32::from(b'S'),
-            }
-        );
-    }
-
-    #[test]
-    fn parses_digits_win_and_f24() {
-        assert_eq!(
-            parse_combo("Win+1").unwrap(),
-            Combo {
-                modifiers: MOD_WIN | MOD_NOREPEAT,
-                vk: u32::from(b'1'),
-            }
-        );
-        assert_eq!(parse_combo("Control+Alt+Shift+F24").unwrap().vk, 0x87);
-        assert_eq!(parse_combo("Ctrl+F1").unwrap().vk, 0x70);
-    }
-
-    #[test]
-    fn is_case_insensitive_and_ignores_spaces() {
-        let expected = parse_combo("Ctrl+Shift+F9").unwrap();
-        assert_eq!(parse_combo("ctrl+shift+f9").unwrap(), expected);
-        assert_eq!(parse_combo("CTRL+SHIFT+F9").unwrap(), expected);
-        assert_eq!(parse_combo("  Ctrl + Shift +  f9 ").unwrap(), expected);
-    }
-
-    #[test]
-    fn rejects_invalid_combinations() {
-        let invalid = [
-            "",
-            "   ",
-            "F9",
-            "Ctrl",
-            "Ctrl+",
-            "Ctrl++S",
-            "Ctrl+Shift+",
-            "Ctrl+Shift",
-            "Ctrl+Shift+F9+F10",
-            "Ctrl+X+S",
-            "Ctrl+Ctrl+S",
-            "Ctrl+Foo",
-            "Ctrl+F0",
-            "Ctrl+F25",
-            "Ctrl+Space",
-        ];
-        for combo in invalid {
-            assert!(parse_combo(combo).is_err(), "{combo:?} should be rejected");
-        }
-    }
-
-    #[test]
-    fn parse_error_names_the_combo() {
-        let err = parse_combo("Ctrl+Foo").unwrap_err();
-        assert!(err.to_string().contains("Ctrl+Foo"), "{err}");
-    }
-
-    #[test]
-    fn debouncer_drops_events_inside_window() {
-        let mut debounce = Debouncer::new(Duration::from_secs(1));
-        let t0 = Instant::now();
-        assert!(debounce.accept(t0));
-        assert!(!debounce.accept(t0 + Duration::from_millis(500)));
-        assert!(!debounce.accept(t0 + Duration::from_millis(999)));
-        assert!(debounce.accept(t0 + Duration::from_millis(1000)));
-        // The window restarts from the last accepted event, not the dropped one.
-        assert!(!debounce.accept(t0 + Duration::from_millis(1500)));
-        assert!(debounce.accept(t0 + Duration::from_millis(2000)));
-    }
-}
+mod tests;

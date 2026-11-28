@@ -6,8 +6,13 @@
     <!-- Newer CsWinRT than the SDK default: it has DynamicWindowsRuntimeCast for Native AOT. -->
     <WindowsSdkPackageVersion>10.0.26100.87</WindowsSdkPackageVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <Version>0.2.0</Version>
     <Company>OtomachiClips</Company>
     <Product>OtomachiClips</Product>
   </PropertyGroup>
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)CodeMetricsConfig.txt" />
+  </ItemGroup>
 </Project>

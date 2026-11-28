@@ -149,6 +149,25 @@ struct Session {
     _com: ComGuard,
 }
 
+/// Hands a chunk to the consumer without blocking the capture thread; a slow
+/// consumer loses chunks (counted, logged sparsely). False once it is gone.
+fn offer(chunk_tx: &SyncSender<AudioChunk>, chunk: AudioChunk, dropped: &mut u64) -> bool {
+    match chunk_tx.try_send(chunk) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            *dropped += 1;
+            if dropped.is_power_of_two() {
+                tracing::warn!(
+                    dropped = *dropped,
+                    "audio consumer is slow; dropping chunks"
+                );
+            }
+            true
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
+}
+
 impl Session {
     fn open(source: &AudioSource) -> Result<Self, OtomachiError> {
         let com = ComGuard::init()?;
@@ -203,16 +222,9 @@ impl Session {
                 )));
             }
             while let Some(chunk) = self.read_packet()? {
-                match chunk_tx.try_send(chunk) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_)) => {
-                        dropped += 1;
-                        if dropped.is_power_of_two() {
-                            tracing::warn!(dropped, "audio consumer is slow; dropping chunks");
-                        }
-                    }
+                if !offer(chunk_tx, chunk, &mut dropped) {
                     // The consumer is gone: nothing left to do.
-                    Err(TrySendError::Disconnected(_)) => return Ok(()),
+                    return Ok(());
                 }
             }
         }

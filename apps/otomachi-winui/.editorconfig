@@ -1,0 +1,12 @@
+# C# analyzers for the dashboard. Warnings fail the build (Directory.Build.props).
+root = true
+
+[*.cs]
+# Code metrics are off by default; thresholds are in CodeMetricsConfig.txt.
+dotnet_diagnostic.CA1502.severity = warning
+dotnet_diagnostic.CA1505.severity = warning
+dotnet_diagnostic.CA1506.severity = warning
+
+[tests/**.cs]
+# Test names read as sentences.
+dotnet_diagnostic.CA1707.severity = none

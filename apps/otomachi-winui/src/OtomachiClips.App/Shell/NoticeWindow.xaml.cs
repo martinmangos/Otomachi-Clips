@@ -46,7 +46,8 @@ public sealed partial class NoticeWindow : Window
         NativeMethods.SetLayeredWindowAttributes(_handle, 0, 255, NativeMethods.LwaAlpha);
 
         var corners = NativeMethods.DwmwcpRound;
-        NativeMethods.DwmSetWindowAttribute(_handle, NativeMethods.DwmaWindowCornerPreference, &corners, sizeof(int));
+        // Rounded corners are cosmetic: an older Windows may refuse them.
+        _ = NativeMethods.DwmSetWindowAttribute(_handle, NativeMethods.DwmaWindowCornerPreference, &corners, sizeof(int));
 
         // The override only exists to screenshot the notice while testing.
         if (Environment.GetEnvironmentVariable("OTOMACHI_NOTICE_CAPTURABLE") != "1"

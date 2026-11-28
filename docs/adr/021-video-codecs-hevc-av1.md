@@ -36,10 +36,10 @@ and (RTX 40+, RX 7000+, Arc) AV1, which give smaller clips at equal quality.
   through config/IPC/UI is phase B.
 
 ## Consequences
-- Verified here (RTX 3060): NVIDIA HEVC hardware encode; `hvc1` MP4 accepted by
+- Verified here (NVIDIA desktop): NVIDIA HEVC hardware encode; `hvc1` MP4 accepted by
   ffprobe (`codec_name=hevc`, 640x360, 60 frames) and decoded by ffmpeg without
   errors; `hvcC` checked against the real NVIDIA VPS/SPS/PPS.
-- Not verified: AV1 on the RTX 3060 (Ampere has no AV1 encoder), NVIDIA and AMD
+- Not verified: AV1 on that PC (its GPU has no AV1 encoder), NVIDIA and AMD
   AV1 MFTs, AMD HEVC.
 - Intel AV1 (verified on an Intel UHD laptop, encoder to MP4 to ffprobe/ffmpeg,
   CPU frame input): the MFT wraps its output in IVF (`DKIF` file header on the

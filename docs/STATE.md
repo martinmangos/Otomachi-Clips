@@ -2,7 +2,7 @@
 
 **Última actualización:** 2026-11-27
 
-**Plataformas de desarrollo:** Windows 11. Laptop Intel (i5-1335U, Intel UHD, 1920×1200 a 60 Hz, Rust 1.100.0, Visual Studio 2026, SDK 10.0.26100, .NET 10.0.404) y un equipo con RTX 3060.
+**Plataformas de desarrollo:** Windows 11. Laptop Intel (i5-1335U, Intel UHD, 1920×1200 a 60 Hz, Rust 1.100.0, Visual Studio 2026, SDK 10.0.26100, .NET 10.0.404) y un equipo de escritorio NVIDIA.
 
 ## Hitos
 
@@ -10,15 +10,47 @@
 |------|--------|-------|
 | M0 — Investigación y arquitectura | ✅ | Workspace, docs y contratos base. |
 | M1 — Captura de vídeo | 🟡 | WGC de monitor, ventana, proceso y «juego automático», con recuperación (ADR-020/026). Pendiente: respaldo DXGI. |
-| M2 — Codificación | ✅ | H.264/HEVC/AV1 por Media Foundation, hardware asíncrono y ruta GPU sin copia a CPU (ADR-017/021/026). Verificado en NVIDIA e Intel; AMD sin probar. |
+| M2 — Codificación | ✅ | H.264/HEVC/AV1 por Media Foundation, hardware asíncrono y ruta GPU sin copia a CPU (ADR-017/021/026), con ruta elegida por adaptador y probada al arrancar (ADR-031). AMD sin probar. |
 | M3 — Audio | ✅ | Loopback y micrófono mezclados en AAC-LC (ADR-011/012/023). Pendiente: audio por proceso y reconexión. |
 | M4 — Replay buffer | ✅ | Buffer circular con índice temporal y snapshots. |
 | M5 — Motor persistente e IPC | ✅ | Named Pipes con framing. |
 | M6 — UI | ✅ | WinUI 3 con Native AOT (ADR-029). Comprobaciones a mano en `winui-verificacion.md`. |
-| M7 — Multi-GPU | 🟡 | NVIDIA e Intel probadas. [ADR-031](adr/031-hardware-encoding-by-adapter.md) planifica con prioridad urgente la selección por adaptador y la validación en AMD y laptops híbridas. |
+| M7 — Multi-GPU | 🟡 | [ADR-031](adr/031-hardware-encoding-by-adapter.md) y [ADR-033](adr/033-per-pc-capability-detection.md) implementados y medidos en una híbrida Intel + NVIDIA. Falta la matriz: AMD, escritorio NVIDIA, Intel Arc y juegos reales. Los probadores envían `otomachi-engine --diagnose-encoders`. |
 | M8 — Performance Governor | ✅ | Máquina de estados con histéresis. |
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
+
+## 2026-11-27 — Detección por PC (ADR-033)
+
+- El motor mide en un proceso aparte qué códecs funcionan en cada PC y a qué velocidad. Si un driver cierra ese proceso, excluye la ruta y sigue. El resultado se guarda hasta que cambien los drivers, Windows o la app.
+- Ajustes ofrece los códecs medidos, marca los lentos con sus FPS y muestra "comprobando…" mientras mide.
+- `--diagnose-encoders` añade la versión de cada driver, lo que declara Direct3D 12 y `MF_VIDEO_MAX_MB_PER_SEC`.
+- Prioridad de GPU `HIGH` en la captura. Con carga sintética no se observó diferencia: falta medirla con un juego.
+- Sin reglas por tarjeta o fabricante en la liberación de encoders.
+
+**Verificado** en la laptop híbrida: `cargo test --workspace`, 381 pasan, 4 ignorados y fallan los 2 de atajos de siempre; pruebas de hardware en release con fallos inyectados; `dotnet test` 45 de 45; sondeo real y cierre inyectado de principio a fin.
+
+**Sin verificar:** AMD, Intel Arc, Core Ultra, escritorio NVIDIA con este cambio y un juego real.
+
+## 2026-11-27 — Codificación por adaptador (ADR-031) y puerta de calidad (ADR-032)
+
+**Encoder (ADR-031)**
+- Escalera por el adaptador de captura: texturas D3D11, NV12 en RAM y, solo con permiso, software. Cada ruta pasa una prueba de arranque antes de usarse.
+- Corregidos: MFT DX12 y de software listados como hardware; fallback en RAM sobre una instancia envenenada (en un dispositivo NVIDIA acababa en DX12 y AV1 fallaba); `SET_D3D_MANAGER` sin comprobar `MF_SA_D3D11_AWARE`; texturas recicladas contando paquetes (ahora `IMFTrackedSample`); `IMFShutdown` sin llamar; replay reetiquetado al cambiar de descripción de códec.
+- **Cierre del proceso** al liberar encoders (también en el código anterior): corregido con una espera de 25 ms antes de liberar cualquier MFT de hardware.
+- Control de tasa explícito (VBR con pico limitado), aviso cuando el encoder no sostiene los FPS y `--diagnose-encoders`.
+- `scripts/benchmark.ps1` no podía arrancar el motor: `--pipe` sin `\\.\pipe\`.
+
+**Calidad (ADR-032)**
+- Lints de calidad como errores, límites de tamaño de archivo y analizadores de C#. Divididos los 12 archivos que superaban el límite.
+
+**Verificado en la laptop híbrida (i9-14900HX, Intel UHD + RTX 4070 Laptop)**
+- `cargo test --workspace`: 367 pasan, 4 ignorados y fallan 2 de atajos que ya fallaban porque otra aplicación tiene la combinación. fmt, Clippy (incluido `unwrap` en producción) y tamaños, en verde. `dotnet test`: 44 de 44. `build-installer.ps1` termina bien (0.2.0 en una carpeta temporal).
+- Pipeline real, fallos de GPU inyectados, HEVC, audio y escalado en release. Ajustes en el dashboard AOT contra un motor simulado.
+- CPU del motor a 1920×1200@60: 15,9 % de un núcleo, frente a 14,6 % antes (10 pares de corridas; detalle en ADR-031).
+- AV1 en la Intel UHD no llega a tiempo real (33 FPS a 1080p).
+
+**Sin verificar:** AMD, escritorio NVIDIA e Intel Arc con la escalera nueva; un juego real con PresentMon; modo dGPU (MUX) con el motor completo; batería, suspensión y sesiones largas; la CI en GitHub.
 
 ## 2026-11-27 — WinUI 3 como único dashboard y rendimiento en Intel
 
@@ -46,7 +78,7 @@
 **Sin verificar**
 - Un juego real (`benchmark.ps1` con PresentMon, como administrador), batería, sesiones largas, rendimiento sostenido con HEVC/AV1, 120 fps en la Intel.
 - AMD, y NVIDIA con los cambios de ADR-030.
-- En release en la Intel, el respaldo a CPU al arrancar deja huecos de 3-5 frames; el límite del test (2) se calibró en la RTX 3060.
+- En release en la Intel, el respaldo a CPU al arrancar deja huecos de 3-5 frames; el límite del test (2) se calibró en el escritorio NVIDIA.
 
 ## Historial anterior
 
@@ -70,6 +102,6 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-1. Iniciar [ADR-031](adr/031-hardware-encoding-by-adapter.md) con diagnóstico del adaptador, mediciones en un juego real y migración de la selección del encoder por LUID.
+1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

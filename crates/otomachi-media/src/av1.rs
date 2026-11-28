@@ -148,46 +148,84 @@ fn parse_sequence_header(payload: &[u8]) -> Option<SeqInfo> {
     let profile = b.bits(3)? as u8;
     b.bit()?; // still_picture
     let reduced = b.bit()? == 1;
-    let (mut level_idx_0, mut tier_0) = (0u8, 0u8);
-    let mut decoder_model_info_present = false;
-    let mut buffer_delay_len = 0;
-    if reduced {
-        level_idx_0 = b.bits(5)? as u8;
+    let (level_idx_0, tier_0) = if reduced {
+        (b.bits(5)? as u8, 0)
     } else {
-        let timing_info_present = b.bit()? == 1;
-        if timing_info_present {
-            b.bits(32)?; // num_units_in_display_tick
-            b.bits(32)?; // time_scale
-            if b.bit()? == 1 {
-                uvlc(&mut b)?; // num_ticks_per_picture_minus_1
-            }
-            decoder_model_info_present = b.bit()? == 1;
-            if decoder_model_info_present {
-                buffer_delay_len = b.bits(5)? + 1;
-                b.bits(32)?; // num_units_in_decoding_tick
-                b.bits(5)?; // buffer_removal_time_length_minus_1
-                b.bits(5)?; // frame_presentation_time_length_minus_1
-            }
-        }
-        let initial_display_delay_present = b.bit()? == 1;
-        let op_count = b.bits(5)? + 1;
-        for i in 0..op_count {
-            b.bits(12)?; // operating_point_idc
-            let level = b.bits(5)? as u8;
-            let tier = if level > 7 { b.bit()? as u8 } else { 0 };
-            if i == 0 {
-                (level_idx_0, tier_0) = (level, tier);
-            }
-            if decoder_model_info_present && b.bit()? == 1 {
-                b.bits(buffer_delay_len)?; // decoder_buffer_delay
-                b.bits(buffer_delay_len)?; // encoder_buffer_delay
-                b.bit()?; // low_delay_mode_flag
-            }
-            if initial_display_delay_present && b.bit()? == 1 {
-                b.bits(4)?; // initial_display_delay_minus_1
-            }
+        operating_points(&mut b)?
+    };
+    skip_frame_size_and_tools(&mut b, reduced)?;
+    let color = color_config(&mut b, profile)?;
+    Some(SeqInfo {
+        profile,
+        level_idx_0,
+        tier_0,
+        high_bitdepth: color.high_bitdepth,
+        twelve_bit: color.twelve_bit,
+        monochrome: color.monochrome,
+        subsampling_x: color.subsampling_x,
+        subsampling_y: color.subsampling_y,
+        chroma_sample_position: color.chroma_sample_position,
+    })
+}
+
+/// `timing_info()` and `decoder_model_info()`: the buffer delay length when
+/// the decoder model is present.
+fn timing_info(b: &mut BitReader<'_>) -> Option<Option<u32>> {
+    if b.bit()? == 0 {
+        return Some(None);
+    }
+    b.bits(32)?; // num_units_in_display_tick
+    b.bits(32)?; // time_scale
+    if b.bit()? == 1 {
+        uvlc(b)?; // num_ticks_per_picture_minus_1
+    }
+    if b.bit()? == 0 {
+        return Some(None);
+    }
+    let buffer_delay_len = b.bits(5)? + 1;
+    b.bits(32)?; // num_units_in_decoding_tick
+    b.bits(5)?; // buffer_removal_time_length_minus_1
+    b.bits(5)?; // frame_presentation_time_length_minus_1
+    Some(Some(buffer_delay_len))
+}
+
+/// The operating points of a full header: level and tier of the first one.
+fn operating_points(b: &mut BitReader<'_>) -> Option<(u8, u8)> {
+    let buffer_delay_len = timing_info(b)?;
+    let initial_display_delay_present = b.bit()? == 1;
+    let mut first = (0u8, 0u8);
+    for i in 0..=b.bits(5)? {
+        let point = operating_point(b, buffer_delay_len, initial_display_delay_present)?;
+        if i == 0 {
+            first = point;
         }
     }
+    Some(first)
+}
+
+fn operating_point(
+    b: &mut BitReader<'_>,
+    buffer_delay_len: Option<u32>,
+    initial_display_delay_present: bool,
+) -> Option<(u8, u8)> {
+    b.bits(12)?; // operating_point_idc
+    let level = b.bits(5)? as u8;
+    let tier = if level > 7 { b.bit()? as u8 } else { 0 };
+    if let Some(len) = buffer_delay_len
+        && b.bit()? == 1
+    {
+        b.bits(len)?; // decoder_buffer_delay
+        b.bits(len)?; // encoder_buffer_delay
+        b.bit()?; // low_delay_mode_flag
+    }
+    if initial_display_delay_present && b.bit()? == 1 {
+        b.bits(4)?; // initial_display_delay_minus_1
+    }
+    Some((level, tier))
+}
+
+/// The frame size, id and coding tool fields, none of which `av1C` needs.
+fn skip_frame_size_and_tools(b: &mut BitReader<'_>, reduced: bool) -> Option<()> {
     let width_bits = b.bits(4)? + 1;
     let height_bits = b.bits(4)? + 1;
     b.bits(width_bits)?; // max_frame_width_minus_1
@@ -198,22 +236,39 @@ fn parse_sequence_header(payload: &[u8]) -> Option<SeqInfo> {
     }
     b.bits(3)?; // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter
     if !reduced {
-        b.bits(4)?; // interintra, masked, warped motion, dual filter
-        let order_hint = b.bit()? == 1;
-        if order_hint {
-            b.bits(2)?; // enable_jnt_comp, enable_ref_frame_mvs
-        }
-        let force_sct = if b.bit()? == 1 { 2 } else { b.bit()? }; // seq_choose_screen_content_tools
-        if force_sct > 0 && b.bit()? == 0 {
-            b.bit()?; // seq_force_integer_mv (seq_choose_integer_mv == 0)
-        }
-        if order_hint {
-            b.bits(3)?; // order_hint_bits_minus_1
-        }
+        skip_inter_tools(b)?;
     }
     b.bits(3)?; // enable_superres, enable_cdef, enable_restoration
+    Some(())
+}
 
-    // color_config()
+fn skip_inter_tools(b: &mut BitReader<'_>) -> Option<()> {
+    b.bits(4)?; // interintra, masked, warped motion, dual filter
+    let order_hint = b.bit()? == 1;
+    if order_hint {
+        b.bits(2)?; // enable_jnt_comp, enable_ref_frame_mvs
+    }
+    let force_sct = if b.bit()? == 1 { 2 } else { b.bit()? }; // seq_choose_screen_content_tools
+    if force_sct > 0 && b.bit()? == 0 {
+        b.bit()?; // seq_force_integer_mv (seq_choose_integer_mv == 0)
+    }
+    if order_hint {
+        b.bits(3)?; // order_hint_bits_minus_1
+    }
+    Some(())
+}
+
+/// The part of `color_config()` that `av1C` records.
+struct ColorConfig {
+    high_bitdepth: bool,
+    twelve_bit: bool,
+    monochrome: bool,
+    subsampling_x: bool,
+    subsampling_y: bool,
+    chroma_sample_position: u8,
+}
+
+fn color_config(b: &mut BitReader<'_>, profile: u8) -> Option<ColorConfig> {
     let high_bitdepth = b.bit()? == 1;
     let twelve_bit = profile == 2 && high_bitdepth && b.bit()? == 1;
     let monochrome = profile != 1 && b.bit()? == 1;
@@ -223,36 +278,37 @@ fn parse_sequence_header(payload: &[u8]) -> Option<SeqInfo> {
         transfer = b.bits(8)?;
         matrix = b.bits(8)?;
     }
-    let (mut ssx, mut ssy, mut csp) = (true, true, 0u8);
-    if monochrome {
+    let (subsampling_x, subsampling_y) = if monochrome {
         b.bit()?; // color_range
+        (true, true)
     } else if (primaries, transfer, matrix) == (1, 13, 0) {
-        (ssx, ssy) = (false, false); // sRGB: 4:4:4
+        (false, false) // sRGB: 4:4:4
     } else {
         b.bit()?; // color_range
-        match profile {
-            0 => {}
-            1 => (ssx, ssy) = (false, false),
-            _ if twelve_bit => {
-                ssx = b.bit()? == 1;
-                ssy = ssx && b.bit()? == 1;
-            }
-            _ => ssy = false, // 4:2:2
-        }
-        if ssx && ssy {
-            csp = b.bits(2)? as u8;
-        }
-    }
-    Some(SeqInfo {
-        profile,
-        level_idx_0,
-        tier_0,
+        subsampling(b, profile, twelve_bit)?
+    };
+    let sampled_4_2_0 = !monochrome && subsampling_x && subsampling_y;
+    let chroma_sample_position = if sampled_4_2_0 { b.bits(2)? as u8 } else { 0 };
+    Some(ColorConfig {
         high_bitdepth,
         twelve_bit,
         monochrome,
-        subsampling_x: ssx,
-        subsampling_y: ssy,
-        chroma_sample_position: csp,
+        subsampling_x,
+        subsampling_y,
+        chroma_sample_position,
+    })
+}
+
+/// `(subsampling_x, subsampling_y)` of a colour profile.
+fn subsampling(b: &mut BitReader<'_>, profile: u8, twelve_bit: bool) -> Option<(bool, bool)> {
+    Some(match profile {
+        0 => (true, true),
+        1 => (false, false),
+        _ if twelve_bit => {
+            let x = b.bit()? == 1;
+            (x, x && b.bit()? == 1)
+        }
+        _ => (true, false), // 4:2:2
     })
 }
 

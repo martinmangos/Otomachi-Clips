@@ -94,6 +94,7 @@ public sealed class EngineMonitor
             else if (WindowVisible && _ticks++ % 3 == 0)
             {
                 await RefreshActiveSourceAsync();
+                await RefreshMeasuredEncodersAsync();
             }
         }
         catch (Exception e)
@@ -156,6 +157,8 @@ public sealed class EngineMonitor
     /// <summary>Everything that rarely changes: sources, encoders, audio devices and config.</summary>
     public async Task ReloadCatalogAsync()
     {
+        // A restarted engine may know more (or less) about this PC's encoders.
+        Encoders = [];
         try
         {
             Sources = await _client.GetSourcesAsync();
@@ -168,6 +171,29 @@ public sealed class EngineMonitor
 
         await ReloadConfigAsync();
         await RefreshActiveSourceAsync();
+    }
+
+    /// <summary>While the engine is still measuring this PC, asks again until it has finished.</summary>
+    private async Task RefreshMeasuredEncodersAsync()
+    {
+        if (!Array.Exists(Encoders, e => e.Status == "testing"))
+        {
+            return;
+        }
+
+        try
+        {
+            var encoders = await _client.GetEncodersAsync();
+            if (!encoders.AsSpan().SequenceEqual(Encoders))
+            {
+                Encoders = encoders;
+                ConfigChanged?.Invoke();
+            }
+        }
+        catch (EngineException)
+        {
+            // The next status poll reports the disconnection.
+        }
     }
 
     private async Task RefreshActiveSourceAsync()

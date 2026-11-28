@@ -1,116 +1,185 @@
 # ADR-031: codificación por hardware según el adaptador de captura
 
 - **Fecha y corte de la investigación:** 2026-11-27
-- **Estado:** Planificado. Implementación pendiente.
+- **Estado:** Implementado y medido en una laptop híbrida Intel + NVIDIA. Falta cubrir el resto de la matriz de hardware antes de darlo por verificado para distribución.
 - **Prioridad:** Urgente para M7 y para la primera distribución al grupo de pruebas.
-- **Alcance:** Motor Rust de Windows, diagnóstico local y validación en NVIDIA, AMD e Intel, con especial atención a las laptops con gráfica integrada o híbrida.
+- **Alcance:** Motor Rust de Windows, diagnóstico local y validación en NVIDIA, AMD e Intel, con atención a las laptops con gráfica integrada o híbrida.
 
-## Decisión
+## Resumen
 
-Mantener **Windows Graphics Capture (WGC) + Direct3D 11 + Media Foundation** como pipeline principal. Migrar de la búsqueda global de encoders a una **selección automática por el adaptador D3D11 efectivo de captura**, identificado por su LUID. Preferir un MFT de hardware que acepte texturas del mismo dispositivo y comprobar que el encode realmente arranca. Usar **H.264 por hardware** como perfil base por su disponibilidad y compatibilidad de reproducción. Ofrecer HEVC y AV1 según las capacidades observadas y mantener la elección explícita del usuario.
+Se mantiene **Windows Graphics Capture (WGC) + Direct3D 11 + Media Foundation**. La selección global del primer MFT que abre se reemplaza por una **escalera de rutas ordenada por el adaptador D3D11 de captura (LUID)**. Cada ruta se **comprueba codificando** antes de usarla. Ninguna GPU se da por soportada porque otra funcionó: cada combinación de GPU, driver y códec se verifica en el equipo donde corre, y el motor trae un diagnóstico que cualquier probador puede ejecutar y enviar.
 
-Una laptop modesta empieza las pruebas con el perfil ligero **720p30**. Subir a 1080p60 cuando el equipo lo sostenga durante una partida. Los 120 FPS quedan reservados para equipos y fuentes que los entreguen de forma sostenida. Estos perfiles guían la validación y la selección inicial del usuario. La migración de encoders preserva los ajustes guardados.
-
-La migración desarrolla la elección de Media Foundation de [ADR-001](001-encoding-backend.md) y [ADR-021](021-video-codecs-hevc-av1.md), la política de software de [ADR-017](017-encoder-visibility-no-silent-software.md) y la ruta GPU de [ADR-026](026-capture-pacing-and-gpu-path.md). El ritmo y el relleno siguen el modelo de [ADR-027](027-capture-120-fps.md) y [ADR-030](030-gap-backfill-and-padding.md).
-
-## Contexto y evidencia
+## Contexto
 
 ### Qué hacen los referentes
 
-- **ShadowPlay** aprovecha NVENC en GeForce. NVIDIA anuncia grabación de hasta 240 FPS en RTX 40 y 50 en su app. Es una referencia de rendimiento para saber qué medir en ese hardware. NVIDIA da por obsoleto el NvFBC público en Windows moderno y remite a las APIs nativas de captura. [Notas de NVIDIA App](https://www.nvidia.com/en-au/software/nvidia-app/release-highlights/) · [NVIDIA Capture SDK](https://developer.nvidia.com/capture-sdk) · [Capacidades de NVENC](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/index.html)
-- **OBS Studio** recomienda la codificación por hardware para descargar la CPU y aconseja usar el encoder del adaptador principal. Ofrece integraciones con NVENC, AMF y Quick Sync. Sus rutas NVENC y AMF en Windows aceptan texturas D3D11. Game Capture y captura de ventana o pantalla son métodos de captura distintos. El tipo de fuente y la GPU en que corre la aplicación importan en equipos híbridos. [Codificación por hardware](https://obsproject.com/kb/hardware-encoding) · [Selección de GPU](https://obsproject.com/kb/gpu-selection-guide) · [NVENC en OBS](https://github.com/obsproject/obs-studio/blob/master/plugins/obs-nvenc/nvenc.c) · [AMF en OBS](https://github.com/obsproject/obs-studio/blob/master/plugins/obs-ffmpeg/texture-amf.cpp) · [Game Capture](https://obsproject.com/kb/game-capture-setup-guide)
-- **Medal** describe la selección automática del encoder de NVIDIA, AMD o Intel y un grabador nativo separado de la interfaz. También recomienda usar el encoder GPU cuando esté disponible y ajustar resolución y FPS a los recursos del PC. Su documentación identifica los encoders usados y aporta evidencia sobre la política de selección y los ajustes del producto. [Arquitectura de grabación según Medal, 2026-10-29](https://medal.tv/learn/game-recorder-no-fps-drop) · [Ajustes recomendados de Medal](https://support.medal.tv/support/solutions/articles/48001159800)
+- **ShadowPlay / NVIDIA App** usa NVENC en GeForce. Solo cubre NVIDIA. [Notas de NVIDIA App](https://www.nvidia.com/en-au/software/nvidia-app/release-highlights/) · [NVIDIA Capture SDK](https://developer.nvidia.com/capture-sdk)
+- **OBS Studio** integra NVENC, AMF y Quick Sync por separado y exige que el encoder esté en la GPU que compone. Su NVENC con texturas compartidas no admite una GPU distinta a la de OBS y, si el usuario la elige, pasa a la variante sin texturas ([`nvenc.c`](https://github.com/obsproject/obs-studio/blob/master/plugins/obs-nvenc/nvenc.c)). Su AMF crea el dispositivo en el adaptador de OBS y rechaza un `VendorId` distinto de AMD, con alternativa por cuadros en CPU ([`texture-amf.cpp`](https://github.com/obsproject/obs-studio/blob/master/plugins/obs-ffmpeg/texture-amf.cpp)). Su ejecutable exporta `NvOptimusEnablement` y `AmdPowerXpressRequestHighPerformance` ([`OBSApp.cpp`](https://github.com/obsproject/obs-studio/blob/master/frontend/OBSApp.cpp)), así que en un híbrido arranca en la GPU de alto rendimiento. Detecta lo que soporta cada PC con procesos de prueba separados ([ADR-033](033-per-pc-capability-detection.md)). En equipos híbridos pide ejecutar OBS en la GPU que corresponde a la fuente ([guía de GPU](https://obsproject.com/kb/gpu-selection-guide)).
+- **Medal** elige automáticamente NVIDIA, AMD o Intel y pide usar el encoder por GPU. [Arquitectura según Medal](https://medal.tv/learn/game-recorder-no-fps-drop)
 
-La práctica que adoptamos es codificar en hardware, elegir el backend automáticamente, limitar el trabajo en el camino de los cuadros y medir el efecto con el juego en ejecución. La elección de Media Foundation es una decisión de este proyecto, que ya tiene cobertura mediante una interfaz común para una base de equipos diversa. [MFT de hardware](https://learn.microsoft.com/en-us/windows/win32/medfound/hardware-mfts) · [Compatibilidad de códecs y contenedores en OBS](https://obsproject.com/kb/audio-video-formats-guide/)
+La práctica que adoptamos es la que comparten: codificar en hardware **en la misma GPU que tiene los cuadros**, sin pasar píxeles por RAM, y medir el efecto en el juego. "Igual o mejor que OBS o ShadowPlay" solo se afirma con la comparación de la sección de validación, en el mismo equipo y con la misma fuente.
 
-### Qué hay en el repositorio
+### Estado del código antes de este ADR
 
-- Martín Chu implementó el primer H.264 de Media Foundation en `af4741a`, la enumeración y los MFT asíncronos en `bb0552e`, y la ruta de texturas en `e1a9af3`. El título de este último commit menciona NVENC, el MFT usado en la prueba de la RTX 3060. `MfVideoEncoder` usa la misma API `IMFTransform` para todos los fabricantes. `c1b20ed` ajustó la publicación de cabeceras y el encuadre IVF de AV1 observado en Intel dentro de ese mismo backend. La descripción del manifiesto todavía enumera los SDK como si fueran backends del crate. [Implementación](../../crates/otomachi-encoder-win/src/lib.rs) · [Manifiesto](../../crates/otomachi-encoder-win/Cargo.toml) · [ADR-021](021-video-codecs-hevc-av1.md)
-- `WgcCapture` crea D3D11 con el adaptador predeterminado. WGC entrega texturas BGRA, se copian a texturas propias dentro de la GPU y `ID3D11VideoProcessor` las convierte y escala a NV12. El MFT recibe la superficie mediante `IMFDXGIDeviceManager` y `MFCreateDXGISurfaceBuffer`. La ruta evita la lectura a RAM de los píxeles sin comprimir por cuadro. La miniatura hace una lectura periódica y los paquetes comprimidos se copian a RAM para el replay. [Captura](../../crates/otomachi-capture-win/src/lib.rs) · [Procesador de video](../../crates/otomachi-encoder-win/src/gpu.rs) · [Pipeline](../../apps/otomachi-engine/src/pipeline.rs) · [Superficies DXGI de Media Foundation](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mfcreatedxgisurfacebuffer)
-- **Selección actual.** `init_transform` usa `MFTEnumEx` sin LUID y acepta el primer MFT que configura. Si ese candidato abre con entrada en RAM al rechazar el manager D3D11, puede ganar frente a otro que habría aceptado las superficies. En un equipo híbrido la enumeración global y el dispositivo de captura pueden apuntar a GPUs distintas. `enable_gpu` entrega el manager sin consultar `MF_SA_D3D11_AWARE`. [Selección y activación](../../crates/otomachi-encoder-win/src/lib.rs) · [Adaptador predeterminado de D3D11](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-d3d11createdevice) · [Contrato de `MF_SA_D3D11_AWARE`](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-sa-d3d11-aware)
-- **Capacidades actuales.** `list_video_encoders` mezcla flags de software y hardware, clasifica por presencia de `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` y deduplica por CLSID. Una enumeración local en Windows 11 26H2 mostró `Microsoft AVC DX12 Encoder` y `Microsoft HEVC DX12 Encoder` como `hardware=true` con `vendor=Software`. El proveedor desconocido cae en ese valor del enum y eso confunde el diagnóstico. La presencia de un MFT es evidencia de registro. Su uso para un códec, perfil, tamaño, FPS y tipo de entrada concretos requiere activación y prueba. `GetEncoders` y WinUI dependen hoy de ese inventario. [Flags de enumeración](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/ne-mfapi-_mft_enum_flag) · [Servicio](../../apps/otomachi-engine/src/service.rs) · [Ajustes WinUI](../../apps/otomachi-winui/src/OtomachiClips.App/Pages/SettingsPage.xaml.cs)
-- **Vida útil y guardado.** El anillo NV12 descuenta una textura ocupada por cada paquete de salida. El contrato de `ProcessInput` permite que el MFT conserve la muestra. También se conserva el replay al recrear el encoder con la misma resolución y el servicio sustituye la configuración del códec por la nueva. El MP4 usa una sola descripción de video por clip y asume que el orden de decodificación coincide con el de presentación. Estos supuestos merecen pruebas antes de abrir más rutas o candidatos. [Vida útil de `ProcessInput`](https://learn.microsoft.com/en-us/windows/win32/api/mftransform/nf-mftransform-imftransform-processinput) · [`IMFTrackedSample`](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nn-mfidl-imftrackedsample) · [Exportación MP4](../../crates/otomachi-media/src/mp4.rs)
+- `WgcCapture` crea el dispositivo D3D11 en el adaptador predeterminado. WGC entrega BGRA, se copia dentro de la GPU, `ID3D11VideoProcessor` convierte a NV12 y el MFT recibe la superficie por `IMFDXGIDeviceManager` y `MFCreateDXGISurfaceBuffer`.
+- `init_transform` usaba `MFTEnumEx` sin LUID. La lista "de hardware" combinaba `HARDWARE | SYNCMFT | ASYNCMFT`. Esas banderas **suman categorías**, así que entraban MFT que no son de hardware: `Microsoft AVC/HEVC DX12 Encoder` y `HEVCVideoExtensionEncoder` aparecían como `hardware=true` y `vendor=Software`.
+- `enable_gpu` enviaba `MFT_MESSAGE_SET_D3D_MANAGER` sin consultar `MF_SA_D3D11_AWARE` y, si fallaba, seguía usando **la misma instancia** para la ruta en RAM.
+- El anillo NV12 liberaba una textura por cada paquete de salida. El contrato de [`ProcessInput`](https://learn.microsoft.com/en-us/windows/win32/api/mftransform/nf-mftransform-imftransform-processinput) permite que el MFT retenga la muestra, y no hay relación entre un paquete y una textura concreta.
+- No se fijaba el modo de control de tasa. El valor por defecto depende del MFT: el H.264 de Microsoft usa [VBR sin restricciones](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder).
+- El servicio solo limpiaba el replay al cambiar la resolución. Un encoder nuevo con otra descripción de códec dejaba los paquetes anteriores descritos con SPS/PPS que no les correspondían.
+- `shutdown_transform` no llamaba a `IMFShutdown`, que los [MFT asíncronos](https://learn.microsoft.com/en-us/windows/win32/medfound/asynchronous-mfts) deben implementar.
+- `scripts/benchmark.ps1` pasaba a `--pipe` un nombre sin `\\.\pipe\`, así que el motor se cerraba al arrancar y la fase B nunca podía medir.
 
-### Evidencia medida y cobertura pendiente
+## Mediciones del 2026-11-27 (laptop híbrida)
 
-| Equipo o caso | Evidencia disponible al cierre |
+Equipo: Windows 11 25H2 (build 26200); Intel UHD Graphics `8086:A788` (driver 32.0.101.6790) y NVIDIA GeForce RTX 4070 Laptop `10DE:2860` (driver 610.62). La pantalla interna la presenta la Intel. Se midió con una sonda temporal que llama directamente a Media Foundation y con el motor release.
+
+1. **`MFTEnum2` con el LUID sí filtra en este equipo.** El LUID de la Intel devuelve solo los MFT de Intel y el de NVIDIA solo los de NVIDIA, en H.264, HEVC y AV1. Los objetos devueltos no traen el atributo `MFT_ENUM_ADAPTER_LUID`. `MFTEnumEx` lista primero NVIDIA y duplica las entradas de Intel.
+2. **Con el proceso en la iGPU (por defecto), los tres MFT de NVIDIA fallan en `ActivateObject` con `0x8000FFFF`.** Fallan incluso con un dispositivo D3D11 sobre la RTX y enumerados con su LUID. `CoCreateInstance` directo falla igual, tanto en MTA como en STA.
+3. **Con el proceso en la dGPU**, probado con la exportación [`NvOptimusEnablement`](https://developer.download.nvidia.com/devzone/devcenter/gamegraphics/files/OptimusRenderingPolicies.pdf), los MFT de NVIDIA se activan y codifican H.264, HEVC y AV1 con texturas D3D11. En ese modo el adaptador predeterminado pasa a ser la RTX y **DXGI mueve las salidas de monitor a la RTX** aunque la pantalla siga conectada a la Intel. La enumeración de salidas de DXGI no sirve para saber qué GPU está cableada a la pantalla.
+4. **Que `SET_D3D_MANAGER` tenga éxito no demuestra compatibilidad.** El MFT de NVIDIA acepta el manager de un dispositivo Intel y falla después en `SetOutputType` (`0xC00D6D76`). Los MFT de Intel rechazan el manager de un dispositivo NVIDIA (`0x80070057`). Todos declaran `MF_SA_D3D11_AWARE = 1`.
+5. **Un `SET_D3D_MANAGER` fallido deja inservible esa instancia.** `SetOutputType` falla después con `0xC00D6D76`, así que la antigua "ruta en CPU" sobre la misma instancia nunca podía funcionar. Con el dispositivo en la RTX, el código anterior terminaba en `Microsoft AVC DX12 Encoder` para H.264, en `HEVCVideoExtensionEncoder` (síncrono, en CPU) para HEVC y **fallaba del todo en AV1**.
+6. **Control de tasa sin configurar** (720p60, objetivo 12 000 kbit/s, 5 s de ruido en movimiento): Quick Sync H.264 12 260–12 269, HEVC 12 525–12 549, AV1 12 579–12 588; NVIDIA H.264 12 197–13 026, HEVC 12 295–13 200, AV1 13 171–13 425. Un keyframe cada 60 cuadros y orden de decodificación igual al de presentación en los seis.
+7. **El MFT AV1 de la Intel UHD no usa el codificador de video, aunque se anuncia como hardware.** En el motor a 1920×1200@60 consumió 282 % de un núcleo y 51 % del motor 3D, sin uso del motor de video, y entregó **17,1 de 60 FPS** (41 huecos/s, 4 765 kbit/s de 16 000). La tabla de [`intel/media-driver`](https://github.com/intel/media-driver) (driver de Linux del mismo hardware) indica que Alder Lake y Raptor Lake solo **decodifican** AV1. Es una evidencia indirecta para Windows que coincide con la medición. La fila anterior de este ADR que daba AV1 "por hardware" en una Intel UHD i5-1335U (misma familia) no demostraba aceleración real.
+8. **Línea base del motor anterior** (1920×1200@60, H.264, 16 000 kbit/s, escritorio casi estático, 75 s): Quick Sync con texturas; 60,0 FPS codificados (5,1 capturados, 56,4 repetidos, 1,6 descartados); 15 898 kbit/s; **12,5 % de un núcleo**; 311 MB de working set; motor de video de la Intel al 18 % y procesamiento de video al 10 %. En cada arranque de captura se intentaba primero el MFT de NVIDIA, que fallaba.
+
+Reportes externos relacionados. Son anécdotas sin verificar: orientan las pruebas pero no las sustituyen.
+
+- Un usuario reporta `E_UNEXPECTED` al activar los MFT de NVIDIA en una RTX A500 de portátil ([foro de NVIDIA](https://forums.developer.nvidia.com/t/nvidia-hevc-encoder-mft-catastrophic-failure/328995), sin respuesta oficial).
+- Otros proyectos reportan que en algunos equipos híbridos la enumeración solo ofrece los encoders de la GPU de pantalla, o que el filtro por LUID no se respeta ([waffle](https://github.com/frstycodes/waffle/pull/61), [voxhold](https://github.com/LoonEman1/voxhold-native-rust/pull/59), [clipper](https://github.com/Gipssik/clipper/pull/1)). **Por eso el LUID solo ordena los candidatos; la prueba de codificación es la que decide.**
+- El H.264 de AMD duplicó el bitrate pedido hasta que se fijó el control de tasa con `ICodecAPI` ([filmcraft, RX 6900 XT](https://github.com/storytold/filmcraft/pull/1575), [CoreVideoPro](https://github.com/iamfatness/CoreVideoPro/issues/601)).
+- Un fallo de acceso dentro de `mfx_mft_h264ve_64.dll` en Windows 11 26H2 con UHD 630 ([Cap](https://github.com/CapSoftware/Cap/pull/4244)) y renegociaciones de tipo en Intel UHD ([videorc](https://github.com/TheOrcDev/videorc/pull/884)).
+- Errores de secuencia al manejar eventos de MFT asíncronos ([mediaway](https://github.com/nyxways/mediaway/pull/88)).
+
+## Decisión
+
+### 1. Adaptador de captura
+
+- La captura sigue creando el dispositivo en el adaptador predeterminado. Su LUID se lee con `IDXGIDevice::GetAdapter` → `DXGI_ADAPTER_DESC.AdapterLuid` en cada sesión y al recrear el dispositivo.
+- **No se exporta `NvOptimusEnablement` ni `AmdPowerXpressRequestHighPerformance`**, a diferencia de OBS, que además compone escenas en la GPU. OtomachiClips solo captura y codifica. En una híbrida con la pantalla en la iGPU, la ruta sin copia es codificar en la iGPU: el juego presenta cuadros hacia ella y la dGPU queda libre para el juego. Forzar la dGPU en todos los portátiles la despierta, gasta batería y movería la captura entre adaptadores. El usuario que quiera NVENC puede asignar el motor a "Alto rendimiento" en Windows. En ese caso la captura se crea en la RTX y la escalera elige NVENC sola (medido en el punto 3).
+- No se intenta deducir el cableado de monitores con las salidas de DXGI (punto 3).
+
+### 2. Inventario
+
+- "Hardware" es solo lo que devuelve la enumeración con `MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER`, sin banderas de categorías síncronas ni asíncronas. El fabricante es un dato adicional.
+- Por códec se consulta [`MFTEnum2`](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mftenum2) con [`MFT_ENUM_ADAPTER_LUID`](https://learn.microsoft.com/en-us/windows/win32/medfound/mft-enum-adapter-luid) (Windows 10 1703 o posterior) y se mantiene `MFTEnumEx` de hardware como segunda fuente. Si `MFTEnum2` falla o no devuelve nada, la escalera continúa con la enumeración global.
+- Los MFT de software que no son el H.264 de Microsoft (como los DX12) no entran en la selección automática. El diagnóstico los lista.
+- `GetEncoders` sigue sin abrir sesiones de codificación.
+
+### 3. Escalera de rutas
+
+En este orden, probando **todos** los candidatos de un nivel antes de bajar:
+
+1. **Texturas D3D11** del dispositivo de captura: primero el hardware listado para su adaptador y luego el resto. El filtro por LUID solo ordena: un MFT que de verdad codifica esas texturas es compatible aunque Windows lo liste en otro sitio. Los incompatibles fallan rápido en el manager o en los tipos.
+2. **NV12 en RAM** con hardware del adaptador de captura.
+3. NV12 en RAM con el hardware de cualquier otro adaptador.
+4. **H.264 por software** de Microsoft, solo con `allow_software_encoder`. HEVC y AV1 no tienen alternativa por software.
+
+Cada intento:
+
+- usa una **activación nueva** (`ActivateObject`) y la libera con `IMFActivate::ShutdownObject` si falla (punto 5);
+- desbloquea el MFT asíncrono y, para texturas, exige [`MF_SA_D3D11_AWARE`](https://learn.microsoft.com/en-us/windows/win32/medfound/mf-sa-d3d11-aware) antes de enviar el manager, y [negocia los tipos después](https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-aware-mfts);
+- **prueba de arranque:** codifica cuadros sintéticos hasta obtener un primer paquete que sea keyframe y una descripción de códec completa, dentro de un plazo. La instancia usada en la prueba se descarta y la sesión real activa otra limpia.
+
+Se registra una línea al iniciar o recuperar la captura (`video encoder ready`) con la versión de Windows, el adaptador (nombre, fabricante y LUID), el MFT, el códec, el tamaño, los FPS y la ruta (`hardware, D3D11 texture`, `hardware, NV12 in system memory` o `software`). Cada ruta descartada registra su causa y HRESULT una sola vez. Nunca hay mensajes por cuadro. `OTOMACHI_GPU_PATH=0` sigue forzando NV12 en RAM.
+
+### 4. Control de tasa
+
+Se fija **VBR con pico limitado** con [`ICodecAPI`](https://learn.microsoft.com/en-us/windows/win32/medfound/h-264-video-encoder): tasa media = la configurada, máxima = 1,5×, búfer de 1 s. El MFT puede rechazar propiedades opcionales: lo rechazado se registra. Para elegirlo se midió a 720p60 con objetivo 12 000 kbit/s en los seis MFT de Intel y NVIDIA, que aceptaron las cuatro propiedades (kbit/s; H.264 / HEVC / AV1 donde hay tres valores):
+
+| Contenido | Sin configurar | CBR | VBR con pico |
+|---|---|---|---|
+| Imagen estática, Intel | 3 354 / 2 208 / 4 879 | 3 375 / 2 208 / 6 006 | 1 750 / 2 208 / 4 412 |
+| Imagen estática, NVIDIA | 5 631 / 1 134 / 2 089 | 5 631 / 1 134 / 2 089 | 2 577 / 776 / 1 368 |
+| Ruido en movimiento, Intel (rango) | 12 260–12 588 | 12 228–12 525 | 12 131–12 501 |
+| Ruido en movimiento, NVIDIA (rango) | 12 197–13 425 | 12 197–13 727 | 12 448–12 873 |
+
+Con ruido, VBR se queda en +1 % a +7 % del objetivo y CBR llega a +14 %. En imagen estática, habitual en un replay (menús, pausas), VBR escribe menos en cinco de los seis casos e igual en el sexto. Los AMD no están medidos; el diagnóstico mide el bitrate de cada ruta para comprobarlo.
+
+### 5. Vida útil de las superficies
+
+Cada cuadro NV12 viaja en una muestra de [`MFCreateTrackedSample`](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nf-mfidl-mfcreatetrackedsample). Su textura vuelve al pool solo cuando [`SetAllocator`](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nf-mfidl-imftrackedsample-setallocator) avisa de que nadie más la retiene. El pool está acotado: si se agota, el motor espera dentro del plazo del encoder (backpressure) y, si el MFT no devuelve nada, falla y entra en el fallback.
+
+### 6. Replay y descripción del códec
+
+- Antes de publicar un stream, su descripción debe estar completa: SPS y PPS en H.264; VPS, SPS y PPS en HEVC; la cabecera de secuencia en AV1. Puede llegar tarde o en banda.
+- Si el stream nuevo tiene el mismo códec, tamaño y descripción, se conserva la ventana y se sigue desde su keyframe.
+- Si cambia, los paquetes anteriores **conservan su propia descripción** como generación retirada. Al guardar se exporta una sola generación: la que más video contiene dentro de la ventana pedida. La generación retirada se descarta cuando queda fuera de esa ventana. Nunca se aplica una descripción nueva a paquetes viejos.
+- El orden de decodificación sigue igual al de presentación (sin cuadros B). Habilitarlos requiere otra decisión sobre DTS, `ctts` y el muxer.
+
+### 7. Rendimiento sostenido
+
+Que un MFT se anuncie como hardware no garantiza tiempo real (punto 7). El pipeline mide los FPS codificados en ventanas de 5 s. Si dos ventanas seguidas quedan por debajo del 90 % del objetivo, lo registra y lo informa una vez en `warning` del estado del motor, que el panel muestra, con la sugerencia de usar H.264 o bajar FPS o resolución. **No cambia el códec por su cuenta**: cambiaría el formato de los clips que el usuario eligió.
+
+Perfiles de partida: 720p30 H.264 en equipos modestos; 1080p60 donde se sostenga en una partida; 120 FPS solo si se sostienen de forma medida. La migración respeta los ajustes guardados.
+
+### 8. Diagnóstico para probadores
+
+`otomachi-engine --diagnose-encoders` lista los adaptadores, el adaptador de captura y los MFT de cada códec. Prueba cada ruta, mide cuántos FPS puede codificar y escribe el resultado con los HRESULT de los fallos. No captura la pantalla: usa cuadros sintéticos. **La matriz de hardware se llena con estos informes**, no con la memoria de una sola GPU.
+
+### 9. Liberación de los MFT de hardware
+
+En el equipo de prueba, los `nvEncMFT*.dll` ejecutan un trabajo en cola después de terminar el stream. Si el MFT se libera de inmediato, ese trabajo accede a memoria ya liberada y **mata el proceso** (violación de acceso en un hilo de `RTWorkQ`). Ocurre también con el motor anterior: 3 de 4 corridas de 30 encoders se caían; con la escalera nueva y sin pausa solo sobrevivía 1 de 6. `MFT_MESSAGE_COMMAND_FLUSH`, `IMFShutdown` y mantener Media Foundation iniciada no lo evitan. Esperar entre el fin del stream y la liberación sí: con 10 ms sobrevivieron 10 de 10 corridas, y con 25 ms, 20 de 20 (600 ciclos, texturas y RAM, driver 610.62).
+
+El motor espera **25 ms antes de liberar cualquier MFT de hardware**. No depende del fabricante: nada garantiza que otro driver no tenga el mismo trabajo pendiente, y la pausa solo cuesta al soltar un encoder (cambio de resolución, recuperación, parada o sondeo).
+
+## Resultado de la implementación (2026-11-27)
+
+Código en `crates/otomachi-encoder-win`: `ladder.rs` (escalera sin dependencias de hardware), `inventory.rs`, `adapter.rs`, `encoder/` (sesión, configuración, entrada, salida, prueba de arranque y selección), `gpu/` (convertidor y pool con `IMFTrackedSample`) y `diagnose/`. El replay con generaciones está en `apps/otomachi-engine/src/service/generations.rs` y el aviso de rendimiento en `sustained.rs`.
+
+Medido en la laptop híbrida:
+
+- `otomachi-engine --diagnose-encoders` (29 s, 1080p60). Con la captura en la Intel elige Quick Sync con texturas (H.264 282 FPS, HEVC 261, AV1 33: **demasiado lento**). Con un dispositivo en la RTX y el proceso en la iGPU elige Quick Sync por RAM (223 / 211 / 34 FPS). El código anterior llegaba en ese caso al MFT DX12 de Microsoft (H.264) o fallaba (AV1).
+- Fallos inyectados a mitad de sesión en release: manager y procesador de video, hueco máximo de 1 cuadro; fallo al codificar, 3 cuadros. Los clips se guardan y FFmpeg los decodifica sin errores.
+- 10 pares de corridas alternadas de 40 s a 1920×1200@60: CPU de media 14,6 % de un núcleo antes (11,7–18,1) y 15,9 % después (13,4–18,6). Son unos **1,4 puntos de un núcleo más**, un 0,04 % del total de un i9-14900HX de 32 hilos. No se ha aislado la causa; la candidata es el seguimiento de muestras (un `IMFTrackedSample` y su aviso por cada cuadro). Es el precio de respetar el contrato de `ProcessInput`. Working set: +10 a 15 MB. En la corrida de 75 s, 60 FPS codificados y ningún encode lento. Fuente: escritorio casi estático, no un juego.
+- Desde que arranca la captura hasta el encoder listo: unos 490 ms antes y 570 ms después (4 corridas de cada uno). La prueba de arranque cuesta unos 80 ms.
+- La ruta de texturas codifica 60 cuadros con un pool de 12 sin agotarlo: Quick Sync devuelve las muestras. Una prueba automática comprueba que una muestra retenida no libera su textura.
+
+## Validación
+
+### Matriz de hardware
+
+Esta tabla registra dónde se ha **comprobado** el motor. No decide qué soporta cada PC: eso se detecta en el propio equipo ([ADR-033](033-per-pc-capability-detection.md)).
+
+| Equipo | Estado al 2026-11-27 |
 |---|---|
-| RTX 3060, H.264 | ADR-026 midió una caída de 38,6–42,5 % a 5,3 % de un núcleo del motor al activar la ruta GPU. La configuración era 1080p60 y la fuente de escritorio entregaba 24–39 cuadros/s. La cifra mide ese escenario, con otro ritmo y carga que una partida a 60 FPS. |
-| RTX 3060, HEVC y AV1 | Se validó HEVC hasta MP4 y decodificación con FFmpeg. La RTX 3060 carece de encode AV1. El caso NVIDIA AV1 necesita una GPU compatible. |
-| Intel UHD, i5-1335U | En la auditoría, Windows 11 26H2 enumeró y produjo paquetes H.264, HEVC y AV1 por hardware. H.264 recibió texturas D3D11 en la prueba del encoder. ADR-021 documenta AV1 hasta MP4 con entrada desde RAM. ADR-030 documenta Quick Sync H.264 con WGC, cuadros repetidos y pruebas de respaldo en una sesión interactiva. |
-| Intel UHD, ritmo y carga | ADR-030 registró 60 FPS de salida sin huecos con `flip_source irregular` y 19,6 % de un núcleo en la prueba citada. En escritorio, 58,7–59,6 FPS de salida incluían 9–14 repeticiones/s. Registrar cuadros nuevos y repetidos por separado es necesario para comparar cadencias. |
-| Compilación y pruebas de la auditoría | `cargo check --offline --workspace --all-targets` pasó. El crate del encoder registró 29 pruebas aprobadas y 3 benchmarks ignorados. El muxer registró 37 pruebas unitarias aprobadas. Los cinco casos WGC de integración se autoomitieron por indisponibilidad de captura en esa sesión. Los resultados interactivos documentados del repositorio corresponden a corridas distintas. |
-| Cobertura por completar | AMD real, laptop híbrida, NVIDIA con ADR-030, partidas reales, batería, sesiones largas, HEVC/AV1 sostenidos y AV1 con texturas D3D11 donde el hardware lo anuncie. |
+| Laptop híbrida Intel UHD (Raptor Lake) + RTX 4070 Laptop | Rutas, fallos inyectados, cierre y control de tasa medidos. Faltan un juego real con PresentMon, el modo dGPU (MUX) con el motor completo, batería, suspensión y una sesión larga. |
+| Escritorio NVIDIA | Mediciones anteriores de [ADR-026](026-capture-pacing-and-gpu-path.md) (H.264, HEVC). Falta repetir con la escalera nueva. |
+| Intel UHD i5-1335U | Auditoría anterior (H.264, HEVC, AV1 produjeron paquetes; sobre AV1, ver punto 7). Falta repetir. |
+| AMD Radeon dedicada | **Sin verificar.** |
+| APU AMD / híbrida AMD + NVIDIA o AMD | **Sin verificar.** |
+| Intel Arc o Core Ultra (AV1 por hardware) | **Sin verificar.** |
+| Qualcomm (Windows on Arm) | Fuera del alcance actual. |
 
-Fuentes de las mediciones del proyecto. [ADR-021](021-video-codecs-hevc-av1.md) · [ADR-026](026-capture-pacing-and-gpu-path.md) · [ADR-030](030-gap-backfill-and-padding.md) · [Estado del proyecto](../STATE.md)
+Un equipo cuenta como verificado cuando su informe de `--diagnose-encoders` muestra la ruta esperada, una grabación real se guarda y decodifica, y el juego no empeora sus tiempos de cuadro (criterio siguiente).
 
-## Plan de migración
+### Método
 
-### 1. Identificar la GPU y medir la ruta actual
+En release, con una secuencia de juego reproducible y la misma fuente, resolución, códec, bitrate, energía y driver: sin motor, con el motor anterior y con el nuevo, alternando el orden y repitiendo. Medir p50/p95/p99 de tiempo de cuadro con [PresentMon](https://github.com/GameTechDev/PresentMon) (`scripts/benchmark.ps1`), CPU y RAM del motor, motores de GPU y VRAM, cuadros capturados, repetidos y perdidos, tiempo hasta el primer replay guardable y latencia de guardado. Para comparar con OBS o ShadowPlay, usar la misma secuencia y el mismo bitrate y, para la calidad, VMAF junto a revisión visual.
 
-1. Registrar una línea al iniciar o recuperar captura con versión de Windows, modelo y proveedor DXGI, LUID del dispositivo D3D11, nombre del MFT activo, códec, tamaño y FPS objetivo. Distinguir `hardware con textura D3D11`, `hardware con NV12 en RAM` y `software H.264`. Registrar motivo y HRESULT de cambios de ruta, sin mensajes por cuadro. Obtener el adaptador del dispositivo efectivo con `IDXGIDevice::GetAdapter` y leer `AdapterLuid` de su descripción. El LUID se usa en la sesión y se vuelve a obtener al recrear el dispositivo.
-2. Corregir en los diagnósticos el significado de fabricante, aceleración y tipo de entrada. Separar inventario registrado y encoder activo. Mantener el descubrimiento de Ajustes rápido y evitar abrir sesiones de encode cada vez que consulta `GetEncoders`. Invalidar una detección reutilizada al cambiar de adaptador o recrear el dispositivo. Ajustar la descripción del crate y de la arquitectura al backend implementado.
-3. Tomar una línea base con el binario release en la laptop Intel y la RTX 3060 con el [benchmark del repositorio](../../scripts/benchmark.ps1). Anotar GPU y driver, Windows, fuente, juego, API gráfica, resolución, refresco, FPS objetivo, códec, bitrate y modo de energía. Registrar qué pruebas se ejecutaron, cuáles se omitieron y por qué. Guardar los resultados de referencia antes de cambiar la selección.
+### Casos que deben quedar cubiertos
 
-[Microsoft sobre DXGI y el dispositivo efectivo](https://learn.microsoft.com/en-us/windows/win32/direct3dgetstarted/work-with-dxgi) · [Microsoft sobre `DXGI_ADAPTER_DESC1`](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_adapter_desc1)
+- Un candidato que solo acepta RAM cede ante otro que sí acepta texturas (prueba automática sin hardware: `ladder::tests::a_memory_only_candidate_yields_to_a_texture_capable_one`).
+- Fallos inyectados del manager, del procesador de video o de la codificación a mitad de sesión: el clip guardado se abre y decodifica sin errores, también cuando cambia la descripción del códec con el mismo tamaño.
+- Un MFT que anuncia el códec y falla con la combinación pedida deja un diagnóstico útil, y el software solo arranca con permiso.
+- Propiedad de las superficies: más cuadros que el tamaño del pool, drenaje y reinicio, sin reutilizar una textura retenida.
+- Varios guardados durante una sesión y tras un fallo, verificados con `ffprobe`, decodificados con FFmpeg y reproducidos en WinUI.
+- Equipos de la matriz, ventana sin bordes, DX11/DX12, cambio de resolución o monitor, suspensión y reanudación, batería y sesión larga.
 
-### 2. Seleccionar y negociar el MFT por adaptador
+**Criterio de activación para la distribución:** la matriz cubierta con hardware real, clips válidos y ninguna regresión reproducible de tiempos de cuadro frente a la línea base del mismo equipo, con el margen acordado antes de interpretar los resultados. En CI, los casos que se omiten por falta de hardware lo dicen en su salida. Las pruebas que abren encoders siguen serializadas por los cierres observados en el driver de Intel.
 
-1. Enumerar MFT de video por códec con `MFTEnum2`, `MFT_ENUM_FLAG_HARDWARE` y el atributo `MFT_ENUM_ADAPTER_LUID` como blob del LUID de captura. Respetar el orden de preferencia de Windows dentro de cada ruta. Clasificar hardware por la enumeración filtrada y tratar el ID del proveedor como metadato. Conservar candidatos por adaptador aunque reutilicen CLSID y evitar mezclar los candidatos de software en el intento de hardware. Verificar el comportamiento en la versión mínima de Windows soportada por el proyecto.
-2. Probar primero todos los candidatos compatibles con texturas en ese adaptador. Desbloquear el MFT asíncrono y respetar `METransformNeedInput`, `METransformHaveOutput` y el drenaje. Consultar `MF_SA_D3D11_AWARE`, asociar el manager antes de negociar tipos, y comprobar NV12, códec, tamaño, frecuencia y perfil. Poder crear el MFT y obtener un tipo de medios son pasos distintos de obtener salida válida. Retener la secuencia de arranque hasta confirmar salida útil o agotar el plazo del pipeline.
-3. Si la ruta de texturas se agota, probar entrada NV12 en RAM con hardware del mismo adaptador. Si tampoco está disponible, la enumeración global puede buscar otro MFT de hardware con entrada en RAM y registrar el motivo. Mantener esta alternativa también si falla el descubrimiento por LUID. Si se prueba otro adaptador con texturas en el futuro, la ruta de recursos entre adaptadores se diseña y mide de forma explícita. En un híbrido, poder usar la GPU dedicada depende de la topología y del coste que observemos al transferir cuadros o mover la captura.
-4. Mantener `allow_software_encoder` o su flag CLI como permiso explícito para H.264 por software. Aplicar la política antes de activar un candidato software. Para un códec que dejó de estar disponible, informar qué falló y permitir elegir H.264 sin invalidar el resto de la configuración. Registrar el tipo de entrada por separado de `encoder_hardware` para que el respaldo a RAM siga apareciendo como codificación por hardware.
-5. En fallo en marcha, liberar transform, muestras pendientes y superficies en orden seguro. Reintentar en la siguiente ruta viable con la recuperación existente y registrar el cambio una vez. Volver a evaluar candidatos en un arranque o una recuperación con un dispositivo nuevo. Mantener `OTOMACHI_GPU_PATH=0` como control de diagnóstico para comparar con NV12 en RAM.
+## Alternativas evaluadas
 
-[MFTEnum2](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mftenum2) · [MFT asíncronos](https://learn.microsoft.com/en-us/windows/win32/medfound/asynchronous-mfts) · [Negociación Direct3D en MFT](https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-aware-mfts) · [Recuperación existente](020-capture-recovery.md)
-
-### 3. Mantener el replay guardable al cambiar de ruta
-
-1. Devolver las texturas NV12 al pool cuando se libere la muestra de entrada. Probar `MFCreateTrackedSample` y `IMFTrackedSample::SetAllocator` para ese aviso, incluido el cierre y el drenaje. Si se usa una ruta alternativa de texturas, debe ofrecer una garantía equivalente de vida útil o el MFT debe declarar explícitamente que deja de retener la muestra al regresar de `ProcessInput`. Mantener un pool acotado y aplicar backpressure según el presupuesto de cuadros.
-2. Validar la configuración completa del códec antes de publicar el stream listo para guardar. H.264 requiere SPS/PPS, HEVC VPS/SPS/PPS y AV1 la cabecera de secuencia válida. Aceptar obtención tardía y extracción desde la salida cuando corresponda. Mantener la normalización de IVF AV1 y el recorte del relleno Annex-B definidos en los ADR vigentes. Probar cabeceras tardías, incompletas, cambios de tipo de salida y el primer punto de acceso aleatorio.
-3. Asociar al replay la descripción que corresponde a sus paquetes. Si en una recuperación la descripción de video resulta compatible, se puede conservar la ventana existente y continuar desde un punto de acceso aleatorio. Si cambia, conservar la capacidad de guardar la ventana compatible mientras arranca la nueva o exportar solo el tramo de una generación válida. Una descripción nueva jamás se aplica retroactivamente a paquetes incompatibles. Mantener PTS, sincronía A/V y un primer cuadro decodificable. Relacionar cualquier aviso de ventana acortada con el cambio de generación.
-4. Mantener el orden de decodificación igual al de presentación en esta migración. Comprobar los ajustes efectivos de GOP, latencia y cuadros B cuando el MFT ofrece `ICodecAPI`. Probar el bitstream cuando un ajuste crítico no se pueda confirmar. Habilitar cuadros B requeriría una decisión posterior sobre DTS, `ctts`, selección de puntos de acceso aleatorio y el contrato del replay y el muxer.
-
-[`MFCreateTrackedSample`](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nf-mfidl-mfcreatetrackedsample) · [Configuración de un encoder MFT](https://learn.microsoft.com/en-us/windows/win32/medfound/implementing-a-codec-mft) · [Contratos actuales de paquetes](008-encoded-packet-contract.md) · [Generaciones](009-pipeline-restart-generations.md) · [Muxer](010-mp4-muxer.md)
-
-### 4. Afinar la captura con datos de partidas
-
-- Medir los costes de copia GPU, conversión, lectura de miniatura y espera del encoder con la ruta estable. Si la miniatura introduce picos, medir un escalado en GPU previo a su lectura o un disparo asociado al guardado. Mantener el ritmo CFR y el límite de relleno de ADR-030. Comparar cuadros nuevos, repetidos, descartados y huecos del reloj. La cifra de FPS de salida por sí sola no demuestra una captura fluida.
-- Evaluar **DXGI Desktop Duplication** como respaldo explícito para captura de monitor si WGC presenta un problema reproducible. Comparar ambos con el mismo encoder. Conservar el alcance de la fuente seleccionada por el usuario al fallar la captura de ventana. Las APIs de captura y codificación se prueban de forma independiente.
-- Mantener separados el audio WASAPI/AAC, la interfaz WinUI y el guardado del replay. El seguimiento de audio por proceso y HDR/10-bit son trabajos posteriores. HDR implicaría capturar y convertir con formatos de mayor precisión y escribir señalización de color de extremo a extremo.
-
-[Captura de pantalla con WGC](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) · [Desktop Duplication](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api) · [Captura WASAPI por proceso](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
-
-## Validación y activación
-
-**Matriz mínima de pruebas en hardware.** Intel integrada de gama modesta, Radeon o APU AMD, GeForce y una laptop híbrida. Usar 720p30 H.264 en la laptop modesta y probar 1080p60 donde se sostenga. Añadir picos de carga, partida prolongada, juego DX11 o DX12 según los equipos, ventana sin bordes, cambio de resolución o monitor, suspensión/reanudación y modo batería en la laptop. HEVC, AV1 y 120 FPS se prueban según el soporte de la combinación GPU, controlador y pantalla.
-
-**Método.** En release, usar una secuencia de juego reproducible con la misma fuente, resolución, códec, bitrate, energía y driver. Comparar sin motor, con el motor anterior y con la nueva selección. Alternar el orden y repetir las corridas. Medir p50/p95/p99 de tiempo de cuadro del juego en PresentMon, CPU y RAM del motor, uso de motores de GPU y VRAM, entrada y salida del encoder, cuadros capturados/repetidos/perdidos, tiempo hasta el primer replay guardable y latencia de guardado. Tomar trazas ETW/GPUView cuando haya que explicar una copia o un pico. Para comparar calidad de encoders, usar la misma secuencia fuente a bitrate equivalente y, si aporta valor, VMAF junto a revisión visual. [PresentMon](https://github.com/GameTechDev/PresentMon) · [GPUView](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/using-gpuview) · [VMAF](https://github.com/Netflix/vmaf)
-
-**Casos que deben quedar cubiertos.**
-
-- Dos adaptadores o dos MFT candidatos y el primero solo acepta RAM. Se elige la ruta de texturas compatible cuando existe y el registro identifica el LUID correcto.
-- MFT sin D3D11 o fallo inyectado de manager, procesador o encode a mitad de sesión. Se prueba el respaldo real y el clip guardado se abre y decodifica sin errores. Repetir la prueba con cabeceras diferentes y con el mismo tamaño de video.
-- MFT que anuncia el códec y falla con la combinación solicitada. La recuperación da un diagnóstico útil. Los errores y los intentos quedan acotados y el encoder por software solo arranca con permiso expreso.
-- Propiedad del buffer con varias entradas pendientes, retraso de salida, drenaje y reinicio. Comprobar que la textura no se reutiliza antes de tiempo y que los PTS y la sincronía A/V siguen siendo válidos.
-- Guardar varias veces durante una partida y después de un cambio de fuente o un fallo. Verificar con `ffprobe` códec, tamaño, frecuencia, duración y punto de acceso inicial. Decodificar con FFmpeg y corroborar reproducción en WinUI. Incluir todas las combinaciones anunciadas como soportadas en la máquina de prueba.
-
-**Criterio de activación.** La nueva ruta debe cubrir la matriz mínima con hardware real, grabar y guardar correctamente y quedar sin regresión reproducible en los tiempos de cuadro del juego frente a la línea base del mismo equipo. Documentar la variabilidad de la referencia y acordar el margen de comparación antes de interpretar los resultados. Automatizar selección y fallback con los stubs e inyección existentes. Los casos autoomitidos en CI deben registrar el motivo y delegar la evidencia de esa GPU a la prueba interactiva. Mantener serializadas las pruebas que abren encoders Media Foundation en el mismo proceso por los cierres observados con Intel.
-
-**Comprobaciones del repositorio durante la implementación.** `cargo check --workspace --all-targets`, `cargo test --workspace` y `scripts/check.ps1`. Si se toca la interfaz o el protocolo, probar `OtomachiClips.Core.Tests`, el cliente real y el instalador WinUI. Preservar los contratos del pipe, `EngineState`, `ReplayBuffer`, traits, `.clip` y `clips.db`. Si se decide versionar un contrato, actualizar juntos los consumidores Rust y C# con su verificación correspondiente.
-
-## Alternativas evaluadas y qué podría justificarlas
-
-| Tecnología | Ventaja comprobable y coste para OtomachiClips |
+| Tecnología | Ventaja y coste para OtomachiClips |
 |---|---|
-| **NVENC directo sobre D3D11** | Da acceso a presets P1–P7, multipass, cuantización adaptativa, lookahead y control fino del GOP. Permite registrar superficies del dispositivo D3D11. Si llega al mismo bloque de hardware con parámetros equivalentes, el salto depende de lo que hoy limite al MFT. Comparar los cambios de calidad, memoria y latencia bajo carga antes de incorporar el backend. Para una prueba, preferir `nvEncodeAPI.h` con bindings generados y carga dinámica del runtime. `mini-nvcodec` 0.2.0 puede servir para evaluar ABI y negociación con el driver. El hito de adopción sería validar texturas D3D11 y su ciclo de vida en Windows. [Guía NVENC 13.1](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html) · [Headers de FFmpeg](https://github.com/FFmpeg/nv-codec-headers) · [mini-nvcodec 0.2.0](https://docs.rs/crate/mini-nvcodec/0.2.0) |
-| **AMD AMF directo** | Ofrece control de calidad y tasa, PreAnalysis y lookahead. AMD publica además DirectCapture para monitores de hardware y drivers compatibles. Un prototipo de encode puede usar un puente C pequeño con los headers oficiales y nuestras texturas D3D11. Justificarlo con una Radeon o APU AMD que demuestre una mejora medible o un fallo del MFT. El binding `shiguredo_amf` documenta Linux x86-64. [AMF 1.5.3](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/tag/v1.5.3) · [Controles de AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/wiki/Recommended%20FFmpeg%20Encoder%20Settings) · [DirectCapture](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/blob/master/amf/doc/AMF_Display_Capture_API.md) · [Binding Rust de AMF](https://github.com/shiguredo/amf-rs) |
-| **Intel VPL / Quick Sync directo** | Expone el dispatcher, selección de implementación, sesiones, superficies y parámetros. El equipo requiere una implementación compatible instalada. Considerarlo si un modelo del grupo sigue fallando o presenta un coste reproducible a través del MFT. El primer candidato es `libvpl` oficial. [Intel VPL](https://github.com/intel/libvpl) |
-| **D3D12 Video Encode** | Alternativa común de bajo nivel para varios fabricantes. H.264 y HEVC desde Windows 11, AV1 desde 24H2, según soporte de GPU y driver. Exige gestionar colas, sincronización, recursos y referencias, además de resolver la interoperabilidad con la captura D3D11 actual. Reconsiderar si varios fabricantes muestran el mismo límite de Media Foundation. [Documentación D3D12 Video](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/video-encoding-d3d12) · [Especificaciones](https://github.com/microsoft/DirectX-Specs/blob/master/d3d/D3D12VideoEncoding.md) |
-| **FFmpeg y bibliotecas Rust** | FFmpeg es la referencia externa de validación y comparación. `gfxcapture` y `ddagrab` permiten probar WGC y DXGI. `rsmpeg` o `ffmpeg-sys-next` sirven si interesa un prototipo con `libavcodec`, revisando la versión de FFmpeg, las superficies y las opciones de compilación y distribución. `windows-capture` ofrece un ejemplo de DXGI en Rust. `hwcodec` 0.1.0 cubre AV1/VP9 y deja pendientes los tres backends de Windows en su matriz publicada. [FFmpeg 9.1](https://github.com/FFmpeg/FFmpeg/blob/n9.1/Changelog) · [Filtros de FFmpeg](https://ffmpeg.org/ffmpeg-filters.html) · [rsmpeg](https://github.com/larksuite/rsmpeg) · [ffmpeg-sys-next](https://docs.rs/ffmpeg-sys-next/latest/ffmpeg_sys_next/) · [windows-capture](https://github.com/NiiightmareXD/windows-capture) · [hwcodec 0.1.0](https://docs.rs/crate/hwcodec/0.1.0) |
+| **NVENC directo sobre D3D11** | Presets P1–P7, multipasada, AQ, lookahead y control del GOP. No resuelve el punto 2: el dispositivo tendría que ser de la RTX igualmente. [Guía NVENC 13.1](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-video-encoder-api-prog-guide/index.html) · [límite de sesiones](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.1/nvenc-application-note/index.html) |
+| **AMD AMF directo** | Control de calidad y tasa, PreAnalysis, DirectCapture. Justificarlo con una Radeon que muestre una mejora o un fallo medido del MFT. [AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF) |
+| **Intel VPL** | Selección de implementación y parámetros finos; considerarlo ante un fallo reproducible del MFT. [libvpl](https://github.com/intel/libvpl) |
+| **D3D12 Video Encode** | Común a varios fabricantes (AV1 desde 24H2), pero exige gestionar colas, referencias e interoperabilidad con la captura D3D11. [Documentación](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/video-encoding-d3d12) |
+| **FFmpeg y bibliotecas Rust** | Referencia externa de validación; como backend añade distribución y licencias. |
 
-**Cuándo reabrir la decisión.** Un fallo reproducible en un equipo del grupo o una mejora medida de estabilidad, calidad a igual bitrate o coste de grabación justificaría un único prototipo directo para ese caso. Comparar con el MFT usando la misma captura, mismo dispositivo, códec y parámetros compatibles. La aprobación de ese backend depende también de que el replay siga siendo decodificable y de que mantenimiento y distribución tengan un coste asumible.
+La decisión se reabre ante un fallo reproducible en un equipo del grupo o una mejora medida (estabilidad, calidad a igual bitrate o coste de grabación) que un prototipo directo pueda demostrar con la misma captura y parámetros.
 
-## Primer cambio entregable
+## Relación con otros ADR
 
-Instrumentar el adaptador y el tipo de entrada efectivo, medir la línea base y cambiar la selección por `MFTEnum2` con una prueba de que un candidato que solo acepta RAM cede ante uno compatible con texturas del mismo dispositivo. Completar las pruebas de vida útil y guardado antes de activar la selección nueva por defecto. Actualizar [el estado del proyecto](../STATE.md) con la matriz obtenida al completar la migración.
+Desarrolla [ADR-001](001-encoding-backend.md) y [ADR-021](021-video-codecs-hevc-av1.md); respeta la política de software de [ADR-017](017-encoder-visibility-no-silent-software.md), la ruta GPU de [ADR-026](026-capture-pacing-and-gpu-path.md), el ritmo de [ADR-027](027-capture-120-fps.md) y [ADR-030](030-gap-backfill-and-padding.md), el contrato de paquetes de [ADR-008](008-encoded-packet-contract.md), las generaciones de [ADR-009](009-pipeline-restart-generations.md), el muxer de [ADR-010](010-mp4-muxer.md) y la recuperación de [ADR-020](020-capture-recovery.md).

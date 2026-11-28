@@ -1,4 +1,4 @@
-//! End-to-end check: real H.264 from `MfH264Encoder` -> `Mp4Writer` -> ffprobe
+//! End-to-end check: real H.264 from `MfVideoEncoder` -> `Mp4Writer` -> ffprobe
 //! and ffmpeg. Skipped (with a message) when ffprobe/ffmpeg are not in PATH or
 //! no H.264 encoder MFT is available.
 #![cfg(windows)]
@@ -11,7 +11,7 @@ use otomachi_capture::CapturedFrame;
 use otomachi_common::Codec;
 use otomachi_common::capture::FrameMeta;
 use otomachi_encoder::VideoEncoder;
-use otomachi_encoder_win::{EncoderSettings, MfH264Encoder};
+use otomachi_encoder_win::{EncoderSettings, MfVideoEncoder};
 use otomachi_media::Mp4Writer;
 
 const WIDTH: u32 = 640;
@@ -64,7 +64,7 @@ async fn real_h264_muxed_to_mp4_is_accepted_by_ffprobe_and_ffmpeg() {
         gop_frames: 30,
         codec: Codec::H264,
     };
-    let mut encoder = match MfH264Encoder::new(settings) {
+    let mut encoder = match MfVideoEncoder::new(settings) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("SKIP: no H.264 MFT available: {e}");

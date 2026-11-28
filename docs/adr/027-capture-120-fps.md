@@ -6,7 +6,7 @@ Estado: aceptado e implementado (pasos 1-3; el paso 6 no hizo falta). Amplía AD
 Objetivo: grabar a 30, 60 o 120 fps; 120 debe sostenerse con un juego a 120 fps o más.
 En ADR-026 la captura dio 24-39 fps con una animación de Chrome, y no se sabía si la fuente era lenta o la captura tenía un tope.
 
-## Mediciones (RTX 3060, 1920x1080, monitor a 143 Hz (`Win32_VideoController.CurrentRefreshRate`), Win11 26300, 2026-11-26)
+## Mediciones (escritorio NVIDIA, 1920x1080, monitor a 143 Hz (`Win32_VideoController.CurrentRefreshRate`), Win11 26300, 2026-11-26)
 Fuente fiable: un programa D3D11 temporal con swapchain flip-discard en una ventana popup topmost a pantalla completa. Cambia el color de toda la pantalla en cada Present y presenta a más de 1000 fps. La fuente presenta así más rápido que el refresco, de modo que la pantalla cambia en cada vblank.
 Banco de pruebas temporal: `WgcCapture` con ruta GPU, `next_frame` en bucle durante 5 s y distintos `set_target_fps`. Se mide la entrega de WGC sin el pacer.
 

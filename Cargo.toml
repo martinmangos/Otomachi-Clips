@@ -27,6 +27,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "warn"
+unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -35,3 +36,12 @@ nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 # Tests build configs as `let mut c = Default::default(); c.x = ..;` on purpose.
 field_reassign_with_default = "allow"
+# Code quality gate (ADR-032): errors in scripts/check.ps1, thresholds in
+# clippy.toml. File length has no Clippy lint: scripts/check-file-sizes.ps1.
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+excessive_nesting = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+allow_attributes_without_reason = "warn"
+mod_module_files = "warn"

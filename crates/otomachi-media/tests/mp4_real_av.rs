@@ -1,4 +1,4 @@
-//! End-to-end check of the MP4 with both tracks: real H.264 from `MfH264Encoder`
+//! End-to-end check of the MP4 with both tracks: real H.264 from `MfVideoEncoder`
 //! and real AAC-LC from `AacEncoder`, muxed by `Mp4Writer` with the same
 //! merge-by-pts the engine uses. Validated with ffprobe and ffmpeg (ADR-012).
 //! Skipped (with a message) when ffprobe/ffmpeg are missing or no encoder MFT
@@ -13,7 +13,7 @@ use otomachi_capture::CapturedFrame;
 use otomachi_common::Codec;
 use otomachi_common::capture::FrameMeta;
 use otomachi_encoder::{EncodedAudioPacket, EncodedPacket, VideoEncoder};
-use otomachi_encoder_win::{AacEncoder, EncoderSettings, MfH264Encoder};
+use otomachi_encoder_win::{AacEncoder, EncoderSettings, MfVideoEncoder};
 use otomachi_media::{AudioTrackConfig, Mp4Writer};
 
 const WIDTH: u32 = 640;
@@ -107,12 +107,8 @@ fn stream_duration(path: &std::path::Path, selector: &str) -> f64 {
         .unwrap_or_else(|_| panic!("no duration for {selector}: {out:?}"))
 }
 
-#[tokio::test]
-async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
-    if !tool_available("ffprobe") || !tool_available("ffmpeg") {
-        eprintln!("SKIP: ffprobe/ffmpeg not found in PATH");
-        return;
-    }
+/// 3 s of H.264 at 30 fps and its parameter sets. `None` without an encoder.
+async fn encode_video() -> Option<(Vec<EncodedPacket>, Vec<u8>)> {
     let settings = EncoderSettings {
         width: WIDTH,
         height: HEIGHT,
@@ -121,51 +117,59 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
         gop_frames: FPS,
         codec: Codec::H264,
     };
-    let mut video = match MfH264Encoder::new(settings) {
+    let mut video = match MfVideoEncoder::new(settings) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("SKIP: no H.264 MFT available: {e}");
-            return;
+            return None;
         }
     };
+    let mut packets = Vec::new();
+    for i in 0..SECONDS * FPS as usize {
+        packets.extend(video.encode(frame(i)).await.unwrap());
+    }
+    packets.extend(video.drain().await.unwrap());
+    // Read after encoding: some MFTs only expose it once they produce output.
+    let config = video.codec_config().expect("SPS/PPS").to_vec();
+    Some((packets, config))
+}
+
+/// The same 3 s of audio, in 10 ms blocks, and its AudioSpecificConfig.
+/// `None` without an encoder.
+fn encode_audio() -> Option<(Vec<EncodedAudioPacket>, Vec<u8>)> {
     let mut audio = match AacEncoder::new(SAMPLE_RATE, 2, 160_000) {
         Ok(e) => e,
         Err(e) => {
             eprintln!("SKIP: no AAC MFT available: {e}");
-            return;
+            return None;
         }
     };
     let asc = audio.audio_specific_config();
     assert_eq!(asc, vec![0x11, 0x90], "AAC-LC 48 kHz stereo ASC");
-
-    // Video: 3 s at 30 fps.
-    let mut video_packets: Vec<EncodedPacket> = Vec::new();
-    for i in 0..SECONDS * FPS as usize {
-        video_packets.extend(video.encode(frame(i)).await.unwrap());
-    }
-    video_packets.extend(video.drain().await.unwrap());
-
-    // Audio: the same 3 s, in 10 ms blocks, contiguous by construction.
     let pcm = sine_stereo(SAMPLE_RATE as usize * SECONDS);
     let block_frames = 480usize;
-    let mut audio_packets: Vec<EncodedAudioPacket> = Vec::new();
+    let mut packets = Vec::new();
     for (n, chunk) in pcm.chunks(block_frames * 2).enumerate() {
         let pts = (n * block_frames) as i128 * 1_000_000_000 / i128::from(SAMPLE_RATE);
-        audio_packets.extend(audio.encode(chunk, pts as i64).unwrap());
+        packets.extend(audio.encode(chunk, pts as i64).unwrap());
     }
-    audio_packets.extend(audio.drain().unwrap());
+    packets.extend(audio.drain().unwrap());
     assert!(
-        (140..=150).contains(&audio_packets.len()),
+        (140..=150).contains(&packets.len()),
         "3 s of AAC frames, got {}",
-        audio_packets.len()
+        packets.len()
     );
+    Some((packets, asc))
+}
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("av.mp4");
-    let file = std::fs::File::create(&path).unwrap();
-    // Read after encoding: some MFTs only expose it once they produce output.
-    let codec_config = video.codec_config().expect("SPS/PPS").to_vec();
-    let mut writer = Mp4Writer::new(BufWriter::new(file), WIDTH, HEIGHT, &codec_config).unwrap();
+/// Writes both tracks merged by pts, video first on ties (as the engine does).
+fn mux(
+    path: &std::path::Path,
+    (video, codec_config): &(Vec<EncodedPacket>, Vec<u8>),
+    (audio, asc): (&[EncodedAudioPacket], Vec<u8>),
+) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut writer = Mp4Writer::new(BufWriter::new(file), WIDTH, HEIGHT, codec_config).unwrap();
     writer
         .add_audio_track(AudioTrackConfig {
             sample_rate: SAMPLE_RATE,
@@ -174,19 +178,18 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
             average_bitrate: 160_000,
         })
         .unwrap();
-    // Merge by pts, video first on ties (as the engine does).
     let (mut v, mut a) = (0usize, 0usize);
-    while v < video_packets.len() || a < audio_packets.len() {
-        let take_video = a >= audio_packets.len()
-            || (v < video_packets.len() && video_packets[v].pts_ns <= audio_packets[a].pts_ns);
+    while v < video.len() || a < audio.len() {
+        let take_video =
+            a >= audio.len() || (v < video.len() && video[v].pts_ns <= audio[a].pts_ns);
         if take_video {
-            let p = &video_packets[v];
+            let p = &video[v];
             writer
                 .write_sample(&p.data, p.pts_ns, p.duration, p.is_keyframe)
                 .unwrap();
             v += 1;
         } else {
-            let p = &audio_packets[a];
+            let p = &audio[a];
             writer
                 .write_audio_sample(&p.data, p.pts_ns, p.duration)
                 .unwrap();
@@ -194,8 +197,10 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
         }
     }
     writer.finish().unwrap();
+}
 
-    // Both streams, in the expected codecs.
+/// Both streams, in the expected codecs.
+fn check_streams(path: &std::path::Path) {
     let probe = Command::new("ffprobe")
         .args([
             "-v",
@@ -205,17 +210,39 @@ async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
             "-of",
             "compact",
         ])
-        .arg(&path)
+        .arg(path)
         .output()
         .unwrap();
     let probe_out = String::from_utf8_lossy(&probe.stdout);
     eprintln!("ffprobe streams: {}", probe_out.trim());
     assert!(probe.status.success(), "ffprobe failed");
-    assert!(probe_out.contains("codec_name=h264"), "{probe_out}");
-    assert!(probe_out.contains("codec_name=aac"), "{probe_out}");
-    assert!(probe_out.contains("codec_type=audio"), "{probe_out}");
-    assert!(probe_out.contains("sample_rate=48000"), "{probe_out}");
+    for expected in [
+        "codec_name=h264",
+        "codec_name=aac",
+        "codec_type=audio",
+        "sample_rate=48000",
+    ] {
+        assert!(probe_out.contains(expected), "{probe_out}");
+    }
     assert_eq!(probe_out.matches("codec_type=").count(), 2, "{probe_out}");
+}
+
+#[tokio::test]
+async fn h264_and_aac_muxed_into_one_mp4_are_accepted_by_ffprobe_and_ffmpeg() {
+    if !tool_available("ffprobe") || !tool_available("ffmpeg") {
+        eprintln!("SKIP: ffprobe/ffmpeg not found in PATH");
+        return;
+    }
+    let Some(video) = encode_video().await else {
+        return;
+    };
+    let Some((audio, asc)) = encode_audio() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("av.mp4");
+    mux(&path, &video, (&audio, asc));
+    check_streams(&path);
 
     // A/V durations agree (AAC priming adds about one frame, far below 150 ms).
     let dv = stream_duration(&path, "v:0");

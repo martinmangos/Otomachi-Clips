@@ -74,7 +74,7 @@ La primera línea de estadísticas de cada arranque incluye los huecos de crear 
 - Modo nuevo `irregular` de `flip_source`: gris oscuro casi fijo, sin parpadeo.
 - Respaldo a CPU (`gpu_fallback_real`) en release en esta laptop: huecos de 3-5 frames al cambiar,
   igual antes y después de este cambio (10 corridas de cada uno). Los casos que arrancan en CPU
-  superan el límite de 2 frames calibrado en la RTX 3060; el gate corre en debug, donde ese límite no
+  superan el límite de 2 frames calibrado en el escritorio NVIDIA; el gate corre en debug, donde ese límite no
   se comprueba. El test esperaba 4 s fijos y fallaba 18 de 20 veces en debug con el pipeline
   anterior; ahora espera a tener lo que comprueba (15 de 15).
 - No verificado: AMD y NVIDIA con este cambio, 120 fps en esta laptop (pantalla de 60 Hz), un juego real.

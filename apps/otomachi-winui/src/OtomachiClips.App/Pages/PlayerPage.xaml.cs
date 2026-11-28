@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -14,6 +15,8 @@ using Windows.Media.Playback;
 
 namespace OtomachiClips.App.Pages;
 
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "A page's player is disposed when navigating away, not through IDisposable.")]
 public sealed partial class PlayerPage : Page
 {
     private ClipItem? _clip;
@@ -61,6 +64,8 @@ public sealed partial class PlayerPage : Page
 
     private void OnBack(object sender, RoutedEventArgs e) => App.Window.GoBack();
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static",
+        Justification = "XAML wires event handlers through the page instance.")]
     private void OnBackAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;

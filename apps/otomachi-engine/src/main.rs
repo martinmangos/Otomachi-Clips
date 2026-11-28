@@ -8,9 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use otomachi_common::{EngineConfig, LoadOutcome};
+#[cfg(windows)]
+use otomachi_engine::capabilities::{self, CapabilityState};
 use otomachi_engine::hotkey::{HotkeyBinding, HotkeyController};
 use otomachi_engine::pipeline::{
-    PipelineRunner, forward_events, parse_dynamic_source, spawn_recovery,
+    PipelineRunner, TaggedEvent, forward_events, parse_dynamic_source, spawn_recovery,
 };
 use otomachi_engine::server;
 use otomachi_engine::service::EngineService;
@@ -36,6 +38,10 @@ struct Args {
     config_path: PathBuf,
     no_audio: bool,
     allow_software_encoder: bool,
+    /// `--diagnose-encoders`: test every encoder route, print the report, exit.
+    diagnose_encoders: bool,
+    /// `--probe-encoders <JSON>`: be the capability probe process (ADR-033).
+    probe_encoders: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -50,6 +56,8 @@ fn parse_args() -> Result<Args, String> {
         config_path: default_config_path(),
         no_audio: false,
         allow_software_encoder: false,
+        diagnose_encoders: false,
+        probe_encoders: None,
     };
 
     let mut iter = std::env::args().skip(1);
@@ -77,6 +85,11 @@ fn parse_args() -> Result<Args, String> {
             }
             "--no-audio" => args.no_audio = true,
             "--allow-software-encoder" => args.allow_software_encoder = true,
+            "--diagnose-encoders" => args.diagnose_encoders = true,
+            // Started by the engine itself, not by people: left out of the help.
+            "--probe-encoders" => {
+                args.probe_encoders = Some(iter.next().ok_or("--probe-encoders requires a value")?);
+            }
             "--help" | "-h" => {
                 println!(
                     "otomachi-engine {}\n\n\
@@ -92,6 +105,7 @@ fn parse_args() -> Result<Args, String> {
                      --config <PATH>       Engine config file (default: %APPDATA%\\OtomachiClips\\config.toml)\n    \
                      --no-audio            Do not capture system audio (video-only MP4 clips)\n    \
                      --allow-software-encoder  Accept the CPU H.264 encoder if no hardware encoder works (default: fail)\n    \
+                     --diagnose-encoders   Test every encoder route on this PC, print a report and exit\n    \
                      -h, --help           Print this help",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -104,12 +118,166 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// Prints what every encoder route does on this PC (ADR-031). Testers send
+/// this report: it is how hardware gets verified.
+#[cfg(windows)]
+fn diagnose_encoders() -> Result<(), Box<dyn std::error::Error>> {
+    println!("Probando los codificadores; tarda alrededor de un minuto...");
+    let report = otomachi_encoder_win::diagnose(&otomachi_encoder_win::DiagnoseOptions::default())?;
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn diagnose_encoders() -> Result<(), Box<dyn std::error::Error>> {
+    Err("encoder diagnostics need Windows".into())
+}
+
+#[cfg(windows)]
+fn probe_encoders(request: &str) -> Result<(), Box<dyn std::error::Error>> {
+    otomachi_engine::capabilities::child::run(request)
+}
+
+#[cfg(not(windows))]
+fn probe_encoders(_request: &str) -> Result<(), Box<dyn std::error::Error>> {
+    Err("the encoder probe needs Windows".into())
+}
+
+/// Gives the service what is known about this PC's encoders. Returns the cache
+/// path when it still has to be measured.
+#[cfg(windows)]
+fn load_capabilities(service: &mut EngineService, config_path: &Path) -> Option<PathBuf> {
+    let path = capabilities::store::path_beside(config_path);
+    if let Some(known) = capabilities::cached(&path) {
+        service.set_capabilities(CapabilityState::Known(known));
+        return None;
+    }
+    service.set_capabilities(CapabilityState::Probing);
+    Some(path)
+}
+
+#[cfg(not(windows))]
+fn load_capabilities(_service: &mut EngineService, _config_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// Measures this PC in the background: recording does not wait for it.
+fn spawn_capability_probe(path: PathBuf, service: &Arc<Mutex<EngineService>>) {
+    #[cfg(windows)]
+    {
+        let service = Arc::clone(service);
+        tokio::spawn(async move {
+            info!("measuring this PC's encoders");
+            let found = tokio::task::spawn_blocking(move || capabilities::detect(&path)).await;
+            let state = match found {
+                Ok(Some(found)) => {
+                    info!(codecs = ?found.codecs, crashed = found.crashed.len(), "encoders measured");
+                    CapabilityState::Known(found)
+                }
+                _ => CapabilityState::Unknown,
+            };
+            service.lock().await.set_capabilities(state);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (path, service);
+}
+
+/// What attaching the real pipeline left to do once the service is shared.
+#[derive(Default)]
+struct Attached {
+    /// Events of the pipeline; `None` in simulated mode.
+    events: Option<tokio::sync::mpsc::Receiver<TaggedEvent>>,
+    /// A dynamic source that is not available yet, and why.
+    pending_source: Option<(String, String)>,
+}
+
+/// Gives the service the real pipeline and starts it on `source`.
+fn attach_pipeline(
+    service: &mut EngineService,
+    source: &str,
+    args: &Args,
+    audio: bool,
+    allow_software: bool,
+) -> Result<Attached, Box<dyn std::error::Error>> {
+    let (tx, rx) = tokio::sync::mpsc::channel(512);
+    service.attach_capture_runner(Box::new(
+        PipelineRunner::new(tx)
+            .with_audio(audio)
+            .with_allow_software_encoder(allow_software),
+    ));
+    let mut pending_source = None;
+    match service.set_source(source) {
+        Ok(()) => {}
+        // A game that is not running yet stays configured and is awaited.
+        Err(err) if parse_dynamic_source(source).is_some() => {
+            warn!(%source, "capture source not available yet, waiting for it: {err}");
+            pending_source = Some((source.to_string(), err.to_string()));
+        }
+        // A bad source from the config file must not stop the engine.
+        Err(err) if args.source.is_none() => {
+            warn!(%source, "configured capture source unavailable, using monitor:0: {err}");
+            service.set_source("monitor:0")?;
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(Attached {
+        events: Some(rx),
+        pending_source,
+    })
+}
+
+/// Global save hotkey: works with a game focused and no dashboard open. If the
+/// combo is invalid or taken, the warning is logged and the engine runs without
+/// it; it can still be set later with `UpdateSettings`.
+async fn attach_hotkey(service: &Arc<Mutex<EngineService>>, args: &Args, combo: &str) {
+    let mut hotkey = HotkeyController::new(service);
+    if args.no_hotkey {
+        info!("global save hotkey disabled (--no-hotkey)");
+    } else if let Err(err) = hotkey.rebind(combo) {
+        warn!(%err, "global save hotkey disabled");
+    }
+    service.lock().await.set_hotkey_binding(Box::new(hotkey));
+}
+
+/// Feeds the service from the real pipeline, or from the simulated 30 Hz ticker
+/// (`--simulated`).
+fn spawn_packet_source(
+    events: Option<tokio::sync::mpsc::Receiver<TaggedEvent>>,
+    service: &Arc<Mutex<EngineService>>,
+) {
+    let Some(events) = events else {
+        let ticker_service = Arc::clone(service);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(33));
+            loop {
+                interval.tick().await;
+                ticker_service.lock().await.record_tick();
+            }
+        });
+        return;
+    };
+    tokio::spawn(forward_events(events, Arc::clone(service)));
+    #[cfg(windows)]
+    tokio::spawn(otomachi_engine::pipeline::watch_auto_source(Arc::clone(
+        service,
+    )));
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args().map_err(|message| {
         eprintln!("error: {message}\nTry `otomachi-engine --help`.");
         message
     })?;
+
+    // Before logging starts: standard output belongs to the probe and the report.
+    if let Some(request) = &args.probe_encoders {
+        return probe_encoders(request);
+    }
+    if args.diagnose_encoders {
+        return diagnose_encoders();
+    }
 
     let log_path = init_logging(&args.config_path);
 
@@ -151,74 +319,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Real pipeline (default): the service owns it; its events come back over `events`.
-    let mut events = None;
-    let mut pending_source = None;
-    if !args.simulated {
-        let (tx, rx) = tokio::sync::mpsc::channel(512);
-        service.attach_capture_runner(Box::new(
-            PipelineRunner::new(tx)
-                .with_audio(audio)
-                .with_allow_software_encoder(allow_software),
-        ));
-        match service.set_source(&source) {
-            Ok(()) => {}
-            // A game that is not running yet stays configured and is awaited.
-            Err(err) if parse_dynamic_source(&source).is_some() => {
-                warn!(source = %source, "capture source not available yet, waiting for it: {err}");
-                pending_source = Some((source.clone(), err.to_string()));
-            }
-            // A bad source from the config file must not stop the engine.
-            Err(err) if args.source.is_none() => {
-                warn!(source = %source, "configured capture source unavailable, using monitor:0: {err}");
-                service.set_source("monitor:0")?;
-            }
-            Err(err) => return Err(err.into()),
-        }
-        events = Some(rx);
-    }
+    let attached = if args.simulated {
+        Attached::default()
+    } else {
+        attach_pipeline(&mut service, &source, &args, audio, allow_software)?
+    };
+    // Before the first pipeline, so a stored result guides it.
+    let unmeasured = if args.simulated {
+        None
+    } else {
+        load_capabilities(&mut service, &args.config_path)
+    };
     if autostart {
         service.start_replay()?;
     }
 
-    let retry = pending_source
-        .and_then(|(spec, reason): (String, String)| service.wait_for_source(&spec, &reason));
+    let retry = attached
+        .pending_source
+        .and_then(|(spec, reason)| service.wait_for_source(&spec, &reason));
     let service = Arc::new(Mutex::new(service));
     if let Some(retry) = retry {
         spawn_recovery(Arc::clone(&service), retry);
     }
 
-    // Global save hotkey: works with a game focused and no dashboard open.
-    // If the combo is invalid or taken, the warning is logged and the engine runs without it;
-    // it can still be set later with `UpdateSettings`.
-    let mut hotkey = HotkeyController::new(&service);
-    if args.no_hotkey {
-        info!("global save hotkey disabled (--no-hotkey)");
-    } else if let Err(err) = hotkey.rebind(&hotkey_combo) {
-        warn!(%err, "global save hotkey disabled");
+    attach_hotkey(&service, &args, &hotkey_combo).await;
+    if let Some(path) = unmeasured {
+        spawn_capability_probe(path, &service);
     }
-    service.lock().await.set_hotkey_binding(Box::new(hotkey));
 
-    // Real pipeline (default) or simulated 30 Hz ticker (`--simulated`).
-    match events {
-        Some(rx) => {
-            tokio::spawn(forward_events(rx, Arc::clone(&service)));
-            #[cfg(windows)]
-            tokio::spawn(otomachi_engine::pipeline::watch_auto_source(Arc::clone(
-                &service,
-            )));
-        }
-        None => {
-            let ticker_service = Arc::clone(&service);
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(Duration::from_millis(33));
-                loop {
-                    interval.tick().await;
-                    let mut guard = ticker_service.lock().await;
-                    guard.record_tick();
-                }
-            });
-        }
-    }
+    spawn_packet_source(attached.events, &service);
 
     let shutdown = Arc::new(Notify::new());
     let server_future =

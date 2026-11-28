@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using OtomachiClips.App.Services;
@@ -8,6 +9,8 @@ using OtomachiClips.Core.Platform;
 
 namespace OtomachiClips.App;
 
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "The app lives as long as the process; the tray icon is disposed on exit.")]
 public partial class App : Application
 {
     private TrayIcon? _tray;

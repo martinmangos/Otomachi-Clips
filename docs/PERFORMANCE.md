@@ -40,7 +40,7 @@ PresentMon 2.6.0 (consola, firmado por Intel, de GitHub `GameTechDev/PresentMon`
 
 ## Resultado 2026-11-23 (sin juego)
 
-- Equipo: Intel i5-11400F (12 hilos), NVIDIA RTX 3060 (driver 32.0.16.2124), 15.9 GB RAM, Windows build 26300.
+- Equipo: Intel i5-11400F (12 hilos), GPU NVIDIA de escritorio (driver 32.0.16.2124), 15.9 GB RAM, Windows build 26300.
 - Configuración: `monitor:0` 1920×1080, 60 fps, 16 Mbps, replay 60 s, audio loopback AAC.
 - Encoder efectivo: `NVIDIA H.264 Encoder MFT`, hardware, asíncrono (reportado por IPC en `EngineStatus.encoder`).
 - Contenido: escritorio mayormente estático. 60 s por fase, una ejecución.

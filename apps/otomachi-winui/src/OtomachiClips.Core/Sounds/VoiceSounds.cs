@@ -62,8 +62,39 @@ public sealed partial class VoiceSounds(string directory)
             return null;
         }
 
+        var layout = FindSamples(wav);
+        if (layout.DataStart < 0)
+        {
+            return null;
+        }
+
         var gain = Math.Clamp(volume, 0, 100) / 100f;
-        int format = 0, bits = 0, dataStart = -1, dataLength = 0;
+        var output = wav.ToArray();
+        var samples = output.AsSpan(layout.DataStart, layout.DataLength);
+        switch (layout.Format, layout.Bits)
+        {
+            case (1, 16):
+                ScalePcm16(samples, gain);
+                break;
+            case (1, 24):
+                ScalePcm24(samples, gain);
+                break;
+            case (3, 32):
+                ScaleFloat32(samples, gain);
+                break;
+            default:
+                return null;
+        }
+
+        return output;
+    }
+
+    private readonly record struct Samples(int Format, int Bits, int DataStart, int DataLength);
+
+    /// <summary>The format from the <c>fmt </c> chunk and where the <c>data</c> chunk is.</summary>
+    private static Samples FindSamples(ReadOnlySpan<byte> wav)
+    {
+        var found = new Samples(0, 0, -1, 0);
         long position = 12;
         while (position + 8 <= wav.Length)
         {
@@ -73,55 +104,48 @@ public sealed partial class VoiceSounds(string directory)
             var end = (int)Math.Min(body + (long)size, wav.Length);
             if (wav.Slice(at, 4).SequenceEqual("fmt "u8) && end - body >= 16)
             {
-                format = BinaryPrimitives.ReadUInt16LittleEndian(wav[body..]);
-                bits = BinaryPrimitives.ReadUInt16LittleEndian(wav[(body + 14)..]);
+                found = found with
+                {
+                    Format = BinaryPrimitives.ReadUInt16LittleEndian(wav[body..]),
+                    Bits = BinaryPrimitives.ReadUInt16LittleEndian(wav[(body + 14)..]),
+                };
             }
             else if (wav.Slice(at, 4).SequenceEqual("data"u8))
             {
-                (dataStart, dataLength) = (body, end - body);
+                found = found with { DataStart = body, DataLength = end - body };
             }
 
             position = end + (size & 1);
         }
 
-        if (dataStart < 0)
+        return found;
+    }
+
+    private static void ScalePcm16(Span<byte> samples, float gain)
+    {
+        for (var i = 0; i + 2 <= samples.Length; i += 2)
         {
-            return null;
+            var value = BinaryPrimitives.ReadInt16LittleEndian(samples[i..]);
+            BinaryPrimitives.WriteInt16LittleEndian(samples[i..], (short)MathF.Round(value * gain, MidpointRounding.AwayFromZero));
         }
+    }
 
-        var output = wav.ToArray();
-        var samples = output.AsSpan(dataStart, dataLength);
-        switch (format, bits)
+    private static void ScalePcm24(Span<byte> samples, float gain)
+    {
+        for (var i = 0; i + 3 <= samples.Length; i += 3)
         {
-            case (1, 16):
-                for (var i = 0; i + 2 <= samples.Length; i += 2)
-                {
-                    var value = BinaryPrimitives.ReadInt16LittleEndian(samples[i..]);
-                    BinaryPrimitives.WriteInt16LittleEndian(samples[i..], (short)MathF.Round(value * gain, MidpointRounding.AwayFromZero));
-                }
-
-                break;
-            case (1, 24):
-                for (var i = 0; i + 3 <= samples.Length; i += 3)
-                {
-                    var value = ((samples[i] << 8) | (samples[i + 1] << 16) | (samples[i + 2] << 24)) >> 8;
-                    var scaled = (int)MathF.Round(value * gain, MidpointRounding.AwayFromZero);
-                    (samples[i], samples[i + 1], samples[i + 2]) = ((byte)scaled, (byte)(scaled >> 8), (byte)(scaled >> 16));
-                }
-
-                break;
-            case (3, 32):
-                for (var i = 0; i + 4 <= samples.Length; i += 4)
-                {
-                    BinaryPrimitives.WriteSingleLittleEndian(samples[i..], BinaryPrimitives.ReadSingleLittleEndian(samples[i..]) * gain);
-                }
-
-                break;
-            default:
-                return null;
+            var value = ((samples[i] << 8) | (samples[i + 1] << 16) | (samples[i + 2] << 24)) >> 8;
+            var scaled = (int)MathF.Round(value * gain, MidpointRounding.AwayFromZero);
+            (samples[i], samples[i + 1], samples[i + 2]) = ((byte)scaled, (byte)(scaled >> 8), (byte)(scaled >> 16));
         }
+    }
 
-        return output;
+    private static void ScaleFloat32(Span<byte> samples, float gain)
+    {
+        for (var i = 0; i + 4 <= samples.Length; i += 4)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(samples[i..], BinaryPrimitives.ReadSingleLittleEndian(samples[i..]) * gain);
+        }
     }
 
     internal bool Play(string fileName, int volume)

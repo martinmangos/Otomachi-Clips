@@ -66,7 +66,16 @@ public sealed record SettingsPatch
 /// <summary><paramref name="Kind"/> is <c>Monitor</c>, <c>Window</c> or <c>Application</c>.</summary>
 public sealed record CaptureSource(string Id, string Name, string Kind, int[]? Resolution);
 
-public sealed record EncoderEntry(string Codec, string Name, bool Hardware, string Vendor);
+/// <summary>
+/// <paramref name="Status"/> is <c>untested</c>, <c>testing</c>, <c>ready</c>, <c>slow</c> or
+/// <c>unavailable</c>: what the engine measured on this PC (ADR-033).
+/// </summary>
+public sealed record EncoderEntry(
+    string Codec,
+    string Name,
+    bool Hardware,
+    string Status,
+    [property: JsonPropertyName("fps_1080p")] int? Fps1080p = null);
 
 /// <summary><paramref name="Kind"/> is <c>render</c> or <c>capture</c>.</summary>
 public sealed record AudioDevice(string Id, string Name, bool IsDefault, string Kind);

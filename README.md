@@ -109,17 +109,19 @@ replay_enabled = true
 
 La duración del replay va hasta 60 s y los fps pueden ser 30, 60 o 120. Presets: `rendimiento` (30 fps, 8 Mbps), `equilibrado` (60, 16), `alta` (60, 30) y `personalizado`.
 
-El códec (`video_codec = "h264" | "hevc" | "av1"`) se elige en Ajustes; solo se ofrecen los que tienen encoder por hardware en el PC. Los clips HEVC/AV1 necesitan las extensiones de vídeo de Microsoft Store para reproducirse (ADR-021).
+El códec (`video_codec = "h264" | "hevc" | "av1"`) se elige en Ajustes; se ofrecen los que funcionan por hardware en el PC, con aviso en los lentos. Los clips HEVC/AV1 necesitan las extensiones de vídeo de Microsoft Store para reproducirse (ADR-021).
 
-## Hardware probado
+## Compatibilidad con cada PC
 
-| GPU | H.264 | HEVC | AV1 |
-|-----|-------|------|-----|
-| NVIDIA RTX 3060 | Captura en vivo | Captura en vivo | Sin encoder en esa GPU |
-| Intel UHD (i5-1335U) | Captura en vivo, ruta GPU | Captura en vivo | Encoder y MP4; cambio en caliente con el motor grabando |
-| AMD | Sin probar | Sin probar | Sin probar |
+No hay una lista de tarjetas compatibles: el motor lo **detecta en cada equipo** (ADR-031 y ADR-033). Usa los encoders de Media Foundation que Windows registra, prueba que cada ruta codifique de verdad y mide su velocidad en un proceso aparte. El resultado se repite cuando cambian el driver, Windows o la app. En Ajustes aparecen los códecs que funcionan en ese PC, y los lentos se marcan con sus FPS.
 
-En la Intel, a 1920×1200 y 60 fps con una fuente de 60 Hz el motor sostiene 60 fps y usa ~20 % de un núcleo (ADR-030).
+Para ver lo que detecta un equipo (o enviarlo como informe):
+
+```powershell
+otomachi-engine --diagnose-encoders
+```
+
+Comprobado con grabación real hasta ahora: NVIDIA de escritorio e Intel integrada (incluida una híbrida Intel + NVIDIA). AMD, Intel Arc y Core Ultra todavía no tienen informe; la matriz está en [ADR-031](docs/adr/031-hardware-encoding-by-adapter.md).
 
 ## Limitaciones actuales
 

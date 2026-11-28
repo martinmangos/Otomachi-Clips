@@ -26,11 +26,12 @@ public static class Program
         Log.Start(paths.LogDirectory);
 
         WinRT.ComWrappersSupport.InitializeComWrappers();
-        Application.Start(_ =>
+        Application.Start(parameters =>
         {
             var context = new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread());
             SynchronizationContext.SetSynchronizationContext(context);
-            new App(instance, background);
+            // The XAML framework keeps the application alive.
+            _ = new App(instance, background);
         });
     }
 }

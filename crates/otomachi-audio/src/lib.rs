@@ -28,7 +28,7 @@
 #![cfg(windows)]
 // WASAPI / COM are only reachable through FFI; every `unsafe` block carries a
 // `// SAFETY:` justification.
-#![allow(unsafe_code)]
+#![allow(unsafe_code, reason = "WASAPI and COM are only reachable through FFI")]
 
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
@@ -49,12 +49,11 @@ pub use devices::list_devices;
 pub fn qpc_now_ns() -> i64 {
     let mut count = 0i64;
     let mut frequency = 0i64;
-    // SAFETY: both out-pointers reference valid local variables.
-    let ok = unsafe {
-        QueryPerformanceCounter(&mut count).is_ok()
-            && QueryPerformanceFrequency(&mut frequency).is_ok()
-    };
-    if !ok || frequency <= 0 {
+    // SAFETY: the out-pointer references a valid local.
+    let counted = unsafe { QueryPerformanceCounter(&mut count) }.is_ok();
+    // SAFETY: as above.
+    let rated = unsafe { QueryPerformanceFrequency(&mut frequency) }.is_ok();
+    if !counted || !rated || frequency <= 0 {
         return 0;
     }
     let ns = i128::from(count) * 1_000_000_000 / i128::from(frequency);

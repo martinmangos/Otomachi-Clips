@@ -22,25 +22,29 @@
 //! For AAC-LC, 48 kHz stereo, the ASC is `0x11 0x90`.
 
 use std::mem::ManuallyDrop;
-use std::time::Duration;
 
 use otomachi_common::OtomachiError;
 use otomachi_encoder::EncodedAudioPacket;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
+    IMFActivate, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
     MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_MT_USER_DATA, MFAudioFormat_AAC, MFAudioFormat_Float,
-    MFAudioFormat_PCM, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio,
+    MFAudioFormat_PCM, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Audio,
     MFT_CATEGORY_AUDIO_ENCODER, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_REGISTER_TYPE_INFO, MFTEnumEx,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
 
-use super::{MFT_PROVIDES_SAMPLES_MASK, MfRuntime, allocated_string, enc_err};
+use crate::mf::{MFT_PROVIDES_SAMPLES_MASK, MfRuntime, allocated_string, enc_err};
+
+mod format;
+mod mft;
+
+use format::*;
+use mft::*;
 
 /// AAC-LC frame length in samples per channel.
 pub const AAC_FRAME_SAMPLES: usize = 1024;
@@ -48,23 +52,6 @@ pub const AAC_FRAME_SAMPLES: usize = 1024;
 const HEAAC_WAVEINFO_LEN: usize = 12;
 /// `MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION` for AAC-LC, level 2.
 const AAC_PROFILE_LEVEL_LC_L2: u32 = 0x29;
-/// Sampling frequencies with their ISO/IEC 14496-3 index.
-const FREQUENCY_INDEX: [(u32, u8); 13] = [
-    (96_000, 0),
-    (88_200, 1),
-    (64_000, 2),
-    (48_000, 3),
-    (44_100, 4),
-    (32_000, 5),
-    (24_000, 6),
-    (22_050, 7),
-    (16_000, 8),
-    (12_000, 9),
-    (11_025, 10),
-    (8_000, 11),
-    (7_350, 12),
-];
-
 /// Raw AAC-LC encoder (see the module docs).
 pub struct AacEncoder {
     // Field order matters: the transform is released before `_mf` shuts MF down.
@@ -135,15 +122,12 @@ impl AacEncoder {
         tracing::debug!(input_float, backend = %backend_name, "AAC encoder input negotiated");
 
         let asc = read_asc(&transform, sample_rate, channels)?;
-        // SAFETY: plain stream notifications on a configured transform.
-        unsafe {
-            transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-                .map_err(|e| enc_err("BEGIN_STREAMING(AAC)", &e))?;
-            transform
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-                .map_err(|e| enc_err("START_OF_STREAM(AAC)", &e))?;
-        }
+        // SAFETY: plain stream notification on a configured transform.
+        unsafe { transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0) }
+            .map_err(|e| enc_err("BEGIN_STREAMING(AAC)", &e))?;
+        // SAFETY: as above.
+        unsafe { transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0) }
+            .map_err(|e| enc_err("START_OF_STREAM(AAC)", &e))?;
         Ok(Self {
             transform,
             sample_rate,
@@ -292,15 +276,7 @@ impl AacEncoder {
         let own_sample = if provides {
             None
         } else {
-            // SAFETY: an output sample sized as the MFT asked for.
-            Some(unsafe {
-                let buf = MFCreateMemoryBuffer(info.cbSize.max(1))
-                    .map_err(|e| enc_err("MFCreateMemoryBuffer(AAC out)", &e))?;
-                let s = MFCreateSample().map_err(|e| enc_err("MFCreateSample(AAC out)", &e))?;
-                s.AddBuffer(&buf)
-                    .map_err(|e| enc_err("AddBuffer(AAC out)", &e))?;
-                s
-            })
+            Some(mft::output_sample(info.cbSize)?)
         };
 
         let mut out = MFT_OUTPUT_DATA_BUFFER {
@@ -315,14 +291,10 @@ impl AacEncoder {
             self.transform
                 .ProcessOutput(0, std::slice::from_mut(&mut out), &mut status)
         };
-        // SAFETY: after the call, the sample and event ownership is ours; each
-        // field is taken exactly once so the locals release them.
-        let (sample, _events) = unsafe {
-            (
-                ManuallyDrop::take(&mut out.pSample),
-                ManuallyDrop::take(&mut out.pEvents),
-            )
-        };
+        // SAFETY: after the call the sample is ours; taken exactly once.
+        let sample = unsafe { ManuallyDrop::take(&mut out.pSample) };
+        // SAFETY: same ownership rule for the event collection.
+        drop(unsafe { ManuallyDrop::take(&mut out.pEvents) });
         match res {
             Ok(()) => match sample {
                 Some(s) => Ok(Some(sample_bytes(&s)?)),
@@ -346,353 +318,5 @@ impl Drop for AacEncoder {
     }
 }
 
-/// Converts one float sample to 16-bit PCM, clamping to the nominal range.
-#[must_use]
-pub fn f32_to_i16(sample: f32) -> i16 {
-    // After the clamp the value is within ±32767, so the cast cannot overflow.
-    (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16
-}
-
-/// Presentation time of AAC frame `index`, in nanoseconds (exact integer math).
-#[must_use]
-pub fn frame_pts(base_ns: i64, index: u64, sample_rate: u32) -> i64 {
-    let samples = i128::from(index) * AAC_FRAME_SAMPLES as i128;
-    let offset = samples * 1_000_000_000 / i128::from(sample_rate.max(1));
-    i64::try_from(i128::from(base_ns) + offset).unwrap_or(i64::MAX)
-}
-
-/// Time of `samples` samples per channel at `sample_rate`, in nanoseconds.
-#[must_use]
-pub fn samples_to_ns(samples: u64, sample_rate: u32) -> i64 {
-    let ns = i128::from(samples) * 1_000_000_000 / i128::from(sample_rate.max(1));
-    i64::try_from(ns).unwrap_or(i64::MAX)
-}
-
-/// Duration of one AAC frame (1024 samples), in nanoseconds.
-#[must_use]
-pub fn frame_duration(sample_rate: u32) -> Duration {
-    let nanos = AAC_FRAME_SAMPLES as u64 * 1_000_000_000 / u64::from(sample_rate.max(1));
-    Duration::from_nanos(nanos)
-}
-
-/// AudioSpecificConfig of AAC-LC (2 bytes, no GASpecificConfig extension).
-///
-/// `audioObjectType` (5 bits) = 2, `samplingFrequencyIndex` (4 bits),
-/// `channelConfiguration` (4 bits), then 3 zero bits.
-///
-/// # Errors
-/// `Unsupported` for a sampling rate outside the MPEG-4 table or a channel
-/// count outside 1..=7.
-pub fn aac_lc_asc(sample_rate: u32, channels: u16) -> Result<Vec<u8>, OtomachiError> {
-    let (_, index) = FREQUENCY_INDEX
-        .iter()
-        .find(|(rate, _)| *rate == sample_rate)
-        .copied()
-        .ok_or_else(|| OtomachiError::Unsupported(format!("no AAC index for {sample_rate} Hz")))?;
-    if !(1..=7).contains(&channels) {
-        return Err(OtomachiError::Unsupported(format!(
-            "no AAC config for {channels} channels"
-        )));
-    }
-    let channel = u8::try_from(channels).unwrap_or(0);
-    Ok(vec![
-        (2 << 3) | (index >> 1),
-        ((index & 1) << 7) | (channel << 3),
-    ])
-}
-
-/// Activates the first "AAC Encoder" MFT that starts. Returns it with its friendly name.
-fn activate_aac_encoder() -> Result<(IMFTransform, String), OtomachiError> {
-    let output = MFT_REGISTER_TYPE_INFO {
-        guidMajorType: MFMediaType_Audio,
-        guidSubtype: MFAudioFormat_AAC,
-    };
-    let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
-    let mut count = 0u32;
-    // SAFETY: out-pointers are valid for the call; the output type info outlives it.
-    unsafe {
-        MFTEnumEx(
-            MFT_CATEGORY_AUDIO_ENCODER,
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            None,
-            Some(&raw const output),
-            &mut array,
-            &mut count,
-        )
-    }
-    .map_err(|e| enc_err("MFTEnumEx(AAC)", &e))?;
-
-    let mut activates = Vec::with_capacity(count as usize);
-    if !array.is_null() {
-        for i in 0..count as usize {
-            // SAFETY: MFTEnumEx returned `count` entries; each is moved out once.
-            if let Some(a) = unsafe { std::ptr::read(array.add(i)) } {
-                activates.push(a);
-            }
-        }
-        // SAFETY: the array was allocated with CoTaskMemAlloc and its elements were moved out.
-        unsafe { CoTaskMemFree(Some(array.cast_const().cast())) };
-    }
-
-    let mut last_err = None;
-    for act in &activates {
-        // SAFETY: activating a transform from a valid IMFActivate.
-        match unsafe { act.ActivateObject::<IMFTransform>() } {
-            Ok(t) => {
-                let name = allocated_string(act, &MFT_FRIENDLY_NAME_Attribute)
-                    .unwrap_or_else(|| "AAC Encoder".into());
-                return Ok((t, name));
-            }
-            Err(e) => last_err = Some(enc_err("ActivateObject(AAC)", &e)),
-        }
-    }
-    Err(last_err
-        .unwrap_or_else(|| OtomachiError::Unsupported("no AAC encoder MFT available".into())))
-}
-
-fn output_type(
-    sample_rate: u32,
-    channels: u16,
-    bitrate: u32,
-) -> Result<IMFMediaType, OtomachiError> {
-    // SAFETY: attribute setters on a freshly created media type.
-    unsafe {
-        let ty = MFCreateMediaType().map_err(|e| enc_err("MFCreateMediaType(AAC)", &e))?;
-        let r = (|| -> windows::core::Result<()> {
-            ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            ty.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
-            ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sample_rate)?;
-            ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, u32::from(channels))?;
-            ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-            ty.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bitrate / 8)?;
-            ty.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?; // raw AAC, no ADTS
-            ty.SetUINT32(
-                &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
-                AAC_PROFILE_LEVEL_LC_L2,
-            )?;
-            Ok(())
-        })();
-        r.map_err(|e| enc_err("configuring AAC output type", &e))?;
-        Ok(ty)
-    }
-}
-
-fn set_input(
-    transform: &IMFTransform,
-    float: bool,
-    sample_rate: u32,
-    channels: u16,
-) -> Result<(), OtomachiError> {
-    let (subtype, bits) = if float {
-        (MFAudioFormat_Float, 32u32)
-    } else {
-        (MFAudioFormat_PCM, 16u32)
-    };
-    let block_align = u32::from(channels) * bits / 8;
-    // SAFETY: attribute setters on a freshly created media type; SetInputType is
-    // called on a transform whose output type is already set.
-    unsafe {
-        let ty = MFCreateMediaType().map_err(|e| enc_err("MFCreateMediaType(PCM)", &e))?;
-        let r = (|| -> windows::core::Result<()> {
-            ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-            ty.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
-            ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, sample_rate)?;
-            ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, u32::from(channels))?;
-            ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, bits)?;
-            ty.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block_align)?;
-            ty.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, sample_rate * block_align)?;
-            Ok(())
-        })();
-        r.map_err(|e| enc_err("configuring AAC input type", &e))?;
-        transform
-            .SetInputType(0, &ty, 0)
-            .map_err(|e| enc_err("SetInputType(AAC)", &e))
-    }
-}
-
-/// Reads the ASC from `MF_MT_USER_DATA` (after the 12-byte HEAACWAVEINFO prefix).
-fn read_asc(
-    transform: &IMFTransform,
-    sample_rate: u32,
-    channels: u16,
-) -> Result<Vec<u8>, OtomachiError> {
-    // SAFETY: querying the negotiated output type of a configured MFT.
-    let ty = unsafe { transform.GetOutputCurrentType(0) }
-        .map_err(|e| enc_err("GetOutputCurrentType(AAC)", &e))?;
-    // SAFETY: the blob is read into an owned buffer of exactly the reported size.
-    let blob = unsafe {
-        ty.GetBlobSize(&MF_MT_USER_DATA).ok().and_then(|size| {
-            let mut buf = vec![0u8; size as usize];
-            ty.GetBlob(&MF_MT_USER_DATA, &mut buf, None)
-                .ok()
-                .map(|()| buf)
-        })
-    };
-    match blob {
-        Some(b) if b.len() > HEAAC_WAVEINFO_LEN => Ok(b[HEAAC_WAVEINFO_LEN..].to_vec()),
-        _ => {
-            tracing::warn!("AAC MFT reported no MF_MT_USER_DATA; building AudioSpecificConfig");
-            aac_lc_asc(sample_rate, channels)
-        }
-    }
-}
-
-/// Wraps PCM bytes in a Media Foundation sample with its time and duration (100 ns units).
-fn input_sample(
-    bytes: &[u8],
-    time_hns: i64,
-    duration_hns: i64,
-) -> Result<IMFSample, OtomachiError> {
-    let len = u32::try_from(bytes.len())
-        .map_err(|_| OtomachiError::Encoding("audio block too large".into()))?;
-    // SAFETY: the buffer is locked, written within its `len` capacity and unlocked;
-    // the sample holds a reference to it after AddBuffer.
-    unsafe {
-        let buf: IMFMediaBuffer =
-            MFCreateMemoryBuffer(len).map_err(|e| enc_err("MFCreateMemoryBuffer(PCM)", &e))?;
-        let mut ptr = std::ptr::null_mut::<u8>();
-        buf.Lock(&mut ptr, None, None)
-            .map_err(|e| enc_err("audio buffer Lock", &e))?;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-        buf.Unlock()
-            .map_err(|e| enc_err("audio buffer Unlock", &e))?;
-        buf.SetCurrentLength(len)
-            .map_err(|e| enc_err("audio SetCurrentLength", &e))?;
-        let sample = MFCreateSample().map_err(|e| enc_err("MFCreateSample(PCM)", &e))?;
-        sample
-            .AddBuffer(&buf)
-            .map_err(|e| enc_err("AddBuffer(PCM)", &e))?;
-        sample
-            .SetSampleTime(time_hns)
-            .map_err(|e| enc_err("SetSampleTime(PCM)", &e))?;
-        sample
-            .SetSampleDuration(duration_hns)
-            .map_err(|e| enc_err("SetSampleDuration(PCM)", &e))?;
-        Ok(sample)
-    }
-}
-
-/// Copies the bytes of an output sample into an owned Vec.
-fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>, OtomachiError> {
-    // SAFETY: the contiguous buffer is locked for reading `cur` bytes, copied and unlocked.
-    unsafe {
-        let buf: IMFMediaBuffer = sample
-            .ConvertToContiguousBuffer()
-            .map_err(|e| enc_err("ConvertToContiguousBuffer(AAC)", &e))?;
-        let mut ptr = std::ptr::null_mut::<u8>();
-        let mut cur = 0u32;
-        buf.Lock(&mut ptr, None, Some(&mut cur))
-            .map_err(|e| enc_err("AAC output Lock", &e))?;
-        let data = std::slice::from_raw_parts(ptr, cur as usize).to_vec();
-        buf.Unlock().map_err(|e| enc_err("AAC output Unlock", &e))?;
-        Ok(data)
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SR: u32 = 48_000;
-
-    /// Interleaved stereo 440 Hz sine at half scale.
-    fn sine(frames: usize) -> Vec<f32> {
-        (0..frames)
-            .flat_map(|i| {
-                let s = (2.0 * std::f64::consts::PI * 440.0 * i as f64 / f64::from(SR)).sin()
-                    as f32
-                    * 0.5;
-                [s, s]
-            })
-            .collect()
-    }
-
-    #[test]
-    fn asc_for_aac_lc_48k_stereo_is_0x1190() {
-        assert_eq!(aac_lc_asc(48_000, 2).unwrap(), vec![0x11, 0x90]);
-        assert_eq!(aac_lc_asc(44_100, 2).unwrap(), vec![0x12, 0x10]);
-        assert!(aac_lc_asc(47_000, 2).is_err());
-        assert!(aac_lc_asc(48_000, 0).is_err());
-    }
-
-    #[test]
-    fn f32_to_i16_clamps_and_scales() {
-        assert_eq!(f32_to_i16(0.0), 0);
-        assert_eq!(f32_to_i16(1.0), 32767);
-        assert_eq!(f32_to_i16(-1.0), -32767);
-        assert_eq!(f32_to_i16(3.0), 32767);
-        assert_eq!(f32_to_i16(-3.0), -32767);
-        assert_eq!(f32_to_i16(f32::NAN), 0);
-    }
-
-    #[test]
-    fn frame_timing_is_exact_and_frames_are_1024_samples() {
-        assert_eq!(frame_duration(SR).as_nanos(), 21_333_333);
-        assert_eq!(frame_pts(5, 0, SR), 5);
-        // 1000 frames = 1000 * 1024 samples = 21.333... s, floored once (no drift).
-        assert_eq!(frame_pts(0, 1000, SR), 21_333_333_333);
-    }
-
-    fn encode_one_second(enc: &mut AacEncoder) -> Vec<EncodedAudioPacket> {
-        let pcm = sine(SR as usize);
-        let mut packets = Vec::new();
-        let block = 480usize; // 10 ms of audio per call
-        for (n, chunk) in pcm.chunks(block * 2).enumerate() {
-            let pts = (n as i128 * block as i128 * 1_000_000_000 / i128::from(SR)) as i64;
-            packets.extend(enc.encode(chunk, pts).unwrap());
-        }
-        packets.extend(enc.drain().unwrap());
-        packets
-    }
-
-    #[test]
-    fn one_second_sine_encodes_to_1024_sample_frames() {
-        let _serial = crate::serial_media_test();
-        let mut enc = AacEncoder::new(SR, 2, 160_000).expect("AAC Encoder MFT");
-        assert_eq!(enc.audio_specific_config(), vec![0x11, 0x90]);
-        let packets = encode_one_second(&mut enc);
-
-        // 48000 / 1024 = 46.875 frames; the drain flushes the partial one.
-        assert!(
-            (46..=48).contains(&packets.len()),
-            "{} frames",
-            packets.len()
-        );
-        for (i, p) in packets.iter().enumerate() {
-            assert_eq!(p.duration.as_nanos(), 21_333_333, "frame {i}");
-            assert!(!p.data.is_empty(), "frame {i} is empty");
-            assert!(p.data.len() < 2048, "frame {i} is {} bytes", p.data.len());
-            if i > 0 {
-                let step = p.pts_ns - packets[i - 1].pts_ns;
-                assert!(
-                    (21_333_333..=21_333_334).contains(&step),
-                    "step {step} at {i}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn pcm16_input_path_produces_the_same_frame_layout() {
-        let _serial = crate::serial_media_test();
-        let mut enc = AacEncoder::with_input_format(SR, 2, 160_000, false).unwrap();
-        assert!(!enc.uses_float_input());
-        let packets = encode_one_second(&mut enc);
-        assert!(
-            (46..=48).contains(&packets.len()),
-            "{} frames",
-            packets.len()
-        );
-        assert!(packets.iter().all(|p| p.duration.as_nanos() == 21_333_333));
-    }
-
-    #[test]
-    fn rejects_bad_configuration_and_odd_pcm_length() {
-        let _serial = crate::serial_media_test();
-        assert!(AacEncoder::new(48_000, 6, 160_000).is_err());
-        assert!(AacEncoder::new(4_000, 2, 160_000).is_err());
-        let mut enc = AacEncoder::new(SR, 2, 160_000).unwrap();
-        assert!(enc.encode(&[0.0; 3], 0).is_err());
-        assert!(enc.encode(&[], 0).unwrap().is_empty());
-    }
-}
+mod tests;
