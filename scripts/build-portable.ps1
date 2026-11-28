@@ -17,7 +17,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item target\release\otomachi-desktop.exe, target\release\otomachi-engine.exe $out -Force
 
 # Voces opcionales (scripts\import-sounds.ps1); sin ellas la app usa el sonido del sistema.
-$sounds = Join-Path $root 'apps\otomachi-desktop\sounds'
+$sounds = Join-Path $root 'assets\sounds'
 if (Get-ChildItem $sounds -Filter *.wav -ErrorAction SilentlyContinue) {
     New-Item -ItemType Directory -Force (Join-Path $out 'sounds') | Out-Null
     Copy-Item (Join-Path $sounds '*.wav') (Join-Path $out 'sounds') -Force
