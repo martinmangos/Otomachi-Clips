@@ -182,10 +182,11 @@ fn first_packet_is_idr_with_headers() {
     for codec in [Codec::H264, Codec::Hevc] {
         let mut enc = NvencEncoder::new(&api, config(codec, 1920, 1080, 60), &dev).expect("new");
         assert!(has_headers(enc.codec_config(), codec), "{codec:?} config");
-        let p = enc
+        let mut p = enc
             .encode_gpu(&frames[0], 1920, 1080, 0, Duration::from_nanos(16_666_667))
             .expect("encode");
-        assert_eq!(p.len(), 1);
+        p.extend(enc.drain_sync().expect("drain"));
+        assert_eq!(p.len(), 1, "one picture, one packet after drain");
         assert!(p[0].is_keyframe, "{codec:?} first packet is IDR");
         assert!(
             has_headers(&p[0].data, codec),
@@ -260,7 +261,14 @@ fn stream_300_frames_gop_and_decodes() {
                 es.extend_from_slice(&p.data);
             }
         }
-        assert!(enc.drain_sync().expect("drain").is_empty());
+        for p in enc.drain_sync().expect("drain") {
+            assert!(p.pts_ns > last, "pts must grow while draining");
+            if p.is_keyframe {
+                idr.push(count);
+            }
+            count += 1;
+            es.extend_from_slice(&p.data);
+        }
         assert_eq!(count, 300);
         assert_eq!(idr, [0, 60, 120, 180, 240], "{codec:?} one IDR per second");
         let path = out_path(if codec == Codec::Hevc {
@@ -315,16 +323,70 @@ fn request_keyframe_forces_idr() {
         if i == 5 {
             enc.request_keyframe();
         }
-        let p = enc
-            .encode_gpu(&frames[0], 1280, 720, i * 16_000_000, d)
-            .expect("encode");
-        keys.push(p[0].is_keyframe);
+        keys.extend(
+            enc.encode_gpu(&frames[0], 1280, 720, i * 16_000_000, d)
+                .expect("encode")
+                .iter()
+                .map(|p| p.is_keyframe),
+        );
     }
+    keys.extend(
+        enc.drain_sync()
+            .expect("drain")
+            .iter()
+            .map(|p| p.is_keyframe),
+    );
+    assert_eq!(keys.len(), 10);
     assert_eq!(keys.iter().position(|&k| k), Some(0));
     assert!(
         keys[5] && keys.iter().filter(|&&k| k).count() == 2,
         "{keys:?}"
     );
+}
+
+#[test]
+fn depth_one_matches_the_old_synchronous_mode() {
+    let _hw = crate::hw_lock();
+    let Some((api, dev)) = setup() else { return };
+    unsafe { std::env::set_var("OTOMACHI_NVENC_DEPTH", "1") };
+    let mut enc = NvencEncoder::new(&api, config(Codec::H264, 640, 360, 60), &dev).expect("new");
+    let frames = noise_frames(&dev, 640, 360, 2);
+    let step = Duration::from_nanos(1_000_000_000 / 60);
+    for i in 0..6 {
+        let p = enc
+            .encode_gpu(
+                &frames[i % 2],
+                640,
+                360,
+                i as i64 * step.as_nanos() as i64,
+                step,
+            )
+            .expect("encode");
+        assert_eq!(p.len(), 1, "depth 1 locks every frame immediately");
+        assert_eq!(p[0].pts_ns, i as i64 * step.as_nanos() as i64);
+    }
+    assert!(enc.drain_sync().expect("drain").is_empty());
+    unsafe { std::env::remove_var("OTOMACHI_NVENC_DEPTH") };
+}
+
+#[test]
+fn discarding_pending_frames_does_not_leak() {
+    let _hw = crate::hw_lock();
+    let Some((api, dev)) = setup() else { return };
+    unsafe { std::env::remove_var("OTOMACHI_NVENC_DEPTH") };
+    let frames = noise_frames(&dev, 640, 360, 3);
+    let step = Duration::from_nanos(1_000_000_000 / 60);
+    for round in 0..50 {
+        let mut enc = NvencEncoder::new(&api, config(Codec::H264, 640, 360, 60), &dev)
+            .unwrap_or_else(|e| panic!("round {round}: {e}"));
+        for (i, frame) in frames.iter().enumerate() {
+            let _ = enc
+                .encode_gpu(frame, 640, 360, i as i64 * step.as_nanos() as i64, step)
+                .expect("encode");
+        }
+        enc.discard_pending();
+        assert!(enc.drain_sync().expect("drain").is_empty());
+    }
 }
 
 fn pct(v: &mut [f64], q: f64) -> f64 {
@@ -410,6 +472,12 @@ fn measure(
         encode.push((t2 - t1).as_secs_f64() * 1e3);
         bytes += p.iter().map(|p| p.data.len()).sum::<usize>();
     }
+    bytes += enc
+        .drain_sync()
+        .expect("drain")
+        .iter()
+        .map(|p| p.data.len())
+        .sum::<usize>();
     let kbps = bytes as f64 * 8.0 / f64::from(secs) / 1000.0;
     (
         pct(&mut encode, 0.5),

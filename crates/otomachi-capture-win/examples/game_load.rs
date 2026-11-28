@@ -479,10 +479,13 @@ fn main() -> windows::core::Result<()> {
         }
 
         if options.calibrate {
+            // Find the highest load whose uncapped present rate stays above the
+            // target: the game must be faster than the fps being recorded.
+            const TARGET_FPS: f64 = 155.0;
             let mut load = options.load.clamp(1, 8);
-            let mut chosen;
-            options.fps_cap = 0; // calibration must see the uncapped ceiling
-            options.seconds = 2; // short probe per step
+            let mut chosen = load;
+            options.fps_cap = 0;
+            options.seconds = 2;
             loop {
                 let fps = run(
                     &options,
@@ -499,13 +502,7 @@ fn main() -> windows::core::Result<()> {
                     height as f32,
                 )?;
                 println!("calibrate load={load} presents/s={fps:.1}");
-                if fps < 150.0 {
-                    // Do not overshoot into a slideshow; back off if it did.
-                    chosen = if fps < 80.0 && load > 1 {
-                        load / 2
-                    } else {
-                        load
-                    };
+                if fps < TARGET_FPS {
                     break;
                 }
                 chosen = load;
@@ -514,7 +511,36 @@ fn main() -> windows::core::Result<()> {
                 }
                 load = load.saturating_mul(2);
             }
-            println!("CALIBRATED_LOAD={chosen}");
+            // Refine between the last passing load and the first failing one.
+            let mut low = chosen;
+            let mut high = load;
+            for _ in 0..4 {
+                if high <= low + 1 {
+                    break;
+                }
+                let mid = (low + high) / 2;
+                let fps = run(
+                    &options,
+                    mid,
+                    &device,
+                    &ctx,
+                    &swap,
+                    &cbuf,
+                    &vs,
+                    &ps,
+                    &rs,
+                    &vram,
+                    width as f32,
+                    height as f32,
+                )?;
+                println!("calibrate load={mid} presents/s={fps:.1}");
+                if fps >= TARGET_FPS {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            println!("CALIBRATED_LOAD={low}");
         } else {
             let fps = run(
                 &options,

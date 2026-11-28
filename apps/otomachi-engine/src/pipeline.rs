@@ -1689,6 +1689,9 @@ mod win {
                         // replay buffer is cleared, so drop it on resume.
                         if let Some(enc) = encoder.as_mut() {
                             enc.discard_gpu_readback();
+                            // NVENC keeps DEPTH-1 pictures in flight; their old
+                            // pts must not survive the timeline reset either.
+                            enc.discard_pending();
                         }
                     }
                     std::thread::sleep(Duration::from_millis(50));

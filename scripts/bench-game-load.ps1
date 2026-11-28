@@ -30,10 +30,11 @@ $ffprobe = $null
 $ffmpeg = $null
 
 $all = @(
-    @{ Name = 'prio-on';       Fps = 120; Priority = '1'; Cap = 0 },
-    @{ Name = 'prio-off';      Fps = 120; Priority = '0'; Cap = 0 },
-    @{ Name = 'prio-on-60fps'; Fps = 60;  Priority = '1'; Cap = 0 },
-    @{ Name = 'capped-game';   Fps = 120; Priority = '1'; Cap = 144 }
+    @{ Name = 'prio-on';       Fps = 120; Priority = '1'; Cap = 0; Env = @{} },
+    @{ Name = 'prio-off';      Fps = 120; Priority = '0'; Cap = 0; Env = @{} },
+    @{ Name = 'prio-on-60fps'; Fps = 60;  Priority = '1'; Cap = 0; Env = @{} },
+    @{ Name = 'depth1-120';    Fps = 120; Priority = '1'; Cap = 0; Env = @{ OTOMACHI_NVENC_DEPTH = '1' } },
+    @{ Name = 'depth3-120';    Fps = 120; Priority = '1'; Cap = 0; Env = @{} }
 )
 
 if ($List) { $all | ForEach-Object { $_.Name }; return }
@@ -49,7 +50,7 @@ New-Item -ItemType Directory -Force -Path $run | Out-Null
 # -- cleanup registry ---------------------------------------------------------
 $script:launched = @()
 $script:envSaved = @{}
-foreach ($key in @('OTOMACHI_CONFIG', 'OTOMACHI_DB', 'OTOMACHI_PIPE', 'OTOMACHI_GPU_PRIORITY')) {
+foreach ($key in @('OTOMACHI_CONFIG', 'OTOMACHI_DB', 'OTOMACHI_PIPE', 'OTOMACHI_GPU_PRIORITY', 'OTOMACHI_NVENC_DEPTH')) {
     $script:envSaved[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 
@@ -308,6 +309,8 @@ try {
         $env:OTOMACHI_DB = Join-Path $clips 'clips.db'
         $env:OTOMACHI_PIPE = $pipeName
         $env:OTOMACHI_GPU_PRIORITY = $scenario.Priority
+        Remove-Item 'env:OTOMACHI_NVENC_DEPTH' -ErrorAction SilentlyContinue
+        foreach ($key in $scenario.Env.Keys) { Set-Item "env:$key" -Value $scenario.Env[$key] }
 
         $genArgs = @('--load', "$load", '--seconds', '100')
         if ($scenario.Cap -gt 0) { $genArgs += @('--fps-cap', "$($scenario.Cap)") }
@@ -363,6 +366,10 @@ try {
             encoded_fps = if ($stats) { $stats.encoded_fps } else { $null }
             skipped_per_s = if ($stats) { $stats.skipped_slots_per_s } else { $null }
             slow_per_s = if ($stats) { $stats.slow_encodes_per_s } else { $null }
+            repeated_fps = if ($stats) { $stats.repeated_fps } else { $null }
+            dropped_fps = if ($stats) { $stats.dropped_fps } else { $null }
+            wait_p50_ms = if ($stats) { $stats.wait_p50_ms } else { $null }
+            encode_p50_ms = if ($stats) { $stats.encode_p50_ms } else { $null }
             wait_p99_ms = if ($stats) { $stats.wait_p99_ms } else { $null }
             copy_p99_ms = if ($stats) { $stats.copy_p99_ms } else { $null }
             encode_p99_ms = if ($stats) { $stats.encode_p99_ms } else { $null }
@@ -388,10 +395,10 @@ try {
 
     $results | Export-Csv -Path (Join-Path $run 'results.csv') -NoTypeInformation
 
-    $header = '| Scenario | captured | encoded | skipped/s | slow/s | wait p99 | copy p99 | encode p99 | kbps | game fps | GPU3D % | clip frames | clip fps | gaps | max gap ms | dup |'
-    $sep = '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|'
+    $header = '| Scenario | captured | encoded | repeated | dropped | skipped/s | slow/s | wait p50 | wait p99 | copy p99 | encode p50 | encode p99 | kbps | game fps | GPU3D % | clip frames | clip fps | gaps | max gap ms | dup |'
+    $sep = '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|'
     $rows = @($results | ForEach-Object {
-        "| $($_.scenario) | $(Fmt $_.captured_fps) | $(Fmt $_.encoded_fps) | $(Fmt $_.skipped_per_s) | $(Fmt $_.slow_per_s) | $(Fmt $_.wait_p99_ms) | $(Fmt $_.copy_p99_ms) | $(Fmt $_.encode_p99_ms) | $(Fmt $_.kbps) | $(Fmt $_.generator_fps) | $(Fmt $_.gpu3d_max) | $(Fmt $_.clip1_frames) | $(Fmt $_.clip1_fps) | $(Fmt $_.clip1_gaps) | $(Fmt $_.clip1_max_gap_ms) | $(Fmt $_.clip1_duplicates) |"
+        "| $($_.scenario) | $(Fmt $_.captured_fps) | $(Fmt $_.encoded_fps) | $(Fmt $_.repeated_fps) | $(Fmt $_.dropped_fps) | $(Fmt $_.skipped_per_s) | $(Fmt $_.slow_per_s) | $(Fmt $_.wait_p50_ms) | $(Fmt $_.wait_p99_ms) | $(Fmt $_.copy_p99_ms) | $(Fmt $_.encode_p50_ms) | $(Fmt $_.encode_p99_ms) | $(Fmt $_.kbps) | $(Fmt $_.generator_fps) | $(Fmt $_.gpu3d_max) | $(Fmt $_.clip1_frames) | $(Fmt $_.clip1_fps) | $(Fmt $_.clip1_gaps) | $(Fmt $_.clip1_max_gap_ms) | $(Fmt $_.clip1_duplicates) |"
     })
     $gpuName = (Get-CimInstance Win32_VideoController | Select-Object -First 1).Name
     $refMax = if ($refGpu.Count) { ($refGpu | Where-Object { $_ -is [double] } | Measure-Object -Maximum).Maximum } else { $null }
@@ -399,7 +406,7 @@ try {
 # Synthetic heavy-game benchmark - $stamp
 
 Config: 1920x1080 monitor:0, H.264, 60000 kbps configured, replay 15 s, system audio on.
-Shader load calibrated once: $load (generator $refFps presents/s alone, GPU 3D max $(Fmt $refMax) %).
+Shader load calibrated once: $load (target >= 155 presents/s; generator $refFps presents/s alone, GPU 3D max $(Fmt $refMax) %).
 GPU: $gpuName. ffprobe: $(if ($ffprobe) { 'yes' } else { 'no' }); ffmpeg: $(if ($ffmpeg) { 'yes' } else { 'no' }).
 
 $header

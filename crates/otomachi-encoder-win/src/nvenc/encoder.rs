@@ -1,5 +1,11 @@
-//! Synchronous NVENC encoder over NV12 D3D11 textures (ADR-030, phases 1 and 2).
+//! Synchronous NVENC encoder over NV12 D3D11 textures (ADR-030).
+//!
+//! `enableEncodeAsync` stays 0, but up to `DEPTH` pictures are kept in flight:
+//! each slot owns a bitstream buffer, so `nvEncLockBitstream` waits for the
+//! oldest picture while newer ones are already submitted. Latency is `DEPTH-1`
+//! frames; `OTOMACHI_NVENC_DEPTH=1` restores the original lock-per-frame mode.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +17,7 @@ use windows::core::Interface;
 
 use super::api::{Api, Session, codec_guid, nv};
 use super::sys;
-use crate::gpu::{GpuConverter, SYNC_POOL_SIZE};
+use crate::gpu::GpuConverter;
 
 /// What the encoder needs to open a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,16 +42,29 @@ struct Registered {
     handle: sys::NV_ENC_REGISTERED_PTR,
 }
 
+/// One submitted picture waiting for its bitstream to be locked.
+#[derive(Clone, Copy)]
+struct Pending {
+    bitstream: sys::NV_ENC_OUTPUT_PTR,
+    mapped: sys::NV_ENC_INPUT_PTR,
+    pts_ns: i64,
+    duration: Duration,
+    keyframe: bool,
+}
+
 pub struct NvencEncoder {
     // Declared first so the session outlives nothing: `Drop` frees the
     // resources, then the fields (session, converter) drop.
     session: Session,
     cfg: NvencConfig,
-    bitstream: sys::NV_ENC_OUTPUT_PTR,
+    bitstreams: Vec<sys::NV_ENC_OUTPUT_PTR>,
     registered: Vec<Registered>,
     codec_config: Vec<u8>,
     frame_idx: u32,
     force_idr: bool,
+    depth: usize,
+    next: usize,
+    pending: VecDeque<Pending>,
     /// BGRA to NV12 on the same device (BT.709 limited, crop, scale).
     pub(crate) gpu: GpuConverter,
     _device: ID3D11Device,
@@ -82,7 +101,8 @@ impl NvencEncoder {
         if cfg.codec == Codec::Av1 {
             return Err(OtomachiError::Unsupported("NVENC AV1 not wired yet".into()));
         }
-        let gpu = GpuConverter::new(device, cfg.width, cfg.height, SYNC_POOL_SIZE)?;
+        let depth = super::depth();
+        let gpu = GpuConverter::new(device, cfg.width, cfg.height, depth)?;
         let session = api.open_session(device)?;
         let h = session.h;
         let codec = codec_guid(cfg.codec);
@@ -91,7 +111,7 @@ impl NvencEncoder {
 
         // SAFETY: all-zero is valid for these plain C structs; every call below
         // gets a valid session and parameter blocks that outlive it.
-        let (codec_config, bitstream) = unsafe {
+        let (codec_config, bitstreams) = unsafe {
             let mut preset: sys::NV_ENC_PRESET_CONFIG = std::mem::zeroed();
             preset.version = sys::NV_ENC_PRESET_CONFIG_VER;
             preset.presetCfg.version = sys::NV_ENC_CONFIG_VER;
@@ -126,12 +146,21 @@ impl NvencEncoder {
                 nv!(api, nvEncInitializeEncoder(h, &raw mut init)),
             )?;
 
-            let mut bs: sys::NV_ENC_CREATE_BITSTREAM_BUFFER = std::mem::zeroed();
-            bs.version = sys::NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-            session.check(
-                "nvEncCreateBitstreamBuffer",
-                nv!(api, nvEncCreateBitstreamBuffer(h, &raw mut bs)),
-            )?;
+            let mut bitstreams = Vec::with_capacity(depth);
+            for _ in 0..depth {
+                let mut bs: sys::NV_ENC_CREATE_BITSTREAM_BUFFER = std::mem::zeroed();
+                bs.version = sys::NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+                if let Err(e) = session.check(
+                    "nvEncCreateBitstreamBuffer",
+                    nv!(api, nvEncCreateBitstreamBuffer(h, &raw mut bs)),
+                ) {
+                    for b in bitstreams {
+                        let _ = nv!(api, nvEncDestroyBitstreamBuffer(h, b));
+                    }
+                    return Err(e);
+                }
+                bitstreams.push(bs.bitstreamBuffer);
+            }
 
             let mut buf = vec![0u8; 1024];
             let mut used = 0u32;
@@ -142,20 +171,25 @@ impl NvencEncoder {
             payload.outSPSPPSPayloadSize = &raw mut used;
             let st = nv!(api, nvEncGetSequenceParams(h, &raw mut payload));
             if st != sys::NV_ENC_SUCCESS {
-                let _ = nv!(api, nvEncDestroyBitstreamBuffer(h, bs.bitstreamBuffer));
+                for b in bitstreams {
+                    let _ = nv!(api, nvEncDestroyBitstreamBuffer(h, b));
+                }
                 return Err(api.error("nvEncGetSequenceParams", h, st));
             }
             buf.truncate(used as usize);
-            (buf, bs.bitstreamBuffer)
+            (buf, bitstreams)
         };
         Ok(Self {
             session,
             cfg,
-            bitstream,
+            bitstreams,
             registered: Vec::new(),
             codec_config,
             frame_idx: 0,
             force_idr: false,
+            depth,
+            next: 0,
+            pending: VecDeque::with_capacity(depth),
             gpu,
             _device: device.clone(),
         })
@@ -243,14 +277,32 @@ impl NvencEncoder {
         self.encode_nv12(&nv12, pts_ns, duration)
     }
 
-    /// Nothing is queued inside the encoder (no B-frames, no lookahead, every
-    /// call locks its own bitstream), so there is nothing to drain.
+    /// Locks every picture still in flight, oldest first. No frame is lost.
     ///
     /// # Errors
-    /// Never fails; the signature matches the MFT encoder's `drain_sync`.
-    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    /// Any NVENC lock/unlock failure.
     pub fn drain_sync(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
-        Ok(Vec::new())
+        let mut out = Vec::with_capacity(self.pending.len());
+        while !self.pending.is_empty() {
+            // SAFETY: each pending picture owns the bitstream about to be locked.
+            out.extend(unsafe { self.read_oldest() }?);
+        }
+        Ok(out)
+    }
+
+    /// Drops pictures still in flight without emitting them (timeline reset).
+    pub fn discard_pending(&mut self) {
+        let api = &self.session.api;
+        let h = self.session.h;
+        // SAFETY: each mapped resource belongs to a picture of this session.
+        unsafe {
+            for p in self.pending.drain(..) {
+                if let Some(f) = api.fns.nvEncUnmapInputResource {
+                    let _ = f(h, p.mapped);
+                }
+            }
+        }
+        self.next = 0;
     }
 
     fn register(
@@ -289,7 +341,8 @@ impl NvencEncoder {
         Ok(handle)
     }
 
-    /// Encodes one NV12 texture (size = the configured size) and returns its packet.
+    /// Encodes one NV12 texture. With DEPTH > 1 the packet of the oldest
+    /// pending picture is returned instead of this one (a 2-frame delay).
     ///
     /// # Errors
     /// Any NVENC failure.
@@ -302,9 +355,14 @@ impl NvencEncoder {
         let reg = self.register(tex)?;
         let api = Arc::clone(&self.session.api);
         let h = self.session.h;
-        // SAFETY: all-zero is valid for these plain C structs; `h`, the bitstream
-        // buffer and the registered resource belong to this session. The mapped
-        // input is unmapped on every path before returning.
+        let slot = self.next;
+        self.next = (self.next + 1) % self.depth;
+        let bitstream = self.bitstreams[slot];
+        let keyframe = self.force_idr;
+        // SAFETY: all-zero is valid for these plain C structs; `h`, one of the
+        // bitstream buffers and the registered resource belong to this session.
+        // A mapped input is unmapped when its packet is emitted (or discarded),
+        // not right after submission: NVENC still reads it in flight.
         unsafe {
             let mut map: sys::NV_ENC_MAP_INPUT_RESOURCE = std::mem::zeroed();
             map.version = sys::NV_ENC_MAP_INPUT_RESOURCE_VER;
@@ -319,45 +377,64 @@ impl NvencEncoder {
             pic.inputWidth = self.cfg.width;
             pic.inputHeight = self.cfg.height;
             pic.inputPitch = self.cfg.width;
-            if self.force_idr {
+            if keyframe {
                 pic.encodePicFlags = sys::NV_ENC_PIC_FLAG_FORCEIDR as u32;
             }
             pic.frameIdx = self.frame_idx;
             pic.inputTimeStamp = pts_ns as u64;
             pic.inputDuration = duration.as_nanos() as u64;
             pic.inputBuffer = map.mappedResource;
-            pic.outputBitstream = self.bitstream;
+            pic.outputBitstream = bitstream;
             pic.bufferFmt = map.mappedBufferFmt;
             pic.pictureStruct = sys::NV_ENC_PIC_STRUCT_FRAME;
             pic.pictureType = sys::NV_ENC_PIC_TYPE_UNKNOWN;
             let st = nv!(api, nvEncEncodePicture(h, &raw mut pic));
 
-            let result = if st == sys::NV_ENC_SUCCESS {
-                self.frame_idx = self.frame_idx.wrapping_add(1);
-                self.force_idr = false;
-                self.read_packet()
-            } else if st == sys::NV_ENC_ERR_NEED_MORE_INPUT {
-                Ok(Vec::new())
-            } else {
-                Err(api.error("nvEncEncodePicture", h, st))
-            };
-            let _ = nv!(api, nvEncUnmapInputResource(h, map.mappedResource));
-            result
+            match st {
+                sys::NV_ENC_SUCCESS => {
+                    self.frame_idx = self.frame_idx.wrapping_add(1);
+                    self.force_idr = false;
+                    self.pending.push_back(Pending {
+                        bitstream,
+                        mapped: map.mappedResource,
+                        pts_ns,
+                        duration,
+                        keyframe,
+                    });
+                    // Keep DEPTH-1 pictures in flight: lock the oldest one.
+                    if self.pending.len() > self.depth - 1 {
+                        self.read_oldest()
+                    } else {
+                        Ok(Vec::new())
+                    }
+                }
+                sys::NV_ENC_ERR_NEED_MORE_INPUT => {
+                    let _ = nv!(api, nvEncUnmapInputResource(h, map.mappedResource));
+                    Ok(Vec::new())
+                }
+                _ => {
+                    let _ = nv!(api, nvEncUnmapInputResource(h, map.mappedResource));
+                    Err(api.error("nvEncEncodePicture", h, st))
+                }
+            }
         }
     }
 
-    /// Locks the bitstream buffer, copies the packet and unlocks it.
+    /// Locks the oldest pending bitstream, copies its packet and unlocks it.
     ///
     /// # Safety
-    /// A picture was just submitted with `self.bitstream` as its output.
-    unsafe fn read_packet(&self) -> Result<Vec<EncodedPacket>, OtomachiError> {
+    /// The pending picture was submitted with this bitstream as its output.
+    unsafe fn read_oldest(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
+        let Some(pending) = self.pending.front().copied() else {
+            return Ok(Vec::new());
+        };
         let api = &self.session.api;
         let h = self.session.h;
         // SAFETY: per the function contract; the locked memory is read before unlock.
         unsafe {
             let mut lock: sys::NV_ENC_LOCK_BITSTREAM = std::mem::zeroed();
             lock.version = sys::NV_ENC_LOCK_BITSTREAM_VER;
-            lock.outputBitstream = self.bitstream;
+            lock.outputBitstream = pending.bitstream;
             self.session.check(
                 "nvEncLockBitstream",
                 nv!(api, nvEncLockBitstream(h, &raw mut lock)),
@@ -368,15 +445,25 @@ impl NvencEncoder {
             )
             .to_vec();
             let packet = EncodedPacket {
-                pts_ns: lock.outputTimeStamp as i64,
-                duration: Duration::from_nanos(lock.outputDuration),
+                pts_ns: if lock.outputTimeStamp != 0 {
+                    lock.outputTimeStamp as i64
+                } else {
+                    pending.pts_ns
+                },
+                duration: if lock.outputDuration != 0 {
+                    Duration::from_nanos(lock.outputDuration)
+                } else {
+                    pending.duration
+                },
                 data,
-                is_keyframe: lock.pictureType == sys::NV_ENC_PIC_TYPE_IDR,
+                is_keyframe: pending.keyframe || lock.pictureType == sys::NV_ENC_PIC_TYPE_IDR,
             };
             self.session.check(
                 "nvEncUnlockBitstream",
-                nv!(api, nvEncUnlockBitstream(h, self.bitstream)),
+                nv!(api, nvEncUnlockBitstream(h, pending.bitstream)),
             )?;
+            let _ = nv!(api, nvEncUnmapInputResource(h, pending.mapped));
+            self.pending.pop_front();
             Ok(vec![packet])
         }
     }
@@ -384,6 +471,7 @@ impl NvencEncoder {
 
 impl Drop for NvencEncoder {
     fn drop(&mut self) {
+        let _ = self.drain_sync();
         let api = &self.session.api;
         let h: *mut c_void = self.session.h;
         // Resources before the session (field drop destroys the session after this).
@@ -395,7 +483,9 @@ impl Drop for NvencEncoder {
                 }
             }
             if let Some(f) = api.fns.nvEncDestroyBitstreamBuffer {
-                let _ = f(h, self.bitstream);
+                for b in self.bitstreams.drain(..) {
+                    let _ = f(h, b);
+                }
             }
         }
     }

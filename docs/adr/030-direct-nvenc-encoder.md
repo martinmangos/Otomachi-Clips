@@ -126,6 +126,21 @@ No ahora. El MFT de AMD funciona en la 780M y AMF es una API C++ con vtables
 propias (más FFI que NVENC). Revisar si aparece un fallo como el de NVIDIA, si
 falta AV1 en RDNA3 por MFT o si se piden controles de calidad que el MFT no da.
 
+### Nota 2026-11-28: frames en vuelo (pipelining síncrono)
+
+El modo síncrono se mantiene (`enableEncodeAsync = 0`, sin eventos ni hilos nuevos), pero ya no se hace
+`nvEncLockBitstream` justo después de cada `nvEncEncodePicture`. `NvencEncoder` usa un anillo de
+`DEPTH` ranuras (por defecto 3, `OTOMACHI_NVENC_DEPTH` en 1..=4), cada una con su textura NV12, su
+bitstream de salida, el recurso de entrada mapeado y los metadatos del frame. Se envía el picture en
+la ranura libre y se hace lock del bitstream más antiguo solo cuando hay más de `DEPTH-1` pendientes,
+como `NvEncoder`/OBS con `output_delay = buf_count - 1`. El coste es un **retraso de salida de 2 frames**
+(3 si `DEPTH=4`); `OTOMACHI_NVENC_DEPTH=1` restaura el comportamiento anterior (lock por frame).
+`GpuConverter` usa `NVENC_POOL_SIZE = 3` texturas para que cada picture en vuelo tenga la suya.
+`drain_sync` vacía las pendientes en orden de pts, `discard_pending()` las descarta al reiniciar la
+línea de tiempo (pausa), y `Drop` drena antes de destruir los bitstreams. `request_keyframe` sigue
+marcando el siguiente frame enviado y el flag de keyframe viaja con el paquete. Las rutas MFT y de
+software no cambian.
+
 ## Alternativas rechazadas
 - **Crate de terceros:** ver 1.
 - **Arreglar el `E_UNEXPECTED` del MFT:** no hay código nuestro que depurar

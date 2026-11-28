@@ -38,6 +38,8 @@ use windows::core::Interface;
 pub(crate) const POOL_SIZE: usize = 12;
 /// Synchronous paths map/encode/unmap or copy to staging within one call, so one texture is enough.
 pub(crate) const SYNC_POOL_SIZE: usize = 1;
+/// NVENC keeps `DEPTH` pictures in flight: each needs its own NV12 input texture.
+pub(crate) const NVENC_POOL_SIZE: usize = 3;
 
 fn gpu_err(ctx: &str, e: &windows::core::Error) -> OtomachiError {
     OtomachiError::Encoding(format!("GPU path, {ctx}: {e}"))

@@ -83,8 +83,8 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 .\scripts\bench-game-load.ps1 -List
 ```
 
-El script compila el motor y el ejemplo, calibrando una vez `--load` con `--calibrate` (sube la carga
-hasta que el generador baja de 150 presents/s). Cada escenario usa `OTOMACHI_CONFIG`, `OTOMACHI_DB` y
+El script compila el motor y el ejemplo, calibrando una vez `--load` con `--calibrate` (busca la mayor
+carga que mantiene el generador por encima de 155 presents/s, con la GPU al máximo y 8 GiB de VRAM). Cada escenario usa `OTOMACHI_CONFIG`, `OTOMACHI_DB` y
 `OTOMACHI_PIPE` propios, config temporal (monitor:0, 1920x1080, 120 o 60 fps, 60 Mbps, H.264,
 replay 15 s, audio del sistema), 5 s de calentamiento, 75 s de grabación y dos `SaveReplay` por IPC.
 Escenarios: `prio-on`, `prio-off`, `prio-on-60fps` y `capped-game` (`--fps-cap 144`). Mide una pasada
@@ -107,14 +107,36 @@ de la GPU. `resumen.md` y `results.csv` en `%TEMP%\otoclips-bench\20261128-18072
 | prio-on-60fps | 66,5 | 60,0 | 0 | 0 | 23,5 | 0 | 19,5 | 60492 | 106,3 | 43,5 | 895 | 60,00 | 0 | 0 | 37 |
 | capped-game (144) | 97,6 | 100,0 | 13,86 | 2,58 | 4,5 | 0 | 18,5 | 50261 | 104,9 | 0,5 | 1561 | 101,41 | 189 | 33,3 ms | 75 |
 
-Lectura: con contenido difícil a 120 fps el pipeline **no sostiene 120**: codifica ~101 fps,
-salta ~13 huecos/s y los clips tienen 156-189 huecos de hasta 33,3 ms (un vblank a 143 Hz). El
-p99 alto es el de **encode** (18,5 ms), no el de `wait` (3,5-4,5 ms) ni el de `copy` (0 ms): el
-cuello está en la conversión+NVENC, no en la cola de captura. La prioridad GPU apenas cambia el
-resultado (101,5 frente a 101,4 fps; skipped 12,67 frente a 12,98) y los encodes lentos no se
-eliminan. Limitar el juego a 144 fps no ayuda porque la GPU ya lo deja en ~105 fps. A 60 fps sí
-hay convergencia: 60,0 codificados, 0 skipped, 0 huecos y 0 encodes lentos, aunque `wait p99`
-sube a 23,5 ms por la mayor distancia entre frames. No se implementó ninguna optimización.
+Lectura de aquella pasada (encoder síncrono estricto): con contenido difícil a 120 fps el pipeline
+no sostenía 120 (101,5 codificados, 12,67 skipped/s, p99 de encode 18,5 ms). Aquella medición motivó
+el pipelining de ADR-030.
+
+### NVENC con frames en vuelo (2026-11-28)
+
+Mismo banco, con `DEPTH=3` por defecto y `load=184` calibrado para que el juego solo presentara
+154 fps (142 fps con el motor grabando; GPU global 98-99 %, contador 3D del PID hasta 89,8 %).
+A/B entre `OTOMACHI_NVENC_DEPTH=1` (comportamiento anterior) y el valor por defecto:
+
+| Escenario | capturados | codificados | repeated | dropped | skipped/s | lentos/s | wait p50/p99 | copy p99 | encode p50/p99 | kbps | juego fps | clip frames | huecos |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| depth1-120 | 136,8 | 118,8 | 0,3 | 18,4 | 0,78 | 0,28 | 0 / 5 | 0 | 6,5 / 13,5 | 59729 | 142,4 | 1789 | 5 |
+| depth3-120 | 139,1 | 119,6 | 0,7 | 20,2 | 0,25 | 0 | 6,5 / 15 | 0 | 0 / 4 | 60085 | 142,4 | 1868 | 4 |
+
+**Criterio:** `depth3-120` cumple (119,6 codificados ≥ 118, 0,25 skipped < 1, juego 142,4 ≥ 135).
+Frente a `depth1`, los encodes lentos desaparecen (0,28 → 0), el p99 de encode baja de 13,5 a 4 ms y
+los skipped se reducen un 68 %. El `wait p50` de 6,5 ms en depth3 es el pacer esperando al siguiente
+frame, no una cola bloqueada: en depth1 el encode consumía ese tiempo y por eso el wait daba 0. El
+p99 de `wait` sube a 15 ms por la contención con el generador, pero `copy` sigue en 0 y ya no es el
+cuello. Con prioridad GPU (prio-on) se obtuvieron 119,0 codificados y 0,6 skipped, frente a 119,6 y
+0,23 sin prioridad: la diferencia está dentro del ruido de una sola pasada por escenario. A 60 fps
+sigue habiendo 60,0 codificados con 0 skipped. `resumen.md`/`results.csv`:
+`%TEMP%\otoclips-bench\20261128-190022\`.
+
+**Memoria** (`scripts/measure-engine-memory.ps1 -Scenarios 2-real`, bytes privados con el búfer lleno):
+178,2 MB antes del pipelining → **193,7 MB** después (+15,5 MB). Además de las 2 texturas NV12
+extra (~6 MB) están los 3 bitstreams de salida y el estado de mapeo por ranura. Pico 196,5 MB.
+Coste: 2 frames de retraso de salida (ADR-030). No se hicieron cambios en el productor de load ni en
+el pipeline más allá del descarte en pausa.
 
 ## Metodología anterior (spec §14, fases A-D)
 

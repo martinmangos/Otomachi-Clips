@@ -254,6 +254,16 @@ impl WinVideoEncoder {
         }
     }
 
+    /// Drops frames still in flight on a timeline reset (pause): the NVENC
+    /// pipeline delay must not leak old pts into the new timeline. The MFT path
+    /// reuses its readback discard.
+    pub fn discard_pending(&mut self) {
+        match self {
+            Self::Mf(e) => e.discard_gpu_readback(),
+            Self::Nvenc { enc, .. } => enc.discard_pending(),
+        }
+    }
+
     /// # Errors
     /// Encoder failure while draining.
     pub fn drain_sync(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
