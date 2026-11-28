@@ -43,8 +43,8 @@ pub use pacing::{
 };
 pub use runner::{CaptureRunner, forward_events, spawn_recovery};
 pub use source::{
-    AUTO_STABLE_CHECKS, DynamicSource, active_auto, auto_should_switch, parse_dynamic_source,
-    parse_source, set_active_auto,
+    AUTO_STABLE_CHECKS, DynamicSource, auto_should_switch, followed_target, parse_dynamic_source,
+    parse_source, set_followed,
 };
 #[cfg(test)]
 use stats::stats_rates;
@@ -79,20 +79,16 @@ pub struct StreamInfo {
     pub hardware: bool,
 }
 
-/// What the dashboard shows when the encoder cannot keep up (ADR-031 §7).
-fn slow_encoder_message(
-    backend: &str,
-    codec: otomachi_common::Codec,
-    fps: u32,
-    measured: f64,
-) -> String {
+/// What the dashboard shows when the encoder cannot keep up (ADR-031 §7). In
+/// everyday words: the encoder's name is in the log, not on screen.
+fn slow_encoder_message(codec: otomachi_common::Codec, fps: u32, measured: f64) -> String {
     let advice = if codec == otomachi_common::Codec::H264 {
-        "Baja los FPS o la resolución de grabación."
+        "Baja la calidad en Ajustes."
     } else {
-        "Prueba H.264, o baja los FPS o la resolución de grabación."
+        "Cambia el formato de video a H.264 o baja la calidad en Ajustes."
     };
     format!(
-        "El codificador {backend} no alcanza {fps} FPS (logra {measured:.0}): los clips tendrán saltos. {advice}"
+        "Tu equipo graba a {measured:.0} de {fps} FPS con esta configuración y los clips se verán con saltos. {advice}"
     )
 }
 
@@ -146,7 +142,8 @@ pub type TaggedEvent = (u64, PipelineEvent);
 
 #[cfg(windows)]
 pub use win::{
-    PipelineHandle, PipelineRunner, real_sources, resolve_source, spawn_pipeline, watch_auto_source,
+    PipelineHandle, PipelineRunner, peek_source, real_sources, resolve_source, spawn_pipeline,
+    watch_followed_source,
 };
 
 #[cfg(windows)]

@@ -29,16 +29,16 @@ fn auto_switch_needs_two_stable_checks_and_keeps_a_live_game() {
     assert!(!auto_should_switch(&game, &monitor, true, false, &mut p));
     assert!(auto_should_switch(&game, &monitor, true, false, &mut p));
     // Seeded target (monitor captured at start) vs a game that showed up at once.
-    set_active_auto(Some(CaptureSource::Monitor {
+    set_followed(Some(CaptureSource::Monitor {
         id: 0,
         name: "m".into(),
     }));
-    let seed = active_auto().unwrap();
+    let seed = followed_target().unwrap();
     let appeared = CaptureSource::Application { pid: 7 };
     let mut q = None;
     assert!(!auto_should_switch(&seed, &appeared, false, true, &mut q));
     assert!(auto_should_switch(&seed, &appeared, false, true, &mut q));
-    set_active_auto(None);
+    set_followed(None);
     // Another fullscreen game replaces the current one even if it is alive.
     assert!(!auto_should_switch(&game, &other, false, true, &mut p));
     assert!(auto_should_switch(&game, &other, false, true, &mut p));
@@ -48,6 +48,10 @@ fn auto_switch_needs_two_stable_checks_and_keeps_a_live_game() {
 fn parse_dynamic_sources() {
     assert_eq!(parse_dynamic_source("auto"), Some(DynamicSource::Auto));
     assert_eq!(parse_dynamic_source(" AUTO "), Some(DynamicSource::Auto));
+    assert_eq!(
+        parse_dynamic_source("primary"),
+        Some(DynamicSource::Primary)
+    );
     assert_eq!(
         parse_dynamic_source("process:game.exe"),
         Some(DynamicSource::Process("game.exe".into()))

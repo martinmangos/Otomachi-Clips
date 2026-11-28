@@ -60,7 +60,7 @@ use windows::{
             GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
         },
     },
-    core::{BOOL, IInspectable, Interface, PWSTR, factory},
+    core::{BOOL, IInspectable, Interface, PCWSTR, PWSTR, factory},
 };
 
 /// D3D11 types a GPU frame consumer needs, so callers need no `windows` dependency.
@@ -69,14 +69,16 @@ pub use windows::Win32::Graphics::Direct3D11::{
 };
 
 mod copy;
+mod listing;
 mod priority;
 mod session;
 mod sources;
 
+pub use listing::{ListedWindow, MonitorModel, listable_windows, monitor_models};
 use sources::*;
 pub use sources::{
     DisplayInfo, WindowInfo, enumerate_monitors, enumerate_windows, exe_name_of_pid,
-    foreground_fullscreen_pid, pid_of_exe,
+    exe_path_of_pid, foreground_fullscreen_pid, pid_of_exe,
 };
 
 /// WGC frame pool depth: 2 loses grid slots at 120 fps (ADR-027).

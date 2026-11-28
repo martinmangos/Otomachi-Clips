@@ -32,7 +32,7 @@ public sealed class Uploads(AppPaths paths, ClipStore clips, Notifier notifier, 
         {
             if (!prefs.UploadConfigured)
             {
-                throw new UploadException("Configura el host y la clave en Ajustes > Subida.");
+                throw new UploadException("Falta el servidor o la clave: complétalos en Ajustes > Compartir.");
             }
 
             clip.UploadPercent = 0;

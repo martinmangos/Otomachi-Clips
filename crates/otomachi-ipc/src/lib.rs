@@ -66,8 +66,9 @@ pub enum MessageType {
     ConfigResponse(EngineConfig),
     /// Response: The request could not be completed.
     ErrorResponse { message: String },
-    /// Request: Switch the capture source (`monitor:N` or `window:HWND`, as
-    /// listed by `GetSources`). Restarts the capture pipeline.
+    /// Request: Switch the capture source: `primary` (the main monitor, followed
+    /// if it changes), `auto`, or an id listed by `GetSources`. Restarts the
+    /// capture pipeline.
     SetSource { source_id: String },
     /// Request: Get the active capture source and its stream resolution.
     GetActiveSource,
@@ -93,6 +94,14 @@ pub enum MessageType {
     GetAudioDevices,
     /// Response: audio endpoints; empty in simulated mode.
     AudioDevicesResponse(Vec<AudioDeviceEntry>),
+    /// Request: a picture of a source listed by `GetSources` (or `auto`).
+    GetSourcePreview { source_id: String },
+    /// Response: a base64 JPEG, or `None` when the source cannot be pictured
+    /// (not running, minimized, protected or simulated mode).
+    SourcePreviewResponse {
+        source_id: String,
+        jpeg_base64: Option<String>,
+    },
 }
 
 fn default_save_source() -> String {
@@ -202,9 +211,20 @@ pub enum EncoderStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureSourceInfo {
     pub id: String,
+    /// "Pantalla N" for a monitor, the window title for a program.
     pub name: String,
     pub kind: SourceKind,
     pub resolution: Option<(u32, u32)>,
+    /// The main monitor.
+    pub primary: bool,
+    /// Model of the screen behind a monitor, when it says one.
+    pub model: Option<String>,
+    /// A built-in screen (a laptop's own panel).
+    pub internal: bool,
+    /// Full path of a program's executable, for its icon and display name.
+    pub app_path: Option<String>,
+    /// A program whose windows are all minimized: nothing to see until restored.
+    pub minimized: bool,
 }
 
 /// The type of capture source.

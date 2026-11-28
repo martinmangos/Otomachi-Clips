@@ -22,7 +22,7 @@ internal sealed class UploadSettings(
     {
         controls.Host.Text = stored.UploadHost;
         controls.Key.Password = ""; // the stored key is never shown
-        controls.Key.PlaceholderText = stored.UploadApiKey.Length > 0 ? "•••••••• (guardada)" : "mh_…";
+        controls.Key.PlaceholderText = stored.UploadApiKey.Length > 0 ? "•••••••• (guardada)" : "Pega aquí tu clave";
         controls.Auto.IsOn = stored.UploadAuto;
     }
 

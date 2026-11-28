@@ -22,7 +22,8 @@ internal sealed class HotkeyCapture(
     {
         if (!_capturing)
         {
-            button.Content = configured() is { Length: > 0 } hotkey ? hotkey : "Sin atajo";
+            var keys = HomeText.Keys(configured());
+            button.Content = keys.Count > 0 ? string.Join(" + ", keys) : "Sin atajo";
         }
     }
 

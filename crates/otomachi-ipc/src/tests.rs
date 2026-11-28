@@ -181,11 +181,16 @@ fn capture_source_info_roundtrip() {
         name: "Valorant".to_string(),
         kind: SourceKind::Window,
         resolution: Some((1920, 1080)),
+        primary: false,
+        model: None,
+        internal: false,
+        app_path: Some(r"C:\Games\game.exe".to_string()),
+        minimized: true,
     };
     let json = serde_json::to_string(&src).unwrap();
     let restored: CaptureSourceInfo = serde_json::from_str(&json).unwrap();
     assert_eq!(src.id, restored.id);
-    assert_eq!(src.kind, restored.kind);
+    assert_eq!(src, restored);
 }
 
 #[test]

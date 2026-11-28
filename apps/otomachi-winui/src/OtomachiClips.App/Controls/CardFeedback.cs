@@ -67,6 +67,11 @@ internal sealed class CardFeedback
     {
         if (!_labels.TryGetValue(control, out var label))
         {
+            if (result == FeedbackResult.Error)
+            {
+                App.Window.ShowToast(text, InfoBarSeverity.Error);
+            }
+
             return;
         }
 

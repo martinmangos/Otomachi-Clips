@@ -98,7 +98,7 @@ fn parse_args() -> Result<Args, String> {
                      --pipe <NAME>         Named Pipe name (default: {DEFAULT_PIPE_NAME})\n    \
                      --output-dir <PATH>   Clip library directory (default: config file, else %USERPROFILE%\\Videos\\OtomachiClips)\n    \
                      --no-autostart        Do not start replay capture on launch\n    \
-                     --source <SRC>        Capture source: monitor:N | window:TITLE (default: config file, else monitor:0)\n    \
+                     --source <SRC>        Capture source: primary | monitor:N | auto | process:EXE | window:TITLE (default: config file, else primary)\n    \
                      --simulated           Use the simulated packet ticker (no real capture/encode)\n    \
                      --hotkey <COMBO>      Global save-replay hotkey, e.g. Ctrl+Shift+F9 (default: config)\n    \
                      --no-hotkey           Do not register the global save-replay hotkey\n    \
@@ -216,8 +216,8 @@ fn attach_pipeline(
         }
         // A bad source from the config file must not stop the engine.
         Err(err) if args.source.is_none() => {
-            warn!(%source, "configured capture source unavailable, using monitor:0: {err}");
-            service.set_source("monitor:0")?;
+            warn!(%source, "configured capture source unavailable, using the primary monitor: {err}");
+            service.set_source("primary")?;
         }
         Err(err) => return Err(err.into()),
     }
@@ -259,9 +259,9 @@ fn spawn_packet_source(
     };
     tokio::spawn(forward_events(events, Arc::clone(service)));
     #[cfg(windows)]
-    tokio::spawn(otomachi_engine::pipeline::watch_auto_source(Arc::clone(
-        service,
-    )));
+    tokio::spawn(otomachi_engine::pipeline::watch_followed_source(
+        Arc::clone(service),
+    ));
 }
 
 #[tokio::main]

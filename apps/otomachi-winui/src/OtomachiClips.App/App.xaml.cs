@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using OtomachiClips.App.Controls;
 using OtomachiClips.App.Services;
 using OtomachiClips.App.Shell;
 using OtomachiClips.Core;
@@ -96,10 +97,11 @@ public partial class App : Application
         [
             new("Abrir OtomachiClips", true, Window.ShowAndActivate),
             new("Guardar clip", recording, () => RunTray("guardar", () => Services.SaveReplayAsync("tray"))),
-            new(recording ? "Detener replay" : "Iniciar replay", online, () => RunTray("replay", () => Services.SetReplayAsync(!recording))),
+            new(recording ? "Pausar Instant Replay" : "Activar Instant Replay", online, () => RunTray("replay", () => Services.SetReplayAsync(!recording))),
+            new("Elegir qué grabar…", online, ChooseSourceFromTray),
             TrayItem.Separator,
-            new("Salir (el motor sigue)", true, Quit),
-            new("Detener motor y salir", online, () => RunTray("detener motor", async () =>
+            new("Cerrar (seguir grabando)", true, Quit),
+            new("Dejar de grabar y cerrar", online, () => RunTray("detener motor", async () =>
             {
                 try
                 {
@@ -111,6 +113,12 @@ public partial class App : Application
                 }
             })),
         ];
+    }
+
+    private void ChooseSourceFromTray()
+    {
+        Window.ShowAndActivate();
+        RunTray("elegir qué grabar", () => SourcePickerDialog.ChooseAsync(Window.DialogRoot));
     }
 
     // The engine reports save failures in its status, which raises the notice; here only log.

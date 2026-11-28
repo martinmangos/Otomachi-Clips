@@ -31,44 +31,45 @@ pub fn parse_source(spec: &str) -> Result<CaptureSource, OtomachiError> {
     }
 }
 
-/// Source specs that need the OS to resolve (`process:<exe>`, `auto`); both end
-/// up as `CaptureSource::Application { pid }`.
+/// Source specs that need the OS to resolve: a program (`process:<exe>`), the
+/// game (`auto`) or the main monitor (`primary`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DynamicSource {
     /// Main window of the running process with this executable name.
     Process(String),
     /// Foreground window that covers its whole monitor (the game).
     Auto,
+    /// The monitor Windows has as its main one.
+    Primary,
 }
 
-/// Parses `process:<exe name>` or `auto`; `None` for any other spec.
+/// Parses `process:<exe name>`, `auto` or `primary`; `None` for any other spec.
 #[must_use]
 pub fn parse_dynamic_source(spec: &str) -> Option<DynamicSource> {
     let spec = spec.trim();
     if spec.eq_ignore_ascii_case("auto") {
         return Some(DynamicSource::Auto);
     }
+    if spec.eq_ignore_ascii_case("primary") {
+        return Some(DynamicSource::Primary);
+    }
     let (kind, rest) = spec.split_once(':')?;
     let exe = rest.trim();
     (kind == "process" && !exe.is_empty()).then(|| DynamicSource::Process(exe.to_string()))
 }
 
-pub(super) static ACTIVE_AUTO: std::sync::Mutex<Option<CaptureSource>> =
-    std::sync::Mutex::new(None);
+pub(super) static FOLLOWED: std::sync::Mutex<Option<CaptureSource>> = std::sync::Mutex::new(None);
 
-/// Records what `auto` resolved to when capture last started (`None` for any
-/// other source). The `auto` watcher seeds its current target from it.
-pub fn set_active_auto(source: Option<CaptureSource>) {
-    *ACTIVE_AUTO.lock().unwrap_or_else(|e| e.into_inner()) = source;
+/// Records what a followed spec (`auto` or `primary`) meant when capture last
+/// started (`None` for any other source). The watcher starts from it.
+pub fn set_followed(target: Option<CaptureSource>) {
+    *FOLLOWED.lock().unwrap_or_else(|e| e.into_inner()) = target;
 }
 
-/// Target `auto` is capturing right now, if the active source is `auto`.
+/// What the followed spec is capturing right now, if the source is followed.
 #[must_use]
-pub fn active_auto() -> Option<CaptureSource> {
-    ACTIVE_AUTO
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+pub fn followed_target() -> Option<CaptureSource> {
+    FOLLOWED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Consecutive identical checks before `auto` follows a new target.

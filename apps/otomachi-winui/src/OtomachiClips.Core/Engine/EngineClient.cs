@@ -19,7 +19,7 @@ public class EngineException : Exception
 public sealed class EngineOfflineException : EngineException
 {
     public EngineOfflineException(Exception? inner = null)
-        : base("El motor no está conectado.", inner)
+        : base("La grabación no está disponible.", inner)
     {
     }
 }
@@ -74,6 +74,14 @@ public sealed partial class EngineClient
 
     public Task<CaptureSource[]> GetSourcesAsync() =>
         SendAsync("GetSources", null, "SourcesResponse", EngineJson.Default.CaptureSourceArray, RequestTimeout);
+
+    public Task<SourcePreview> GetSourcePreviewAsync(string sourceId) =>
+        SendAsync(
+            "GetSourcePreview",
+            new JsonObject { ["source_id"] = sourceId },
+            "SourcePreviewResponse",
+            EngineJson.Default.SourcePreview,
+            SlowRequestTimeout);
 
     public Task<EncoderEntry[]> GetEncodersAsync() =>
         SendAsync("GetEncoders", null, "EncodersResponse", EngineJson.Default.EncoderEntryArray, SlowRequestTimeout);

@@ -11,44 +11,80 @@
         <layout:PageColumn>
             <StackPanel Style="{StaticResource PageHeaderStyle}">
                 <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Inicio" />
-                <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="Guarda los últimos segundos de tu partida con un atajo." />
+                <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="Guarda tus mejores momentos con un atajo, sin dejar de jugar." />
             </StackPanel>
 
             <StackPanel x:Name="Problems" Spacing="8" />
 
-            <!-- Status card: 24 px on every side. -->
-            <Grid Margin="0,0,0,16" Padding="23" ColumnSpacing="24" Style="{StaticResource CardStyle}">
+            <!-- What is recorded, seen; 16 px on every side. -->
+            <Grid Margin="0,0,0,16" Padding="15" ColumnSpacing="20" Style="{StaticResource CardStyle}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="9*" MaxWidth="400" />
+                    <ColumnDefinition Width="11*" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Spacing="4">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Ellipse x:Name="StateDot" Width="10" Height="10" VerticalAlignment="Center" Style="{StaticResource DotOffStyle}" />
-                        <TextBlock x:Name="StateTitle" AutomationProperties.LiveSetting="Polite" Style="{StaticResource SubtitleTextBlockStyle}" />
+
+                <!-- 16:9, set from its width. -->
+                <Button
+                    x:Name="PreviewButton"
+                    Padding="0"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    VerticalAlignment="Center"
+                    VerticalContentAlignment="Stretch"
+                    AutomationProperties.Name="Cambiar qué grabar"
+                    BorderThickness="0"
+                    Click="OnChooseSource"
+                    CornerRadius="{ThemeResource OverlayCornerRadius}"
+                    SizeChanged="OnPreviewResized"
+                    ToolTipService.ToolTip="Cambiar qué grabar">
+                    <Grid Background="Black" CornerRadius="{ThemeResource OverlayCornerRadius}">
+                        <FontIcon x:Name="PreviewGlyph" FontSize="32" Foreground="#99FFFFFF" Glyph="&#xE7F4;" />
+                        <Image x:Name="Preview" Stretch="Uniform" />
+                        <Border
+                            Margin="8"
+                            Padding="10,4"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Background="#CC000000"
+                            CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon FontSize="12" Foreground="White" Glyph="&#xE70F;" />
+                                <TextBlock Foreground="White" Style="{StaticResource CaptionTextBlockStyle}" Text="Cambiar" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Button>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="12">
+                    <StackPanel Spacing="2">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Ellipse x:Name="StateDot" Width="10" Height="10" VerticalAlignment="Center" Style="{StaticResource DotOffStyle}" />
+                            <TextBlock x:Name="StateTitle" AutomationProperties.LiveSetting="Polite" Style="{StaticResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock x:Name="SourceTitle" Margin="0,6,0,0" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        <TextBlock x:Name="SourceDetail" Style="{StaticResource CaptionStyle}" />
+                        <TextBlock x:Name="QualityText" Style="{StaticResource CaptionStyle}" />
                     </StackPanel>
-                    <TextBlock x:Name="RecordingText" Style="{StaticResource SecondaryTextStyle}" TextWrapping="WrapWholeWords" />
-                    <TextBlock x:Name="HotkeyText" Style="{StaticResource SecondaryTextStyle}" TextWrapping="WrapWholeWords" />
-                    <StackPanel x:Name="BufferPanel" Margin="0,12,0,0" Spacing="6">
-                        <ProgressBar x:Name="BufferBar" HorizontalAlignment="Stretch" AutomationProperties.Name="Llenado del búfer" Maximum="100" />
+                    <StackPanel x:Name="BufferPanel" Spacing="6">
+                        <ProgressBar x:Name="BufferBar" HorizontalAlignment="Stretch" AutomationProperties.Name="Memoria lista para guardar" Maximum="100" />
                         <TextBlock x:Name="BufferText" Style="{StaticResource CaptionStyle}" />
                     </StackPanel>
+                    <!-- The shortcut as keys; filled from the engine's status. -->
+                    <StackPanel x:Name="HotkeyRow" Orientation="Horizontal" Spacing="4" />
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MaxWidth="176" />
+                            <ColumnDefinition Width="*" MaxWidth="176" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="SaveButton" Height="36" HorizontalAlignment="Stretch" AutomationProperties.Name="Guardar clip" Click="OnSave" IsEnabled="False" Style="{StaticResource AccentButtonStyle}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="14" Glyph="&#xE74E;" />
+                                <TextBlock Text="Guardar clip" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ChooseButton" Grid.Column="1" Height="36" HorizontalAlignment="Stretch" Click="OnChooseSource" Content="Qué grabar…" />
+                    </Grid>
                 </StackPanel>
-                <Button
-                    x:Name="SaveButton"
-                    Grid.Column="1"
-                    Width="176"
-                    Height="40"
-                    VerticalAlignment="Center"
-                    AutomationProperties.Name="Guardar clip"
-                    Click="OnSave"
-                    IsEnabled="False"
-                    Style="{StaticResource AccentButtonStyle}">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontSize="16" Glyph="&#xE74E;" />
-                        <TextBlock Text="Guardar clip" />
-                    </StackPanel>
-                </Button>
             </Grid>
 
             <!-- Recent clips: 16 px inside the card; thumbnails line up with the heading. -->

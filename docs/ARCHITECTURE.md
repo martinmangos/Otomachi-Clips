@@ -44,6 +44,10 @@ La organización en módulos y sus límites de tamaño están en [ADR-032](adr/0
 
 El adaptador del dispositivo de captura (LUID) ordena los MFT. Cada ruta (texturas D3D11, NV12 en RAM y software con permiso) se usa solo si pasa una prueba de arranque. `otomachi-engine --diagnose-encoders` informa de todas las rutas en cualquier equipo.
 
+## Vistas previas de las fuentes (ADR-034)
+
+`GetSources` lista monitores y los programas que muestra Alt+Tab. `GetSourcePreview` devuelve un JPEG en base64: el cuadro vivo de la fuente grabada o una captura de un solo cuadro (`apps/otomachi-engine/src/previews.rs`), sin el bloqueo del servicio.
+
 ## Detección por PC (ADR-033)
 
 El motor se lanza a sí mismo con `--probe-encoders` para medir cada códec fuera del proceso que graba (`apps/otomachi-engine/src/capabilities/`). El resultado se guarda en `encoder-capabilities.json`, guía la escalera (ruta preferida y rutas excluidas) y alimenta `GetEncoders` (`status`, `fps_1080p`).

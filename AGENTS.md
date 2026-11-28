@@ -28,6 +28,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - Desde `apps/otomachi-winui`: `dotnet test --project tests/OtomachiClips.Core.Tests` (41 pruebas; las de contrato usan el motor compilado).
 - Instalador (Native AOT + Velopack): `pwsh -File scripts\build-installer.ps1 -Version X.Y.Z`. Verificar AOT y XAML por el código de salida.
 - Los contratos de abajo (IPC, `clips.db`) también los usa C#: un cambio exige actualizar ambos lados.
+- Textos de la interfaz sin jerga (ADR-034): nada de «motor», «búfer», «bitrate», «códec» ni nombres de encoder fuera de «Información técnica».
 - Comprobaciones a mano pendientes: `docs/winui-verificacion.md`. Aislar pruebas de interfaz con `OTOMACHI_PIPE`, `OTOMACHI_DB` y `OTOMACHI_CONFIG`.
 
 ## Estructura relevante

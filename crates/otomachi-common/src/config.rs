@@ -119,7 +119,8 @@ pub struct EngineConfig {
     /// Performance governor for buffer management. Runtime state: not persisted.
     #[serde(skip, default = "default_performance_governor")]
     pub performance_governor: PerformanceGovernor,
-    /// Capture source spec (`monitor:N`, `auto`, `process:<exe>` or `window:TITLE`),
+    /// Capture source spec (`primary`, `monitor:N`, `auto`, `process:<exe>` or
+    /// `window:TITLE`),
     /// used at startup when no `--source` is given. Dynamic specs are re-resolved
     /// on every (re)start; a pid is never stored.
     pub capture_source_id: String,
@@ -159,7 +160,8 @@ impl Default for EngineConfig {
             quality_preset: "equilibrado".to_string(),
             hotkey_save: "Ctrl+Shift+F9".to_string(),
             performance_governor: default_performance_governor(),
-            capture_source_id: "monitor:0".to_string(),
+            // Whatever Windows has as its main monitor, until the user chooses.
+            capture_source_id: "primary".to_string(),
             system_audio_enabled: true,
             mic_enabled: false,
             mic_device_id: None,

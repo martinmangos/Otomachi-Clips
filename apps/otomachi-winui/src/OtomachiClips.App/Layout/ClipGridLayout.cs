@@ -18,11 +18,11 @@ internal static class ClipGridLayout
     /// <summary>The fixed-height text area under the thumbnail (see <c>ClipCard.xaml</c>).</summary>
     private const double InfoHeight = 60;
 
-    private const double MinCardWidth = 232;
+    private const double ClipCardWidth = 232;
 
     // Native AOT: without the attribute Windows hands back a plain Panel and the cast silently fails.
     [WinRT.DynamicWindowsRuntimeCast(typeof(ItemsWrapGrid))]
-    public static void Attach(GridView grid, Action<int>? columnsChanged = null)
+    public static void Attach(GridView grid, Action<int>? columnsChanged = null, double minCardWidth = ClipCardWidth)
     {
         var columns = 0;
         void Update()
@@ -33,7 +33,7 @@ internal static class ClipGridLayout
                 return;
             }
 
-            var count = Math.Max(1, (int)(usable / (MinCardWidth + Gap)));
+            var count = Math.Max(1, (int)(usable / (minCardWidth + Gap)));
             // A hair under the exact share, so rounding never pushes the last card to a new row.
             var cell = Math.Floor((usable / count) * 100) / 100;
             var card = cell - Gap;

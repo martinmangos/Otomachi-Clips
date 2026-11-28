@@ -58,7 +58,7 @@ async fn set_source_over_pipe_updates_config_and_active_source() {
     });
     let mut client = connect_with_retry(&pipe_name).await;
 
-    // Simulated mode starts on the placeholder `monitor:0`, no frame yet.
+    // Without a choice, the main monitor; no frame yet.
     let active = client
         .request(&get_active_source_request(1))
         .await
@@ -66,7 +66,7 @@ async fn set_source_over_pipe_updates_config_and_active_source() {
     assert_eq!(
         active.message_type,
         MessageType::ActiveSourceResponse {
-            source_id: "monitor:0".to_string(),
+            source_id: "primary".to_string(),
             width: 0,
             height: 0,
         }

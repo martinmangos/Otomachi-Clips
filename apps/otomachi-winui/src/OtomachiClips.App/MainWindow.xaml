@@ -87,7 +87,7 @@
                         Margin="43,0,44,0"
                         VerticalAlignment="Center"
                         Style="{StaticResource CaptionStyle}"
-                        Text="Motor sin conexión" />
+                        Text="Sin conexión" />
                     <Button
                         x:Name="ReconnectButton"
                         Width="32"
@@ -96,7 +96,7 @@
                         Padding="0"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
-                        AutomationProperties.Name="Reconectar con el motor"
+                        AutomationProperties.Name="Reconectar"
                         Click="OnReconnect"
                         ToolTipService.ToolTip="Reconectar">
                         <FontIcon FontSize="14" Glyph="&#xE72C;" />

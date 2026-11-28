@@ -27,18 +27,30 @@ public sealed partial class SettingsPage : Page
     private readonly UpdateCardView _updates;
     private readonly FolderSettings _folder;
     private readonly EngineValuesView _values;
+    private readonly SettingsSections _sections;
+    private readonly SupportSection _support;
+    private readonly EngineEditor _engine;
 
     public SettingsPage()
     {
         // XAML initialization raises change events.
         _rendering.Run(InitializeComponent);
-        _feedback.AddLabels(Content_, ControlsIn);
+        _sections = CreateSections();
+        foreach (var panel in _sections.Panels)
+        {
+            _feedback.AddLabels(panel, ControlsIn);
+        }
+
+        _sections.ShowFirst();
+        _engine = new EngineEditor(Services, _feedback, _rendering);
+        _engine.Watch(QualityChoices, FormatChoices);
         _hotkey = new HotkeyCapture(HotkeyButton, _feedback, () => Monitor.Config?.Hotkey,
             combo => PatchAsync(HotkeyButton, new SettingsPatch { Hotkey = combo }));
         _prefs = new PrefsEditor(Services.Paths.UiPrefsPath, _feedback, RenderPrefs);
         _desktop = CreateDesktopSettings();
         _upload = CreateUploadSettings();
         _values = CreateValuesView();
+        _support = new SupportSection(new SupportControls(EngineStateCard, ShutdownButton, InfoEncoder, InfoFiles), Services);
         _updates = new UpdateCardView(UpdateCard, UpdateButton, Services.Updates);
         _folder = new FolderSettings(FolderChange, _feedback,
             (control, folder) => PatchAsync(control, new SettingsPatch { OutputDir = folder }));
@@ -61,9 +73,14 @@ public sealed partial class SettingsPage : Page
         _feedback, _prefs, () => Services.Uploads.Client);
 
     private EngineValuesView CreateValuesView() => new(
-        new VideoControls(Quality, FpsCard, BitrateCard, Fps, Bitrate, Resolution, Codec, Screen, ShowWindows),
-        new RecordingControls(ReplayToggle, Duration, SystemAudio, Mic, MicDevice, FolderCard),
-        Monitor);
+        new VideoControls(QualityChoices, FpsCard, BitrateCard, Fps, Bitrate, Resolution, FormatChoices),
+        new RecordingControls(ReplayToggle, SourceSetting, Duration, SystemAudio, Mic, MicDevice, FolderCard),
+        Monitor, Services.Pictures);
+
+    private SettingsSections CreateSections() => new(
+        Sections, Scroller,
+        (RecordingTab, RecordingSection), (VideoTab, VideoSection), (SoundTab, SoundSection),
+        (ShareTab, ShareSection), (GeneralTab, GeneralSection));
 
     private static AppServices Services => App.Services;
 
@@ -75,9 +92,7 @@ public sealed partial class SettingsPage : Page
         Monitor.Changed += RenderEngineState;
         Services.Updates.Changed += _updates.Render;
         _updates.Render();
-        InfoPipe.Text = Services.Paths.PipeName;
-        InfoDatabase.Text = Services.Paths.DatabasePath;
-        InfoConfig.Text = Services.Paths.ConfigPath;
+        _support.ShowFiles(Services.Paths);
         _prefs.Render();
         _desktop.RenderAutostart();
         RenderConfig();
@@ -103,8 +118,8 @@ public sealed partial class SettingsPage : Page
 
         Control[] single =
         [
-            ReplayToggle, Duration, HotkeyButton, Quality, Fps, Bitrate, Resolution, Codec, Screen, ShowWindows,
-            SystemAudio, Mic, MicDevice, StartWithWindows, Overlay, SaveSound, UploadHost, UploadKey, UploadAuto, UploadTest, ShutdownButton,
+            ReplayToggle, SourceButton, Duration, HotkeyButton, Fps, Bitrate, Resolution,
+            SystemAudio, Mic, MicDevice, StartWithWindows, Overlay, SaveSound, UploadHost, UploadKey, UploadAuto, UploadTest,
         ];
         return [.. single.Where(control => ReferenceEquals(control, content))];
     }
@@ -114,21 +129,18 @@ public sealed partial class SettingsPage : Page
     private void RenderEngineState()
     {
         var status = Monitor.Status;
-        EngineStateCard.Description = status is null ? "Sin conexión" : Format.StateLabel(status.State);
-        ShutdownButton.IsEnabled = status is not null;
+        _support.Render(status);
         var online = status is not null;
         Control[] engineControls =
         [
-            ReplayToggle, Duration, HotkeyButton, Quality, Fps, Bitrate, Resolution, ShowWindows, SystemAudio, Mic,
-            FolderChange, FolderReset,
+            ReplayToggle, SourceButton, Duration, HotkeyButton, QualityChoices, Fps, Bitrate, Resolution,
+            FormatChoices, SystemAudio, Mic, FolderChange, FolderReset,
         ];
         foreach (var control in engineControls)
         {
             control.IsEnabled = online;
         }
 
-        Codec.IsEnabled = online && Codec.Items.Count > 0;
-        Screen.IsEnabled = online && Screen.Items.Count > 0;
         MicDevice.IsEnabled = online && Mic.IsOn;
     }
 
@@ -155,133 +167,47 @@ public sealed partial class SettingsPage : Page
 
     // ── Engine settings ─────────────────────────────────────────
 
-    /// <summary>Sends one change and then redraws from the engine's values.</summary>
-    private async Task ApplyAsync(Control control, Func<Task> change, string working = "Guardando…")
-    {
-        _feedback.Say(control, working, FeedbackResult.Working);
-        try
-        {
-            await change();
-            _feedback.Say(control, "Guardado", FeedbackResult.Saved);
-        }
-        catch (EngineException e)
-        {
-            _feedback.Say(control, e.Message, FeedbackResult.Error);
-        }
+    private Task PatchAsync(Control control, SettingsPatch patch) => _engine.PatchAsync(control, patch);
 
-        await Monitor.ReloadConfigAsync();
-    }
-
-    private Task PatchAsync(Control control, SettingsPatch patch) =>
-        ApplyAsync(control, async () => Monitor.Apply(await Services.Engine.UpdateSettingsAsync(patch)));
-
-    /// <summary>A change the user made (not one drawn by code), with its patch, if any.</summary>
-    private async Task PatchIfUserAsync(Control control, SettingsPatch? patch)
-    {
-        if (!_rendering.Active && patch is not null)
-        {
-            await PatchAsync(control, patch);
-        }
-    }
-
-    private async void OnReplayToggled(object sender, RoutedEventArgs e)
-    {
-        if (!_rendering.Active)
-        {
-            await ApplyAsync(ReplayToggle, () => Services.SetReplayAsync(ReplayToggle.IsOn));
-        }
-    }
+    private async void OnReplayToggled(object sender, RoutedEventArgs e) => await _engine.ReplayAsync(ReplayToggle);
 
     private async void OnDurationChanged(object sender, SelectionChangedEventArgs e) =>
-        await PatchIfUserAsync(Duration, int.TryParse(ComboOptions.Selected(Duration), out var seconds)
-            ? new SettingsPatch { ReplayDurationSeconds = seconds }
-            : null);
-
-    private async void OnQualityChanged(object sender, SelectionChangedEventArgs e) =>
-        await PatchIfUserAsync(Quality, ComboOptions.Selected(Quality) is { } preset
-            ? new SettingsPatch { QualityPreset = preset }
-            : null);
+        await _engine.NumberAsync(Duration, seconds => new SettingsPatch { ReplayDurationSeconds = seconds });
 
     private async void OnFpsChanged(object sender, SelectionChangedEventArgs e) =>
-        await PatchIfUserAsync(Fps, int.TryParse(ComboOptions.Selected(Fps), out var fps)
-            ? new SettingsPatch { Fps = fps }
-            : null);
+        await _engine.NumberAsync(Fps, fps => new SettingsPatch { Fps = fps });
 
     private async void OnBitrateChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
-        if (_rendering.Active)
+        if (!await _engine.BitrateAsync(Bitrate, args.NewValue))
         {
-            return;
-        }
-
-        if (double.IsNaN(args.NewValue) || args.NewValue < 1)
-        {
-            _feedback.Say(Bitrate, "Mínimo 1 Mbps.", FeedbackResult.Error);
             RenderConfig();
-            return;
         }
-
-        await PatchAsync(Bitrate, new SettingsPatch { BitrateKbps = (int)Math.Round(args.NewValue * 1000) });
     }
 
     private async void OnResolutionChanged(object sender, SelectionChangedEventArgs e) =>
-        await PatchIfUserAsync(Resolution, ComboOptions.Selected(Resolution) is { } resolution
-            ? new SettingsPatch { OutputResolution = resolution }
-            : null);
+        await _engine.TextAsync(Resolution, resolution => new SettingsPatch { OutputResolution = resolution });
 
-    private async void OnCodecChanged(object sender, SelectionChangedEventArgs e) =>
-        await PatchIfUserAsync(Codec, ComboOptions.Selected(Codec) is { } codec
-            ? new SettingsPatch { Codec = codec }
-            : null);
-
-    private async void OnScreenChanged(object sender, SelectionChangedEventArgs e)
+    private async void OnChooseSource(object sender, RoutedEventArgs e)
     {
-        if (!_rendering.Active && ComboOptions.Selected(Screen) is { } source)
+        if (await SourcePickerDialog.ChooseAsync(XamlRoot))
         {
-            await ApplyAsync(Screen, async () => Monitor.Apply(await Services.Engine.SetSourceAsync(source)), "Cambiando pantalla…");
+            RenderConfig();
         }
     }
 
-    private void OnShowWindowsToggled(object sender, RoutedEventArgs e)
-    {
-        if (!_rendering.Active && Monitor.Config is { } config)
-        {
-            _rendering.Run(() => _values.RenderScreens(config));
-        }
-    }
+    private void OnSectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => _sections?.Show();
 
     private async void OnSystemAudioToggled(object sender, RoutedEventArgs e) =>
-        await PatchIfUserAsync(SystemAudio, new SettingsPatch { SystemAudioEnabled = SystemAudio.IsOn });
+        await _engine.PatchIfUserAsync(SystemAudio, new SettingsPatch { SystemAudioEnabled = SystemAudio.IsOn });
 
     private async void OnMicToggled(object sender, RoutedEventArgs e) =>
-        await PatchIfUserAsync(Mic, new SettingsPatch { MicEnabled = Mic.IsOn });
+        await _engine.PatchIfUserAsync(Mic, new SettingsPatch { MicEnabled = Mic.IsOn });
 
     private async void OnMicDeviceChanged(object sender, SelectionChangedEventArgs e) =>
-        await PatchIfUserAsync(MicDevice, ComboOptions.Selected(MicDevice) is { } device
-            ? new SettingsPatch { MicDeviceId = device }
-            : null);
+        await _engine.TextAsync(MicDevice, device => new SettingsPatch { MicDeviceId = device });
 
-    private async void OnShutdown(object sender, RoutedEventArgs e)
-    {
-        var confirmed = await App.Window.ConfirmAsync(
-            "Detener motor",
-            "Se detendrá el motor y dejará de capturar el replay. Podrás volver a iniciarlo con «Reconectar».",
-            "Detener");
-        if (!confirmed)
-        {
-            return;
-        }
-
-        try
-        {
-            await Services.ShutdownEngineAsync();
-            App.Window.ShowToast("Motor detenido");
-        }
-        catch (EngineException ex)
-        {
-            App.Window.ShowToast(ex.Message, InfoBarSeverity.Error);
-        }
-    }
+    private async void OnShutdown(object sender, RoutedEventArgs e) => await _support.ShutdownAsync();
 
     // ── Sections (Pages/Settings) ───────────────────────────────
 

@@ -60,14 +60,33 @@ pub(super) fn monitor_info(handle: isize, id: u32) -> Result<DisplayInfo, Otomac
         .iter()
         .position(|&c| c == 0)
         .unwrap_or(info.szDevice.len());
+    // The rectangle is scaled for processes that are not DPI aware; the display
+    // mode is in the pixels that get captured.
+    let (width, height) = mode_size(&info.szDevice).unwrap_or((
+        (r.right - r.left).max(0) as u32,
+        (r.bottom - r.top).max(0) as u32,
+    ));
     Ok(DisplayInfo {
         id,
         name: String::from_utf16_lossy(&info.szDevice[..len]),
-        width: (r.right - r.left).max(0) as u32,
-        height: (r.bottom - r.top).max(0) as u32,
+        width,
+        height,
         // MONITORINFOF_PRIMARY == 1
         primary: info.monitorInfo.dwFlags & 1 != 0,
     })
+}
+
+/// Pixels of the current mode of the display `device` (NUL-terminated).
+fn mode_size(device: &[u16]) -> Option<(u32, u32)> {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: the device name is NUL-terminated and `mode` has `dmSize` set.
+    let found =
+        unsafe { EnumDisplaySettingsW(PCWSTR(device.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) };
+    let size = (mode.dmPelsWidth, mode.dmPelsHeight);
+    (found.as_bool() && size.0 > 0 && size.1 > 0).then_some(size)
 }
 
 /// Lists connected monitors. `DisplayInfo::id` is the index in this list.
@@ -79,17 +98,17 @@ pub fn enumerate_monitors() -> Result<Vec<DisplayInfo>, OtomachiError> {
         .collect()
 }
 
-fn is_visible(hwnd: HWND) -> bool {
+pub(super) fn is_visible(hwnd: HWND) -> bool {
     // SAFETY: plain query; a stale handle only makes it return false.
     unsafe { IsWindowVisible(hwnd) }.as_bool()
 }
 
-fn is_minimized(hwnd: HWND) -> bool {
+pub(super) fn is_minimized(hwnd: HWND) -> bool {
     // SAFETY: plain query; a stale handle only makes it return false.
     unsafe { IsIconic(hwnd) }.as_bool()
 }
 
-fn window_rect(hwnd: HWND) -> Option<RECT> {
+pub(super) fn window_rect(hwnd: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     // SAFETY: the out-pointer is a valid local; a stale handle only fails.
     unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
@@ -214,6 +233,12 @@ pub(super) fn find_window(name: &str) -> Result<WindowInfo, OtomachiError> {
 
 /// Executable file name (e.g. `game.exe`) of a process, if it can be queried.
 pub fn exe_name_of_pid(pid: u32) -> Option<String> {
+    let path = exe_path_of_pid(pid)?;
+    path.rsplit(['\\', '/']).next().map(str::to_string)
+}
+
+/// Full path of the executable of a process, if it can be queried.
+pub fn exe_path_of_pid(pid: u32) -> Option<String> {
     // SAFETY: opening a process for a limited query has no preconditions.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buf = [0u16; 1024];
@@ -230,8 +255,7 @@ pub fn exe_name_of_pid(pid: u32) -> Option<String> {
     // SAFETY: the handle was opened above and is not used afterwards.
     let _ = unsafe { CloseHandle(process) };
     queried.ok()?;
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    path.rsplit(['\\', '/']).next().map(str::to_string)
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 /// Whether `exe` (a file name, with or without `.exe`, any case) names `candidate`.

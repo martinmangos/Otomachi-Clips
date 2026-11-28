@@ -1,6 +1,6 @@
 # OtomachiClips — Project State
 
-**Última actualización:** 2026-11-27
+**Última actualización:** 2026-11-28
 
 **Plataformas de desarrollo:** Windows 11. Laptop Intel (i5-1335U, Intel UHD, 1920×1200 a 60 Hz, Rust 1.100.0, Visual Studio 2026, SDK 10.0.26100, .NET 10.0.404) y un equipo de escritorio NVIDIA.
 
@@ -19,6 +19,18 @@
 | M8 — Performance Governor | ✅ | Máquina de estados con histéresis. |
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
+
+## 2026-11-28 — Selector visual y menús sin tecnicismos (ADR-034)
+
+- Qué grabar se elige con miniaturas en vivo (Juegos y apps / Pantallas), con sonido y calidad abajo.
+- Inicio muestra lo que se graba, el atajo como teclas y la memoria en segundos. Ajustes se divide en pestañas, con calidad y formato como tarjetas.
+- Textos sin «motor», «búfer», «bitrate» ni nombres de encoder fuera de «Información técnica».
+- Corregido: la resolución de los monitores llegaba escalada (1536×960 en vez de 1920×1200).
+- Por defecto se graba la pantalla principal de Windows (`primary`) y se sigue si cambia; la elección del usuario queda fija. Probado con configuración nueva; **no** se probó cambiando la principal en Windows.
+
+**Verificado:** `cargo test --workspace` 384 pasan, 4 ignorados; fallan los 2 de atajos de siempre y `mic_scale_real` en paralelo (falla igual en el commit anterior y pasa en serie). fmt, Clippy y tamaños en verde. `dotnet test` 49 de 49. App AOT recorrida en el equipo de desarrollo e instalador generado.
+
+**Sin verificar:** tema claro, otras escalas, un juego a pantalla completa exclusiva.
 
 ## 2026-11-27 — Detección por PC (ADR-033)
 

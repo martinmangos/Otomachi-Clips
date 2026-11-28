@@ -32,7 +32,7 @@ cargo build -p otomachi-engine
 dotnet run --project apps/otomachi-winui/src/OtomachiClips.App
 ```
 
-El motor arranca la captura automáticamente. Al cerrar la ventana la app queda en la bandeja; **Salir** deja el motor grabando y **Detener motor y salir** lo para.
+El motor arranca la captura automáticamente. Al cerrar la ventana la app queda en la bandeja; en la bandeja, **Cerrar (seguir grabando)** deja la grabación en segundo plano y **Dejar de grabar y cerrar** la apaga. Qué grabar se elige con miniaturas en vivo desde Inicio, Ajustes o la bandeja ([ADR-034](docs/adr/034-visual-source-picker-and-plain-language.md)).
 
 ## Pruebas
 
@@ -59,7 +59,7 @@ Compila el motor en release, publica el dashboard con Native AOT y empaqueta con
 - **Por usuario:** no pide administrador; se instala en `%LOCALAPPDATA%\OtomachiClips.Desktop`. La configuración (`%APPDATA%\OtomachiClips`) y los clips quedan fuera y sobreviven a desinstalar.
 - **Actualizaciones:** la app busca en los GitHub Releases de este repo, descarga en segundo plano e instala solo al pulsar «Reiniciar y actualizar» en Ajustes. Publicar es manual: subir el contenido de `releases/` a un release. Para probar sin publicar, `OTOMACHI_UPDATE_URL` apunta a una carpeta con otra versión (`-OutputDir`).
 - **Firma:** `-SignParams` pasa los argumentos a signtool. Sin certificado, SmartScreen avisa.
-- **Autoarranque:** interruptor «Iniciar con Windows» en Ajustes.
+- **Autoarranque:** interruptor «Abrir al iniciar Windows» en Ajustes > General.
 
 Detalle en `docs/adr/029-ui-winui3.md`.
 
@@ -69,7 +69,7 @@ Detalle en `docs/adr/029-ui-winui3.md`.
 --pipe <NAME>         Named Pipe name (default: \\.\pipe\otomachi-engine)
 --output-dir <PATH>   Clip library directory (default: %USERPROFILE%\Videos\OtomachiClips)
 --no-autostart        Do not start replay capture on launch
---source <SRC>        Capture source: monitor:N | window:TITLE (default: monitor:0)
+--source <SRC>        Capture source: primary | monitor:N | auto | process:EXE | window:TITLE (default: primary)
 --simulated           Use the simulated packet ticker (no real capture/encode)
 --hotkey <COMBO>      Global save-replay hotkey (default: config)
 --no-hotkey           Do not register the global save-replay hotkey
@@ -100,7 +100,7 @@ target_fps = 60
 target_bitrate_kbps = 16000
 quality_preset = "equilibrado"
 hotkey_save = "Ctrl+Shift+F9"
-capture_source_id = "monitor:0"
+capture_source_id = "primary"
 system_audio_enabled = true
 mic_enabled = false
 output_resolution = "native"
@@ -109,7 +109,7 @@ replay_enabled = true
 
 La duración del replay va hasta 60 s y los fps pueden ser 30, 60 o 120. Presets: `rendimiento` (30 fps, 8 Mbps), `equilibrado` (60, 16), `alta` (60, 30) y `personalizado`.
 
-El códec (`video_codec = "h264" | "hevc" | "av1"`) se elige en Ajustes; se ofrecen los que funcionan por hardware en el PC, con aviso en los lentos. Los clips HEVC/AV1 necesitan las extensiones de vídeo de Microsoft Store para reproducirse (ADR-021).
+El códec (`video_codec = "h264" | "hevc" | "av1"`) se elige en Ajustes > Video como «Formato del video»; se ofrecen los que funcionan por hardware en el PC, con aviso en los lentos. Los clips HEVC/AV1 necesitan las extensiones de vídeo de Microsoft Store para reproducirse (ADR-021).
 
 ## Compatibilidad con cada PC
 

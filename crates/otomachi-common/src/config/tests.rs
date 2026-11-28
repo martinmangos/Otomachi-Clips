@@ -24,7 +24,13 @@ fn source_spec_roundtrips_as_plain_string() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     // New dynamic specs plus the values older versions wrote.
-    for spec in ["auto", "process:My Game.exe", "monitor:1", "window:131350"] {
+    for spec in [
+        "primary",
+        "auto",
+        "process:My Game.exe",
+        "monitor:1",
+        "window:131350",
+    ] {
         let config = EngineConfig {
             capture_source_id: spec.to_string(),
             ..EngineConfig::default()
@@ -74,7 +80,7 @@ fn saved_file_is_readable_toml_with_header() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("# OtomachiClips engine configuration."));
     assert!(text.contains("target_fps = 60"));
-    assert!(text.contains("capture_source_id = \"monitor:0\""));
+    assert!(text.contains("capture_source_id = \"primary\""));
     // Unset optional path is omitted rather than written as an empty value.
     assert!(!text.contains("output_dir"));
     assert!(toml::from_str::<toml::Table>(&text).is_ok());
@@ -102,7 +108,7 @@ fn missing_fields_take_defaults() {
         config.replay_duration_seconds,
         defaults.replay_duration_seconds
     );
-    assert_eq!(config.capture_source_id, "monitor:0");
+    assert_eq!(config.capture_source_id, "primary");
     assert!(config.system_audio_enabled);
     assert!(!config.mic_enabled);
     assert_eq!(config.mic_device_id, None);

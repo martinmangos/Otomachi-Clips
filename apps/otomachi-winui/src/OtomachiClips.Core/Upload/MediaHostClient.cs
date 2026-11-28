@@ -79,7 +79,7 @@ public sealed class MediaHostClient : IDisposable
         var trimmed = host.Trim().TrimEnd('/');
         return trimmed.StartsWith("https://", StringComparison.Ordinal) || trimmed.StartsWith("http://", StringComparison.Ordinal)
             ? trimmed
-            : throw new UploadException("El host debe empezar por https://");
+            : throw new UploadException("La dirección del servidor debe empezar por https://");
     }
 
     /// <summary>"Probar conexión": returns <c>user · link base</c>.</summary>

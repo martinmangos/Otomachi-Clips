@@ -8,6 +8,9 @@ public static class Format
 {
     public const string AutoSourceId = "auto";
 
+    /// <summary>The main monitor, followed if Windows gets another one.</summary>
+    public const string PrimarySourceId = "primary";
+
     private static readonly CultureInfo Spanish = CultureInfo.GetCultureInfo("es-ES");
 
     /// <summary>30 → "30 s", 120 → "2 min", 90 → "1 min 30 s".</summary>
@@ -67,11 +70,11 @@ public static class Format
 
     public static string StateLabel(string state) => state switch
     {
-        "Capturing" => "Capturando",
-        "Ready" => "Listo",
-        "Recovering" => "Recuperando la captura…",
-        "Failed" => "Error",
-        "Stopped" => "Detenido",
+        "Capturing" => "Grabando",
+        "Ready" => "En pausa",
+        "Recovering" => "Recuperando la grabación…",
+        "Failed" => "Con un error",
+        "Stopped" => "Detenida",
         _ => state,
     };
 
@@ -96,48 +99,12 @@ public static class Format
         _ => null,
     };
 
-    public static string SourceName(string? id, IReadOnlyList<CaptureSource> sources)
-    {
-        if (id == AutoSourceId)
-        {
-            return "Juego automático";
-        }
-
-        if (sources.FirstOrDefault(s => s.Id == id) is { Name.Length: > 0 } source)
-        {
-            return source.Name;
-        }
-
-        if (id is not null && id.StartsWith("process:", StringComparison.Ordinal))
-        {
-            return $"Ventana: {id[8..]} (cerrada)";
-        }
-
-        return id ?? "";
-    }
-
-    /// <summary>"Pantalla 1, 1920×1080 60 fps, HEVC (NVIDIA HEVC Encoder MFT)".</summary>
-    public static string RecordingSummary(EngineStatus status, ActiveSource? active, EngineConfig? config, IReadOnlyList<CaptureSource> sources)
-    {
-        var sourceId = active?.SourceId is { Length: > 0 } id ? id : config?.CaptureSourceId;
-        var name = SourceName(sourceId, sources);
-        var size = active is { Width: > 0, Height: > 0 } ? $"{active.Width}×{active.Height} " : "";
-        var parts = new List<string> { name.Length > 0 ? name : "pantalla", $"{size}{status.Fps} fps" };
-        if (status.Codec is { Length: > 0 } codec)
-        {
-            var label = CodecShortName(codec);
-            parts.Add(status.Encoder is { Length: > 0 } encoder ? $"{label} ({EncoderName(encoder)})" : label);
-        }
-
-        return string.Join(", ", parts);
-    }
-
     /// <summary>What the dashboard must warn about. A null status means the engine is offline.</summary>
     public static IReadOnlyList<(bool IsError, string Text)> Problems(EngineStatus? status)
     {
         if (status is null)
         {
-            return [(true, "No hay conexión con el motor. Pulsa «Reconectar» o vuelve a abrir OtomachiClips.")];
+            return [(true, "La grabación no está disponible. Pulsa «Reconectar» o vuelve a abrir OtomachiClips.")];
         }
 
         var problems = new List<(bool, string)>();

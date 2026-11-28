@@ -14,6 +14,7 @@ public sealed class AppServices : IDisposable
         Paths = AppPaths.FromEnvironment();
         Engine = new EngineClient(Paths.PipeName);
         Monitor = new EngineMonitor(Engine, dispatcher);
+        Pictures = new SourcePictures(Engine);
         Clips = new ClipStore(Paths, Monitor);
         Notifier = new Notifier(Paths);
         Uploads = new Uploads(Paths, Clips, Notifier, dispatcher);
@@ -38,6 +39,8 @@ public sealed class AppServices : IDisposable
     public EngineClient Engine { get; }
 
     public EngineMonitor Monitor { get; }
+
+    public SourcePictures Pictures { get; }
 
     public ClipStore Clips { get; }
 

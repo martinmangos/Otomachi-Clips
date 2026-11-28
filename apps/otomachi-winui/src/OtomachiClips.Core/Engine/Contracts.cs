@@ -63,8 +63,23 @@ public sealed record SettingsPatch
     public string? Codec { get; init; }
 }
 
-/// <summary><paramref name="Kind"/> is <c>Monitor</c>, <c>Window</c> or <c>Application</c>.</summary>
-public sealed record CaptureSource(string Id, string Name, string Kind, int[]? Resolution);
+/// <summary>
+/// Something that can be recorded. <paramref name="Kind"/> is <c>Monitor</c>, <c>Window</c> or
+/// <c>Application</c>; <paramref name="Name"/> is "Pantalla N" or the window title.
+/// </summary>
+public sealed record CaptureSource(
+    string Id,
+    string Name,
+    string Kind,
+    int[]? Resolution,
+    bool Primary = false,
+    string? Model = null,
+    bool Internal = false,
+    string? AppPath = null,
+    bool Minimized = false);
+
+/// <summary>A base64 JPEG of a source; null when it cannot be pictured.</summary>
+public sealed record SourcePreview(string SourceId, string? JpegBase64);
 
 /// <summary>
 /// <paramref name="Status"/> is <c>untested</c>, <c>testing</c>, <c>ready</c>, <c>slow</c> or
@@ -93,6 +108,7 @@ public sealed record ErrorBody(string Message);
 [JsonSerializable(typeof(EngineConfig))]
 [JsonSerializable(typeof(SettingsPatch))]
 [JsonSerializable(typeof(CaptureSource[]))]
+[JsonSerializable(typeof(SourcePreview))]
 [JsonSerializable(typeof(EncoderEntry[]))]
 [JsonSerializable(typeof(AudioDevice[]))]
 [JsonSerializable(typeof(SavedReplay))]

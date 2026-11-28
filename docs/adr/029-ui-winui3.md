@@ -93,7 +93,9 @@ La marca vive en el panel lateral, no en la barra de título.
 | Cabecera de página | 28 px arriba y 24 px abajo en todas, para que el título no salte |
 | Rejilla de clips | `ClipGridLayout`: las tarjetas llenan la fila exacta, separadas 12 px |
 | Estados de la rejilla | Resaltado y foco sobre el borde de la tarjeta (sin márgenes ni foco hacia fuera) |
-| Ajustes | Todo control a la derecha mide 280 px; los interruptores no llevan texto al lado |
+| Ajustes | Pestañas (`SelectorBar`); todo control a la derecha mide 280 px; los interruptores no llevan texto al lado |
+| Tarjetas de opción | `ChoiceList`: 12 px arriba y abajo del texto, 4 px entre tarjetas |
+| Selector de fuentes | Tarjetas como las de clips (16:9 + 60 px), mínimo 204 px: 3 columnas ([ADR-034](034-visual-source-picker-and-plain-language.md)) |
 
 Se verificó midiendo rectángulos por UI Automation a 100 % de escala, en 1200×780, en el mínimo
 (760×560) y maximizada. **No** se verificó en otras escalas de pantalla ni en tema claro.

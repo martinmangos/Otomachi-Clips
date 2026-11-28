@@ -147,13 +147,10 @@ impl<'a> VideoLoop<'a> {
         let Some(rate) = self.sustained.observe(Instant::now(), encoded) else {
             return Flow::Continue;
         };
-        let message = crate::pipeline::slow_encoder_message(
-            enc.backend_name(),
-            self.config.codec,
-            self.config.fps,
-            rate,
-        );
-        warn!(fps = self.config.fps, measured = rate, "{message}");
+        let message =
+            crate::pipeline::slow_encoder_message(self.config.codec, self.config.fps, rate);
+        let backend = enc.backend_name();
+        warn!(%backend, fps = self.config.fps, measured = rate, "{message}");
         if send(self.tx, PipelineEvent::Warning(message), self.stop) {
             Flow::Continue
         } else {

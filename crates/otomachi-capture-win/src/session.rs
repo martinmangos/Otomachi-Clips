@@ -81,7 +81,7 @@ impl WgcCapture {
         session
             .StartCapture()
             .map_err(|e| cap_err("StartCapture", e))?;
-        info!(
+        debug!(
             "WGC started: {}x{} source={}",
             pool_size.Width,
             pool_size.Height,

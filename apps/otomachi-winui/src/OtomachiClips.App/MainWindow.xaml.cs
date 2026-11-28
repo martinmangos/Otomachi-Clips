@@ -159,7 +159,7 @@ public sealed partial class MainWindow : Window
         var online = App.Services.Monitor.Online;
         StatusDot.Set(EngineDot, online ? DotState.On : DotState.Off);
 
-        EngineText.Text = online ? "Motor conectado" : "Motor sin conexión";
+        EngineText.Text = online ? "Todo listo" : "Sin conexión";
         ReconnectButton.Visibility = online || Compact ? Visibility.Collapsed : Visibility.Visible;
         ToolTipService.SetToolTip(EngineCard, EngineText.Text);
     }

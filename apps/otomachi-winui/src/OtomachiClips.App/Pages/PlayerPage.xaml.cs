@@ -92,7 +92,7 @@ public sealed partial class PlayerPage : Page
 
         if (!file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
         {
-            ShowMessage("Este clip no tiene MP4 (modo simulado del motor) y no se puede reproducir.");
+            ShowMessage("Este clip es de prueba y no tiene video.");
             return;
         }
 

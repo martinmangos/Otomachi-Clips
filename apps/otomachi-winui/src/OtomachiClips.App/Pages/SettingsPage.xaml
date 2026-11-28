@@ -3,128 +3,135 @@
     x:Class="OtomachiClips.App.Pages.SettingsPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:OtomachiClips.App.Controls"
     xmlns:layout="using:OtomachiClips.App.Layout"
-    xmlns:toolkit="using:CommunityToolkit.WinUI.Controls">
+    xmlns:toolkit="using:CommunityToolkit.WinUI.Controls"
+    NavigationCacheMode="Enabled">
 
-    <ScrollViewer>
+    <ScrollViewer x:Name="Scroller">
         <layout:PageColumn>
             <StackPanel Style="{StaticResource PageHeaderStyle}">
                 <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Ajustes" />
-                <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="Los cambios se aplican al instante." />
+                <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="Los cambios se guardan solos." />
             </StackPanel>
 
-        <StackPanel x:Name="Content_" Margin="0,-24,0,40" Spacing="4">
+            <!-- The icon of the first tab lines up with the cards' edge. -->
+            <SelectorBar x:Name="Sections" Margin="-12,-12,0,8" SelectionChanged="OnSectionChanged">
+                <SelectorBarItem x:Name="RecordingTab" Text="Grabación" />
+                <SelectorBarItem x:Name="VideoTab" Text="Video" />
+                <SelectorBarItem x:Name="SoundTab" Text="Sonido" />
+                <SelectorBarItem x:Name="ShareTab" Text="Compartir" />
+                <SelectorBarItem x:Name="GeneralTab" Text="General" />
+            </SelectorBar>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Instant Replay" />
-            <toolkit:SettingsCard Description="Mantiene en memoria los últimos segundos de juego." Header="Instant Replay">
-                <ToggleSwitch x:Name="ReplayToggle" AutomationProperties.Name="Instant Replay" Toggled="OnReplayToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Duración del replay">
-                <ComboBox x:Name="Duration" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Duración del replay" SelectionChanged="OnDurationChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Pulsa el botón y después la combinación (con Ctrl, Alt, Mayús o Win). Esc cancela." Header="Atajo para guardar">
-                <Button x:Name="HotkeyButton" Width="{StaticResource SettingControlWidth}" Click="OnHotkeyClicked" LostFocus="OnHotkeyLostFocus" PreviewKeyDown="OnHotkeyKeyDown" />
-            </toolkit:SettingsCard>
+            <StackPanel x:Name="RecordingSection" Margin="0,0,0,40" Spacing="4">
+                <toolkit:SettingsCard Description="Guarda en memoria lo último que pasa, listo para convertirlo en clip." Header="Instant Replay">
+                    <ToggleSwitch x:Name="ReplayToggle" AutomationProperties.Name="Instant Replay" Toggled="OnReplayToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard x:Name="SourceSetting" Header="Qué se graba">
+                    <Button x:Name="SourceButton" Width="{StaticResource SettingControlWidth}" Click="OnChooseSource" Content="Elegir qué grabar…" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Description="Lo que se guarda al pulsar el atajo." Header="Cuánto guardar">
+                    <ComboBox x:Name="Duration" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Cuánto guardar" SelectionChanged="OnDurationChanged" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Description="Haz clic y pulsa las teclas nuevas, con Ctrl, Alt, Mayús o Windows. Esc cancela." Header="Atajo para guardar">
+                    <Button x:Name="HotkeyButton" Width="{StaticResource SettingControlWidth}" Click="OnHotkeyClicked" LostFocus="OnHotkeyLostFocus" PreviewKeyDown="OnHotkeyKeyDown" />
+                </toolkit:SettingsCard>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Vídeo" />
-            <toolkit:SettingsCard Header="Calidad">
-                <ComboBox x:Name="Quality" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Calidad" SelectionChanged="OnQualityChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard x:Name="FpsCard" Header="FPS">
-                <ComboBox x:Name="Fps" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="FPS" SelectionChanged="OnFpsChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard x:Name="BitrateCard" Header="Bitrate (Mbps)">
-                <NumberBox x:Name="Bitrate" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Bitrate en Mbps" Maximum="100" Minimum="1" SpinButtonPlacementMode="Inline" ValueChanged="OnBitrateChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Resolución">
-                <ComboBox x:Name="Resolution" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Resolución" SelectionChanged="OnResolutionChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Los que funcionan por hardware en este equipo. HEVC y AV1 piden una extensión de Microsoft Store." Header="Códec">
-                <ComboBox x:Name="Codec" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Códec" SelectionChanged="OnCodecChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Pantalla">
-                <ComboBox x:Name="Screen" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Pantalla" SelectionChanged="OnScreenChanged" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Capturar una sola ventana en vez de la pantalla." Header="Avanzado: mostrar ventanas">
-                <ToggleSwitch x:Name="ShowWindows" AutomationProperties.Name="Mostrar ventanas" Toggled="OnShowWindowsToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
+                <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Al guardar un clip" />
+                <toolkit:SettingsCard Description="Arriba a la derecha. En algunos juegos a pantalla completa puede no verse." Header="Mostrar un aviso">
+                    <ToggleSwitch x:Name="Overlay" AutomationProperties.Name="Mostrar un aviso" Toggled="OnDesktopPrefsToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Header="Reproducir un sonido">
+                    <ToggleSwitch x:Name="SaveSound" AutomationProperties.Name="Reproducir un sonido" Toggled="OnDesktopPrefsToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard x:Name="VolumeCard" Header="Volumen del sonido">
+                    <StackPanel x:Name="VolumeRow" Orientation="Horizontal" Spacing="12">
+                        <Slider x:Name="Volume" Width="188" VerticalAlignment="Center" AutomationProperties.Name="Volumen del sonido" Maximum="100" Minimum="0" StepFrequency="5" ValueChanged="OnVolumeChanged" />
+                        <Button x:Name="SoundTest" Width="80" Click="OnSoundTest" Content="Probar" />
+                    </StackPanel>
+                </toolkit:SettingsCard>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Audio" />
-            <toolkit:SettingsCard Header="Audio del sistema">
-                <ToggleSwitch x:Name="SystemAudio" AutomationProperties.Name="Audio del sistema" Toggled="OnSystemAudioToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Micrófono">
-                <ToggleSwitch x:Name="Mic" AutomationProperties.Name="Micrófono" Toggled="OnMicToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Dispositivo de micrófono">
-                <ComboBox x:Name="MicDevice" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Dispositivo de micrófono" SelectionChanged="OnMicDeviceChanged" />
-            </toolkit:SettingsCard>
+                <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Tus clips" />
+                <toolkit:SettingsCard x:Name="FolderCard" Header="Dónde se guardan">
+                    <StackPanel x:Name="FolderButtons" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="FolderChange" Click="OnChangeFolder" Content="Cambiar…" />
+                        <Button x:Name="FolderReset" Click="OnResetFolder" Content="Restablecer" />
+                        <Button Click="OnOpenFolder" Content="Abrir carpeta" />
+                    </StackPanel>
+                </toolkit:SettingsCard>
+            </StackPanel>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Clips" />
-            <toolkit:SettingsCard x:Name="FolderCard" Header="Carpeta de clips">
-                <StackPanel x:Name="FolderButtons" Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="FolderChange" Click="OnChangeFolder" Content="Cambiar…" />
-                    <Button x:Name="FolderReset" Click="OnResetFolder" Content="Restablecer" />
-                    <Button Click="OnOpenFolder" Content="Abrir carpeta" />
-                </StackPanel>
-            </toolkit:SettingsCard>
+            <StackPanel x:Name="VideoSection" Margin="0,0,0,40" Spacing="4" Visibility="Collapsed">
+                <TextBlock Margin="0,0,0,4" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Calidad" />
+                <controls:ChoiceList x:Name="QualityChoices" />
+                <toolkit:SettingsCard x:Name="FpsCard" Description="Más cuadros se ven más fluidos y exigen más a tu equipo." Header="Cuadros por segundo (FPS)">
+                    <ComboBox x:Name="Fps" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Cuadros por segundo" SelectionChanged="OnFpsChanged" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard x:Name="BitrateCard" Description="En Mbps. Más alto se ve mejor y ocupa más." Header="Nitidez">
+                    <NumberBox x:Name="Bitrate" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Nitidez en Mbps" Maximum="100" Minimum="1" SpinButtonPlacementMode="Inline" ValueChanged="OnBitrateChanged" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Header="Tamaño de la imagen">
+                    <ComboBox x:Name="Resolution" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Tamaño de la imagen" SelectionChanged="OnResolutionChanged" />
+                </toolkit:SettingsCard>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="General" />
-            <toolkit:SettingsCard Description="Se abre en la bandeja, sin ventana." Header="Iniciar con Windows">
-                <ToggleSwitch x:Name="StartWithWindows" AutomationProperties.Name="Iniciar con Windows" Toggled="OnAutostartToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Aparece arriba a la derecha; en juegos a pantalla completa exclusiva puede no verse." Header="Mostrar aviso al guardar">
-                <ToggleSwitch x:Name="Overlay" AutomationProperties.Name="Mostrar aviso al guardar" Toggled="OnDesktopPrefsToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Sonido al guardar">
-                <ToggleSwitch x:Name="SaveSound" AutomationProperties.Name="Sonido al guardar" Toggled="OnDesktopPrefsToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard x:Name="VolumeCard" Description="Voces al guardar (carpeta sounds)." Header="Volumen del sonido">
-                <StackPanel x:Name="VolumeRow" Orientation="Horizontal" Spacing="12">
-                    <Slider x:Name="Volume" Width="188" VerticalAlignment="Center" AutomationProperties.Name="Volumen del sonido" Maximum="100" Minimum="0" StepFrequency="5" ValueChanged="OnVolumeChanged" />
-                    <Button x:Name="SoundTest" Width="80" Click="OnSoundTest" Content="Probar" />
-                </StackPanel>
-            </toolkit:SettingsCard>
+                <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Formato del video" />
+                <controls:ChoiceList x:Name="FormatChoices" />
+            </StackPanel>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Subida" />
-            <toolkit:SettingsCard Description="Tu Media Host, p. ej. https://tu-host.example" Header="Host">
-                <TextBox x:Name="UploadHost" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Host de subida" IsSpellCheckEnabled="False" LostFocus="OnUploadTextCommitted" PlaceholderText="https://tu-host.example" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Se guarda solo en este equipo." Header="Clave de API">
-                <PasswordBox x:Name="UploadKey" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Clave de API" LostFocus="OnUploadTextCommitted" PasswordRevealMode="Hidden" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Description="Sube cada clip al guardarlo y copia el enlace." Header="Subir automáticamente">
-                <ToggleSwitch x:Name="UploadAuto" AutomationProperties.Name="Subir automáticamente" Toggled="OnUploadAutoToggled" MinWidth="0" OffContent="" OnContent="" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Conexión">
-                <Button x:Name="UploadTest" Width="{StaticResource SettingControlWidth}" Click="OnUploadTest" Content="Probar conexión" />
-            </toolkit:SettingsCard>
+            <StackPanel x:Name="SoundSection" Margin="0,0,0,40" Spacing="4" Visibility="Collapsed">
+                <toolkit:SettingsCard Description="El del juego, la música y las llamadas." Header="Sonido del PC">
+                    <ToggleSwitch x:Name="SystemAudio" AutomationProperties.Name="Sonido del PC" Toggled="OnSystemAudioToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Header="Mi voz (micrófono)">
+                    <ToggleSwitch x:Name="Mic" AutomationProperties.Name="Micrófono" Toggled="OnMicToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Header="Qué micrófono">
+                    <ComboBox x:Name="MicDevice" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Qué micrófono" SelectionChanged="OnMicDeviceChanged" />
+                </toolkit:SettingsCard>
+            </StackPanel>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Actualizaciones" />
-            <toolkit:SettingsCard x:Name="UpdateCard" Header="Versión">
-                <Button x:Name="UpdateButton" Width="{StaticResource SettingControlWidth}" Click="OnUpdateClicked" Content="Buscar actualizaciones" />
-            </toolkit:SettingsCard>
+            <StackPanel x:Name="ShareSection" Margin="0,0,0,40" Spacing="4" Visibility="Collapsed">
+                <TextBlock Margin="0,0,0,8" Style="{StaticResource SecondaryTextStyle}" Text="Sube tus clips a tu servidor y compártelos con un enlace." TextWrapping="WrapWholeWords" />
+                <toolkit:SettingsCard Description="La dirección de tu servidor, que empieza por https://" Header="Servidor">
+                    <TextBox x:Name="UploadHost" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Servidor" IsSpellCheckEnabled="False" LostFocus="OnUploadTextCommitted" PlaceholderText="https://tu-servidor.example" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Description="Solo se guarda en este equipo." Header="Clave de acceso">
+                    <PasswordBox x:Name="UploadKey" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Clave de acceso" LostFocus="OnUploadTextCommitted" PasswordRevealMode="Hidden" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Description="Y copia el enlace para pegarlo donde quieras." Header="Subir cada clip al guardarlo">
+                    <ToggleSwitch x:Name="UploadAuto" AutomationProperties.Name="Subir cada clip al guardarlo" Toggled="OnUploadAutoToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard Header="Comprobar que funciona">
+                    <Button x:Name="UploadTest" Width="{StaticResource SettingControlWidth}" Click="OnUploadTest" Content="Probar conexión" />
+                </toolkit:SettingsCard>
+            </StackPanel>
 
-            <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Motor" />
-            <toolkit:SettingsCard x:Name="EngineStateCard" Header="Motor de captura">
-                <Button x:Name="ShutdownButton" Width="{StaticResource SettingControlWidth}" Click="OnShutdown" Content="Detener motor" IsEnabled="False" />
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Conexión">
-                <toolkit:SettingsCard.Description>
-                    <TextBlock x:Name="InfoPipe" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
-                </toolkit:SettingsCard.Description>
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Biblioteca">
-                <toolkit:SettingsCard.Description>
-                    <TextBlock x:Name="InfoDatabase" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
-                </toolkit:SettingsCard.Description>
-            </toolkit:SettingsCard>
-            <toolkit:SettingsCard Header="Configuración">
-                <toolkit:SettingsCard.Description>
-                    <TextBlock x:Name="InfoConfig" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
-                </toolkit:SettingsCard.Description>
-            </toolkit:SettingsCard>
-        </StackPanel>
+            <StackPanel x:Name="GeneralSection" Margin="0,0,0,40" Spacing="4" Visibility="Collapsed">
+                <toolkit:SettingsCard Description="Empieza a grabar en segundo plano, sin abrir la ventana." Header="Abrir al iniciar Windows">
+                    <ToggleSwitch x:Name="StartWithWindows" AutomationProperties.Name="Abrir al iniciar Windows" Toggled="OnAutostartToggled" MinWidth="0" OffContent="" OnContent="" />
+                </toolkit:SettingsCard>
+                <toolkit:SettingsCard x:Name="UpdateCard" Header="Versión">
+                    <Button x:Name="UpdateButton" Width="{StaticResource SettingControlWidth}" Click="OnUpdateClicked" Content="Buscar actualizaciones" />
+                </toolkit:SettingsCard>
+
+                <!-- For support: nothing here is needed to use the app. -->
+                <toolkit:SettingsExpander Margin="0,24,0,0" Description="Solo hace falta si algo falla." Header="Información técnica">
+                    <toolkit:SettingsExpander.Items>
+                        <toolkit:SettingsCard x:Name="EngineStateCard" Header="Grabación en segundo plano">
+                            <Button x:Name="ShutdownButton" Click="OnShutdown" Content="Apagar" IsEnabled="False" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard Header="Codificador en uso">
+                            <TextBlock x:Name="InfoEncoder" Style="{StaticResource CaptionStyle}" MaxWidth="360" />
+                        </toolkit:SettingsCard>
+                        <toolkit:SettingsCard Header="Archivos">
+                            <toolkit:SettingsCard.Description>
+                                <TextBlock x:Name="InfoFiles" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                            </toolkit:SettingsCard.Description>
+                        </toolkit:SettingsCard>
+                    </toolkit:SettingsExpander.Items>
+                </toolkit:SettingsExpander>
+            </StackPanel>
         </layout:PageColumn>
     </ScrollViewer>
 </Page>

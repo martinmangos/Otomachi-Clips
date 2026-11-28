@@ -23,16 +23,22 @@ pub fn thumbnail_path(clip: &Path) -> PathBuf {
     clip.with_extension("jpg")
 }
 
-/// Downscales a BGRA frame to [`THUMB_WIDTH`] wide by averaging a 3x3 grid of
-/// samples per output pixel. Cheap: ~0.5M reads, run about once per 2 s.
+/// Downscales a BGRA frame to [`THUMB_WIDTH`] wide. Run about once per 2 s.
 /// Returns `None` when the buffer does not match `width * height * 4`.
 #[must_use]
 pub fn downscale_bgra(data: &[u8], width: u32, height: u32) -> Option<Thumbnail> {
+    downscale_to(data, width, height, THUMB_WIDTH)
+}
+
+/// Downscales a BGRA frame to `target_width` (never upscaled) by averaging a
+/// 3x3 grid of samples per output pixel. Cheap: about nine reads per pixel out.
+#[must_use]
+pub fn downscale_to(data: &[u8], width: u32, height: u32, target_width: u32) -> Option<Thumbnail> {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 || data.len() < w * h * 4 {
         return None;
     }
-    let tw = (THUMB_WIDTH as usize).min(w);
+    let tw = (target_width as usize).min(w);
     let th = (h * tw / w).max(1);
     let mut bgr = Vec::with_capacity(tw * th * 3);
     for (ty, tx) in (0..th).flat_map(|ty| (0..tw).map(move |tx| (ty, tx))) {
@@ -74,6 +80,15 @@ pub fn write_thumbnail(path: &Path, thumb: &Thumbnail) -> Result<(), OtomachiErr
 mod wic;
 #[cfg(windows)]
 use wic::encode_jpeg;
+#[cfg(windows)]
+pub use wic::jpeg_bytes;
+
+#[cfg(not(windows))]
+/// # Errors
+/// Always: JPEG needs the Windows Imaging Component.
+pub fn jpeg_bytes(_thumb: &Thumbnail) -> Result<Vec<u8>, OtomachiError> {
+    Err(OtomachiError::Media("thumbnails need Windows (WIC)".into()))
+}
 
 #[cfg(not(windows))]
 fn encode_jpeg(_path: &Path, _thumb: &Thumbnail) -> Result<(), OtomachiError> {
@@ -115,6 +130,16 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..3], [0xFF, 0xD8, 0xFF], "JPEG SOI");
         assert!(!dir.path().join("x.jpg.part").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encodes_a_jpeg_in_memory_at_the_asked_width() {
+        let t = downscale_to(&vec![90u8; 1280 * 720 * 4], 1280, 720, 480).unwrap();
+        assert_eq!((t.width, t.height), (480, 270));
+        let bytes = jpeg_bytes(&t).unwrap();
+        assert_eq!(&bytes[..3], [0xFF, 0xD8, 0xFF], "JPEG SOI");
+        assert_eq!(&bytes[bytes.len() - 2..], [0xFF, 0xD9], "JPEG EOI");
     }
 
     #[test]

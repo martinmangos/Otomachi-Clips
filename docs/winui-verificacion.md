@@ -15,14 +15,15 @@ que hay que mirar o escuchar en la app en ejecución. Para aislar las pruebas us
 - [ ] Reproductor: `.clip` sin MP4, fichero dañado, falta la extensión HEVC/AV1
 
 ## Ajustes
-- [ ] Instant Replay, FPS, bitrate, resolución y códec desde la pantalla
+- [ ] Instant Replay, FPS, nitidez, tamaño de imagen y formato desde la pantalla
 - [ ] Error del motor junto al control y vuelta al valor real
-- [ ] Ventanas, audio del sistema, micrófono y lista de dispositivos
+- [ ] Selector: ventana minimizada, ventana que se cierra con el selector abierto, doble clic y «Elegir qué grabar…» de la bandeja
+- [ ] Sonido del PC, micrófono y lista de dispositivos
 - [ ] Carpeta de clips: aplicar, restablecer, abrir
 - [ ] «Iniciar con Windows»: que arranque tras reiniciar sesión (escribir y quitar el valor ya se probó)
 - [ ] Interruptores y volumen de aviso y sonido
 - [ ] Subida: editar los campos y «Probar conexión»
-- [ ] Datos del motor y «Detener motor» con confirmación
+- [ ] Información técnica y «Apagar» con confirmación
 
 ## Sistema
 - [ ] Bandeja: ejecutar cada entrada y clic izquierdo

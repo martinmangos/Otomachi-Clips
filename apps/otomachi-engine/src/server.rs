@@ -131,6 +131,21 @@ fn settings_error_message(err: &OtomachiError) -> String {
     }
 }
 
+/// Answers `request`. A preview captures outside the service lock; everything
+/// else runs under it.
+async fn respond(service: &Arc<Mutex<EngineService>>, request: IpcMessage) -> IpcMessage {
+    if let MessageType::GetSourcePreview { source_id } = &request.message_type {
+        let jpeg_base64 = crate::previews::preview(service, source_id).await;
+        let response = MessageType::SourcePreviewResponse {
+            source_id: source_id.clone(),
+            jpeg_base64,
+        };
+        return IpcMessage::response(request.sequence_id, response, String::new());
+    }
+    let mut guard = service.lock().await;
+    handle_message(&mut guard, request).await
+}
+
 async fn serve_connection(
     mut connection: Connection<NamedPipeServer>,
     service: Arc<Mutex<EngineService>>,
@@ -147,10 +162,7 @@ async fn serve_connection(
         };
 
         let is_shutdown = request.message_type == MessageType::ShutdownEngine;
-        let response = {
-            let mut guard = service.lock().await;
-            handle_message(&mut guard, request).await
-        };
+        let response = respond(&service, request).await;
 
         if let Err(err) = connection.send(&response).await {
             warn!("failed to write IPC response: {err}");

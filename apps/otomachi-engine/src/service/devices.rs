@@ -27,6 +27,25 @@ pub(super) fn real_encoders() -> Vec<EncoderEntry> {
     Vec::new()
 }
 
+/// The sources of the simulated mode, shaped like real ones.
+pub(super) fn placeholder_sources() -> Vec<CaptureSourceInfo> {
+    let source = |id: &str, name: &str, kind: SourceKind| CaptureSourceInfo {
+        id: id.to_string(),
+        name: name.to_string(),
+        resolution: (kind == SourceKind::Monitor).then_some((1920, 1080)),
+        primary: kind == SourceKind::Monitor,
+        kind,
+        model: None,
+        internal: false,
+        app_path: None,
+        minimized: false,
+    };
+    vec![
+        source("monitor:0", "Pantalla 1", SourceKind::Monitor),
+        source("window:desktop", "Juego de ejemplo", SourceKind::Window),
+    ]
+}
+
 /// The entry of a measured codec. `registered` names the encoder when nothing
 /// works.
 fn measured_entry(record: &CodecRecord, registered: &[EncoderEntry]) -> EncoderEntry {

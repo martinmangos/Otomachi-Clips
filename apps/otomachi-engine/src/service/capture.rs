@@ -85,7 +85,7 @@ impl EngineService {
             if self.restart_pipeline(source_id, fps, bitrate, codec)? {
                 self.cancel_recovery();
             }
-        } else if !self.sources().iter().any(|s| s.id == source_id) {
+        } else if source_id != "primary" && !self.sources().iter().any(|s| s.id == source_id) {
             return Err(OtomachiError::Capture(format!(
                 "unknown capture source: {source_id}"
             )));

@@ -24,7 +24,7 @@ param(
     [int]$Fps = 120,
     [string]$PresentMonPath = "",
     [string]$Engine = "",
-    [string]$Source = "monitor:0",
+    [string]$Source = "primary",
     [int]$Bitrate = 20000,
     # Cuenta atras para volver al juego (muchos juegos limitan los FPS sin foco).
     [int]$StartDelay = 10,

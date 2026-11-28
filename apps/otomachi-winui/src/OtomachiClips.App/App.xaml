@@ -38,6 +38,16 @@
                 <Setter Property="FocusVisualMargin" Value="0" />
             </Style>
 
+            <!-- A keyboard key, for shortcuts. -->
+            <Style x:Key="KeycapStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorSecondaryBrush}" />
+                <Setter Property="BorderThickness" Value="1,1,1,2" />
+                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+                <Setter Property="Padding" Value="8,2" />
+                <Setter Property="MinWidth" Value="28" />
+            </Style>
+
             <!-- Status dots (see StatusDot). -->
             <Style x:Key="DotOffStyle" TargetType="Ellipse">
                 <Setter Property="Fill" Value="{ThemeResource SystemFillColorCriticalBrush}" />

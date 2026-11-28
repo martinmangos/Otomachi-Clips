@@ -11,6 +11,8 @@ impl EngineService {
         self.encoder = None;
         self.last_error = None;
         self.last_warning = None;
+        // A picture of the previous source must not pass as the new one.
+        self.last_thumbnail = None;
     }
 
     /// Apply an event produced by the real capture/encode pipeline.

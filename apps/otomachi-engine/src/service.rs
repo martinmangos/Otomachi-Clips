@@ -304,6 +304,19 @@ impl EngineService {
         self.hotkey.as_ref().and_then(|h| h.active())
     }
 
+    /// The newest frame of `source_id` when it is what is being recorded.
+    #[must_use]
+    pub fn live_thumbnail(&self, source_id: &str) -> Option<crate::thumbnail::Thumbnail> {
+        let live = self.state == EngineState::Capturing && source_id == self.capture_source_id;
+        live.then(|| self.last_thumbnail.clone()).flatten()
+    }
+
+    /// Whether real devices are captured (not the simulated mode).
+    #[must_use]
+    pub const fn has_real_pipeline(&self) -> bool {
+        self.real_pipeline
+    }
+
     /// Audio endpoints (outputs and microphones). Empty in simulated mode.
     pub fn audio_devices(&self) -> Vec<AudioDeviceEntry> {
         if self.real_pipeline {
@@ -373,26 +386,7 @@ impl EngineService {
                 Err(err) => warn!("source enumeration failed, using placeholders: {err}"),
             }
         }
-        vec![
-            CaptureSourceInfo {
-                id: "monitor:0".to_string(),
-                name: "Primary Display".to_string(),
-                kind: SourceKind::Monitor,
-                resolution: Some((1920, 1080)),
-            },
-            CaptureSourceInfo {
-                id: "window:desktop".to_string(),
-                name: "Desktop".to_string(),
-                kind: SourceKind::Window,
-                resolution: Some((1920, 1080)),
-            },
-            CaptureSourceInfo {
-                id: "application:otomachiclips".to_string(),
-                name: "OtomachiClips (self-test)".to_string(),
-                kind: SourceKind::Application,
-                resolution: None,
-            },
-        ]
+        placeholder_sources()
     }
 }
 

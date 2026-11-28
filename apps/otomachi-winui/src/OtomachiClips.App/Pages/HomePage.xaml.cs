@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using OtomachiClips.App.Controls;
 using OtomachiClips.App.Layout;
+using OtomachiClips.App.Pages.Home;
 using OtomachiClips.App.ViewModels;
 using OtomachiClips.Core.Engine;
 using OtomachiClips.Core.Presentation;
@@ -16,12 +17,16 @@ public sealed partial class HomePage : Page
     // One row: as many recent clips as there are columns.
     private int _columns = MaxRecent;
     private readonly ObservableCollection<ClipItem> _recent = [];
+    private readonly LivePreview _preview;
+    private readonly HotkeyHint _hotkey;
     private string _problems = "\0";
     private bool _saving;
 
     public HomePage()
     {
         InitializeComponent();
+        _preview = new LivePreview(Preview, PreviewGlyph, App.Services);
+        _hotkey = new HotkeyHint(HotkeyRow);
         Recent.ItemsSource = _recent;
         ClipGridLayout.Attach(Recent, columns =>
         {
@@ -32,14 +37,18 @@ public sealed partial class HomePage : Page
         Loaded += (_, _) =>
         {
             App.Services.Monitor.Changed += Render;
+            App.Services.Monitor.ConfigChanged += Render;
             App.Services.Clips.Changed += RenderClips;
+            _preview.Start();
             Render();
             RenderClips();
         };
         Unloaded += (_, _) =>
         {
             App.Services.Monitor.Changed -= Render;
+            App.Services.Monitor.ConfigChanged -= Render;
             App.Services.Clips.Changed -= RenderClips;
+            _preview.Stop();
         };
     }
 
@@ -51,28 +60,25 @@ public sealed partial class HomePage : Page
         var on = status is { IsRecording: true } || recovering;
 
         StatusDot.Set(StateDot, !on ? DotState.Off : recovering ? DotState.Warning : DotState.On);
+        SetText(StateTitle, HomeText.Headline(status));
 
-        SetText(StateTitle, on ? "Instant Replay activado" : "Instant Replay desactivado");
-        SetText(RecordingText, status is null ? "Motor sin conexión."
-            : recovering ? "Recuperando la captura…"
-            : on ? $"Grabando: {Format.RecordingSummary(status, monitor.ActiveSource, monitor.Config, monitor.Sources)}"
-            : "La captura está detenida. Actívala en Ajustes.");
-        SetText(HotkeyText, status is { Hotkey.Length: > 0, HotkeyRegistered: true }
-            ? $"Pulsa {status.Hotkey} para guardar los últimos {Format.Duration(status.ReplayDurationSeconds)}."
-            : "");
-        HotkeyText.Visibility = HotkeyText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var source = SourceCatalog.DescribeId(monitor.Config?.CaptureSourceId, monitor.Sources, App.Services.Pictures.AppName);
+        SetText(SourceTitle, status is null ? "" : source.Title);
+        SetText(SourceDetail, status is null ? "Pulsa «Reconectar» en la esquina inferior izquierda." : source.Subtitle);
+        SetText(QualityText, status is null ? "" : HomeText.Quality(status, monitor.Config));
+        _hotkey.Show(status);
 
         BufferPanel.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         if (status is not null)
         {
-            // Steps of 5: every change of a ProgressBar animates, which costs far more than polling.
-            var raw = Math.Clamp(status.BufferUsagePercent, 0, 100);
-            var percent = raw >= 99 ? 100 : Math.Floor(raw / 5) * 5;
+            var (percent, text) = HomeText.Memory(status);
             BufferBar.Value = percent;
-            SetText(BufferText, $"Búfer al {percent:0} %");
+            SetText(BufferText, text);
         }
 
         SaveButton.IsEnabled = !_saving && status is { IsRecording: true };
+        ChooseButton.IsEnabled = PreviewButton.IsEnabled = status is not null;
+        _preview.Follow(monitor.Config?.CaptureSourceId);
         RenderProblems(status);
     }
 
@@ -82,6 +88,7 @@ public sealed partial class HomePage : Page
         if (block.Text != text)
         {
             block.Text = text;
+            block.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -119,6 +126,23 @@ public sealed partial class HomePage : Page
         }
 
         EmptyText.Visibility = latest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnPreviewResized(object sender, SizeChangedEventArgs e)
+    {
+        var height = Math.Round(e.NewSize.Width * 9 / 16);
+        if (PreviewButton.Height != height)
+        {
+            PreviewButton.Height = height;
+        }
+    }
+
+    private async void OnChooseSource(object sender, RoutedEventArgs e)
+    {
+        if (await SourcePickerDialog.ChooseAsync(XamlRoot))
+        {
+            Render();
+        }
     }
 
     private async void OnSave(object sender, RoutedEventArgs e)

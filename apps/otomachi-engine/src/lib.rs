@@ -12,6 +12,7 @@ pub mod audio;
 pub mod capabilities;
 pub mod hotkey;
 pub mod pipeline;
+pub mod previews;
 pub mod service;
 pub mod sustained;
 pub mod thumbnail;

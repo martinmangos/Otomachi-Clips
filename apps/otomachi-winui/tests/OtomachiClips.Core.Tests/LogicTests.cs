@@ -192,16 +192,6 @@ public sealed class PresentationTests
     }
 
     [Fact]
-    public void Sources_have_names_even_when_gone()
-    {
-        CaptureSource[] sources = [new("monitor:0", "Pantalla 1", "Monitor", [1920, 1200])];
-
-        Assert.Equal("Pantalla 1", Format.SourceName("monitor:0", sources));
-        Assert.Equal("Juego automático", Format.SourceName("auto", sources));
-        Assert.Equal("Ventana: game.exe (cerrada)", Format.SourceName("process:game.exe", sources));
-    }
-
-    [Fact]
     public void Problems_cover_offline_errors_and_the_hotkey()
     {
         Assert.True(Format.Problems(null)[0].IsError);
