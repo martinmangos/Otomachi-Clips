@@ -1,0 +1,35 @@
+# Iteration comparisons. The two loads are the two ways a game shares this PC
+# with the capture: on the GPU that drives the display and encodes (minimum
+# power), saturating it; and on the discrete GPU of a hybrid laptop.
+name = "quick"
+repetitions = 5
+warmup_seconds = 6
+measure_seconds = 30
+replay_seconds = 15
+calibrate_seconds = 10
+seed = 7
+conditions = ["A", "B", "C", "D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+# About 95 % of the 3D engine at 60 FPS.
+[[loads]]
+name = "igpu-saturada"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 15.0
+
+# Uncapped: the game takes everything its GPU gives.
+[[loads]]
+name = "igpu-sin-limite"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 0
+target_gpu_ms = 8.0

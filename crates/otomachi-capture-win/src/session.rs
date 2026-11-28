@@ -118,13 +118,15 @@ impl WgcCapture {
         if let Err(e) = borderless {
             debug!("could not disable capture border: {e}");
         }
-        // Win11 22H2+: let the system skip frames above the target rate.
-        if !self.min_interval.is_zero() {
-            let ticks = (self.min_interval.as_nanos() / 100) as i64;
-            if let Err(e) = session.SetMinUpdateInterval(TimeSpan { Duration: ticks }) {
-                debug!("could not set the minimum update interval: {e}");
-            }
-        }
+        set_update_interval(session, self.delivery.interval());
+    }
+}
+
+/// Win11 22H2+: how far apart Windows delivers frames, in 100 ns ticks.
+/// Without it, it may deliver only ~60 a second (ADR-027).
+pub(crate) fn set_update_interval(session: &GraphicsCaptureSession, ticks: i64) {
+    if let Err(e) = session.SetMinUpdateInterval(TimeSpan { Duration: ticks }) {
+        debug!("could not set the minimum update interval: {e}");
     }
 }
 

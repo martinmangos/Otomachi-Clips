@@ -4,7 +4,9 @@
 use super::encoding::{EncodeError, Held, Which};
 use super::video::{Flow, VideoLoop};
 use super::*;
-use crate::pipeline::{MAX_BACKFILL, can_backfill, crop_bgra_to_even, fit_size, repeat_timeout};
+use crate::pipeline::{
+    MAX_BACKFILL, Pacing, can_backfill, crop_bgra_to_even, fit_size, repeat_timeout,
+};
 
 /// What the loop does next.
 pub(super) enum Slot {
@@ -36,7 +38,9 @@ impl VideoLoop<'_> {
             .max(Duration::from_millis(1)),
             _ => repeat_timeout(self.config.fps),
         };
+        let not_before = self.earliest_wanted();
         let capture = &mut self.capture;
+        capture.set_not_before(not_before);
         let next = self
             .rt
             .block_on(async { tokio::time::timeout(wait, capture.next_frame()).await });
@@ -49,6 +53,13 @@ impl VideoLoop<'_> {
         }
     }
 
+    /// Older frames would be dropped by the pacer: the capture can skip
+    /// copying them.
+    fn earliest_wanted(&self) -> Option<Instant> {
+        let ns = self.pacer.earliest_ns()?;
+        Some(self.t0? + Duration::from_nanos(ns.max(0) as u64))
+    }
+
     /// Idle source: repeat the last frame to keep CFR and keyframes. The repeat
     /// takes the timestamp of the slot it fills, never the wall clock, so it
     /// cannot move the grid.
@@ -59,11 +70,19 @@ impl VideoLoop<'_> {
         let Some(pts) = self.pacer.next_due_ns() else {
             return Slot::Skip;
         };
-        if !self.pacer.accept_repeat(pts) {
+        if !self.pacer.accept(pts) {
             return Slot::Skip;
         }
         self.stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
+        self.trace(Pacing::Repeat, pts, pts);
         Slot::Encode(pts)
+    }
+
+    /// Records a pacing decision while benchmarking.
+    fn trace(&mut self, kind: Pacing, pts: i64, due: i64) {
+        if let (Some(base), Some(metrics)) = (self.t0, self.metrics.as_mut()) {
+            metrics.pacing(kind, ns_since(base, Instant::now()), pts, due);
+        }
     }
 
     fn on_new_frame(&mut self, frame: CapturedFrame) -> Result<Slot, OtomachiError> {
@@ -101,7 +120,7 @@ impl VideoLoop<'_> {
             let Some(slot) = self.pacer.hole_before(pts) else {
                 break;
             };
-            if !self.pacer.accept_repeat(slot) {
+            if !self.pacer.accept(slot) {
                 break;
             }
             self.stamp_held(slot);
@@ -116,6 +135,7 @@ impl VideoLoop<'_> {
             };
             self.stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
             self.stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
+            self.trace(Pacing::Backfill, pts, slot);
             if self.emit(packets) == Flow::Stop {
                 return Ok(Backfill::Stop);
             }
@@ -141,13 +161,14 @@ impl VideoLoop<'_> {
             self.pacer.skipped_slots() - skipped_before,
             Ordering::Relaxed,
         );
-        // Grid unchanged: this frame arrived late for a slot a repeat already
-        // filled. Encoding it too would push the timeline ahead of real time,
-        // so it is dropped (the next slot shows it).
-        if !accepted || self.pacer.next_due_ns() == due_before {
+        // More than an interval early: surplus of a faster source, or a frame
+        // so late that repeats already filled its slot and the one after.
+        if !accepted {
+            self.trace(Pacing::Drop, pts, due_before.unwrap_or(pts));
             self.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
             return Ok(Slot::Skip);
         }
+        self.trace(Pacing::Frame, pts, due_before.unwrap_or(pts));
         self.hold(frame)?;
         // The frame fills slot `due`: never stamp it later than that.
         Ok(Slot::Encode(due_before.map_or(pts, |due| pts.min(due))))

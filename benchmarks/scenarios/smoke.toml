@@ -1,0 +1,23 @@
+# Does the whole path work? One repetition, short windows. Not for comparisons.
+name = "smoke"
+repetitions = 1
+warmup_seconds = 4
+measure_seconds = 12
+replay_seconds = 8
+calibrate_seconds = 6
+seed = 1
+conditions = ["A", "B", "D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+[[loads]]
+name = "igpu-moderada"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 8.0

@@ -1,0 +1,108 @@
+//! Which captured frames are wanted, and how often Windows is asked for them
+//! (ADR-035).
+//!
+//! A source near the target rate needs every composition: two of its frames can
+//! be one refresh apart, and a longer `MinUpdateInterval` skips the second.
+//! A much faster source has frames to spare, and every composition delivered
+//! costs GPU time that the game loses.
+//!
+//! A capture with a target rate starts spaced. Measured: when it started with
+//! every composition, spacing it later cut the deliveries but the game did not
+//! get its GPU time back.
+
+use std::time::{Duration, Instant};
+
+/// Every composition: 1 ms, in 100 ns ticks.
+const EVERY_COMPOSITION: i64 = 10_000;
+/// How long deliveries are counted before deciding, in 100 ns ticks.
+const WINDOW: i64 = 10_000_000;
+
+/// The `MinUpdateInterval` of one capture, from what it delivers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Delivery {
+    /// Half a frame of the target rate; asked for while the source is fast.
+    spaced: i64,
+    interval: i64,
+    since: Option<i64>,
+    delivered: u32,
+    wanted: u32,
+}
+
+impl Delivery {
+    /// Every composition, whatever arrives: for a capture with no target rate.
+    pub(crate) const UNPACED: Self = Self {
+        spaced: EVERY_COMPOSITION,
+        interval: EVERY_COMPOSITION,
+        since: None,
+        delivered: 0,
+        wanted: 0,
+    };
+
+    pub(crate) fn for_fps(fps: u32) -> Self {
+        let half_frame = 10_000_000 / (2 * i64::from(fps.max(1)));
+        Self::starting_at(half_frame.max(EVERY_COMPOSITION))
+    }
+
+    const fn starting_at(spaced: i64) -> Self {
+        Self {
+            spaced,
+            interval: spaced,
+            ..Self::UNPACED
+        }
+    }
+
+    /// The interval to ask for now, in 100 ns ticks.
+    pub(crate) const fn interval(&self) -> i64 {
+        self.interval
+    }
+
+    /// Forgets the count: a new capture starts as the first one did.
+    pub(crate) fn restart(&mut self) {
+        *self = Self::starting_at(self.spaced);
+    }
+
+    /// Counts a delivered frame stamped `stamp`, `wanted` or surplus. Returns
+    /// the new interval when it has to change.
+    pub(crate) fn observe(&mut self, stamp: i64, wanted: bool) -> Option<i64> {
+        let since = *self.since.get_or_insert(stamp);
+        self.delivered += 1;
+        self.wanted += u32::from(wanted);
+        if stamp.saturating_sub(since) < WINDOW {
+            return None;
+        }
+        let (delivered, wanted) = (u64::from(self.delivered), u64::from(self.wanted));
+        let next = if delivered * 4 >= wanted * 7 {
+            // 1.75 deliveries or more per frame used: the source is fast.
+            self.spaced
+        } else if delivered * 100 <= wanted * 115 {
+            // Hardly any surplus: every composition costs nothing extra.
+            EVERY_COMPOSITION
+        } else {
+            self.interval
+        };
+        (self.since, self.delivered, self.wanted) = (Some(stamp), 0, 0);
+        (next != self.interval).then(|| {
+            tracing::debug!(delivered, wanted, ticks = next, "capture interval changed");
+            self.interval = next;
+            next
+        })
+    }
+}
+
+/// When the frame stamped `stamp` (100 ns ticks) was captured, from the
+/// arrival instant and the stamp of the first frame.
+pub(crate) fn instant_of((first_instant, first_stamp): (Instant, i64), stamp: i64) -> Instant {
+    let ticks = u64::try_from(stamp - first_stamp).unwrap_or(0);
+    first_instant + Duration::from_nanos(ticks * 100)
+}
+
+/// Whether a frame is older than `limit`; never before the first frame.
+pub(crate) fn captured_before(
+    anchor: Option<(Instant, i64)>,
+    stamp: i64,
+    limit: Option<Instant>,
+) -> bool {
+    anchor
+        .zip(limit)
+        .is_some_and(|(anchor, limit)| instant_of(anchor, stamp) < limit)
+}

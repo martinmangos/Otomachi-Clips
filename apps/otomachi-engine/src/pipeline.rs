@@ -34,6 +34,7 @@ mod geometry;
 mod pacing;
 mod runner;
 mod source;
+mod stage_metrics;
 mod stats;
 
 pub use geometry::{crop_bgra_to_even, fit_size};
@@ -46,6 +47,7 @@ pub use source::{
     AUTO_STABLE_CHECKS, DynamicSource, auto_should_switch, followed_target, parse_dynamic_source,
     parse_source, set_followed,
 };
+pub use stage_metrics::{Pacing, Stage, StageMetrics};
 #[cfg(test)]
 use stats::stats_rates;
 pub use stats::{PipelineStats, StatsSnapshot};

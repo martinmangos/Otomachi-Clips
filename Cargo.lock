@@ -254,6 +254,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "otomachi-bench"
+version = "0.1.0-alpha"
+dependencies = [
+ "otomachi-capture-win",
+ "otomachi-encoder-win",
+ "otomachi-gpu-workload",
+ "otomachi-ipc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+ "windows",
+]
+
+[[package]]
 name = "otomachi-capture"
 version = "0.1.0-alpha"
 dependencies = [
@@ -331,6 +346,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows",
+]
+
+[[package]]
+name = "otomachi-gpu-workload"
+version = "0.1.0-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
  "windows",
 ]
 

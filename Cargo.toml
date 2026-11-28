@@ -15,6 +15,9 @@ members = [
     "crates/otomachi-performance",
     "crates/otomachi-ui-components",
     "crates/otomachi-test-support",
+    # Benchmarking tools: never part of the installed product.
+    "tools/gpu-workload",
+    "tools/benchmark-runner",
 ]
 
 [workspace.package]

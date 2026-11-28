@@ -1,0 +1,40 @@
+[package]
+name = "otomachi-bench"
+description = "Reproducible capture benchmarks: scenarios, measurement, clip validation (not part of the product)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "otomachi-bench"
+path = "src/main.rs"
+
+[dependencies]
+otomachi-gpu-workload = { path = "../gpu-workload" }
+otomachi-ipc = { path = "../../crates/otomachi-ipc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
+
+[target.'cfg(windows)'.dependencies]
+otomachi-capture-win = { path = "../../crates/otomachi-capture-win" }
+otomachi-encoder-win = { path = "../../crates/otomachi-encoder-win" }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[lints]
+workspace = true

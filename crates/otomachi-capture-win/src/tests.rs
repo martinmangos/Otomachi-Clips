@@ -1,5 +1,8 @@
+use std::time::{Duration, Instant};
+
 use super::*;
 use crate::copy::copy_pitched_rows;
+use crate::delivery::captured_before;
 
 #[test]
 fn monitors_enumerate() {
@@ -290,4 +293,63 @@ async fn captures_real_monitor_frame() {
     }
     cap.stop().await.expect("stop");
     assert!(cap.next_frame().await.expect("after stop").is_none());
+}
+
+/// Feeds three seconds of deliveries from `clock` on, `rate` a second, of which
+/// `used` are wanted. Returns the interval asked for at the end, in 100 ns ticks.
+fn interval_after(
+    delivery: &mut crate::delivery::Delivery,
+    clock: &mut i64,
+    rate: i64,
+    used: i64,
+) -> i64 {
+    let start = *clock;
+    *clock += 30_000_000;
+    for k in 0..3 * rate {
+        // The wanted ones spread evenly among the delivered.
+        let wanted = (k + 1) * used / rate > k * used / rate;
+        delivery.observe(start + k * 10_000_000 / rate, wanted);
+    }
+    delivery.interval()
+}
+
+#[test]
+fn every_composition_is_asked_for_unless_the_source_is_much_faster() {
+    use crate::delivery::Delivery;
+    const EVERY: i64 = 10_000;
+    const HALF_FRAME_AT_60: i64 = 83_333;
+    let mut clock = 50_000_000_000;
+    let mut delivery = Delivery::for_fps(60);
+    // Starts spaced (ADR-035).
+    assert_eq!(delivery.interval(), HALF_FRAME_AT_60);
+    let mut after = |rate| interval_after(&mut delivery, &mut clock, rate, 60);
+    // A source at the target rate needs every composition, also with some
+    // surplus once it has them (cursor frames).
+    assert_eq!(after(60), EVERY);
+    assert_eq!(after(78), EVERY);
+    // A game much faster than the clip: spaced, and it stays spaced while the
+    // spaced deliveries still have surplus (90 a second at 180 Hz, 72 at 144).
+    assert_eq!(after(150), HALF_FRAME_AT_60);
+    assert_eq!(after(90), HALF_FRAME_AT_60);
+    assert_eq!(after(72), HALF_FRAME_AT_60);
+    // It slows down to the clip's rate.
+    assert_eq!(after(60), EVERY);
+    delivery.restart();
+    assert_eq!(delivery.interval(), HALF_FRAME_AT_60);
+    // Without a target rate nothing changes.
+    let mut unpaced = Delivery::UNPACED;
+    assert_eq!(interval_after(&mut unpaced, &mut clock, 180, 60), EVERY);
+}
+
+#[test]
+fn only_frames_captured_before_the_limit_are_discarded() {
+    let first = Instant::now();
+    let anchor = Some((first, 5_000));
+    let limit = Some(first + Duration::from_millis(10));
+    // Stamps are 100 ns ticks: 10 ms after the first frame is 100 000 of them.
+    assert!(captured_before(anchor, 5_000 + 99_999, limit));
+    assert!(!captured_before(anchor, 5_000 + 100_000, limit));
+    // Without a limit, or before the first frame, everything is delivered.
+    assert!(!captured_before(anchor, 5_000, None));
+    assert!(!captured_before(None, 5_000, limit));
 }

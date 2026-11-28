@@ -4,7 +4,7 @@ use otomachi_encoder::EncodedPacket;
 
 use super::video::{Flow, VideoLoop};
 use super::*;
-use crate::pipeline::{crop_bgra_to_even, typical_encode};
+use crate::pipeline::{Stage, crop_bgra_to_even, typical_encode};
 
 /// The newest captured frame, repeated while the source is idle.
 pub(super) struct Held {
@@ -189,9 +189,11 @@ impl VideoLoop<'_> {
             return Ok(Flow::Continue);
         }
         self.ensure_encoder()?;
+        let thumbnail_started = Instant::now();
         if self.send_thumbnail_when_due() == Flow::Stop {
             return Ok(Flow::Stop);
         }
+        self.time(Stage::Thumbnail, thumbnail_started);
         let started = Instant::now();
         let packets = match self.encode_held(Which::Current) {
             Ok(Some(packets)) => packets,
@@ -202,13 +204,23 @@ impl VideoLoop<'_> {
             }
             Err(EncodeError::Fatal(e)) => return Err(e),
         };
+        self.time(Stage::Encode, started);
         self.encode_cost = typical_encode(self.encode_cost, started.elapsed());
         self.stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
         let two_intervals = Duration::from_nanos(2 * self.pacer.interval_ns() as u64);
         if started.elapsed() > two_intervals {
             self.stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(self.emit(packets))
+        let emitted = Instant::now();
+        let flow = self.emit(packets);
+        self.time(Stage::Emit, emitted);
+        Ok(flow)
+    }
+
+    fn time(&mut self, stage: Stage, since: Instant) {
+        if let Some(metrics) = self.metrics.as_mut() {
+            metrics.record(stage, since.elapsed());
+        }
     }
 
     /// Drains `enc` (the current or a replaced encoder) and sends what is left.

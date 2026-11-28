@@ -20,6 +20,17 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-28 — Banco de pruebas y cuadros repetidos (ADR-035)
+
+- Banco repetible (`scripts/bench.ps1`, [benchmarks/README.md](../benchmarks/README.md)): carga gráfica propia, motor aislado, comparación pareada entre versiones y validación de cada clip, contando cuadros repetidos y perdidos con un marcador en la imagen.
+- Hallazgo: con la pantalla a 180 Hz, un 12–14 % de los cuadros del clip salían repetidos aunque el motor informaba 60 fps sin huecos.
+- Corregidos el margen del regulador y el límite de captura. La captura copia solo lo que codifica y pide a Windows todas las composiciones solo cuando la fuente va cerca de los fps pedidos. Sin pérdida relevante de FPS frente a la versión anterior (−0,3 % sin límite; igual con la GPU saturada). Cifras y diseños descartados en el ADR.
+- **Sin confirmar:** con el cursor sobre la zona capturada hubo muchos repetidos en las dos versiones en una tanda y no en la siguiente.
+- **Sin explicar:** cortes de captura de 100–170 ms, cada ~10 s en una traza, en la parte final de la sesión y en las dos versiones.
+- Solo probado en una laptop (i9-14900HX, Intel UHD + RTX 4070). Sin juegos reales, sin audio, sin AMD y sin pantallas de 60, 120 o 144 Hz.
+
+**Verificado:** fmt, Clippy (también sin `unwrap` en producción) y tamaños en verde; `cargo test --workspace --no-fail-fast` 403 pasan, 4 ignorados, fallan los 2 de atajos de siempre. `bench.ps1 -Profile Smoke` completo. No se ejecutó `dotnet test` (no cambió C#).
+
 ## 2026-11-28 — Selector visual y menús sin tecnicismos (ADR-034)
 
 - Qué grabar se elige con miniaturas en vivo (Juegos y apps / Pantallas), con sonido y calidad abajo.
@@ -114,6 +125,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
+0. Reproducir el caso del cursor sobre la zona capturada y los cortes de captura, y medir con un juego real (ADR-035).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

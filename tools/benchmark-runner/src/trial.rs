@@ -1,0 +1,289 @@
+//! One trial: the workload, the engine of a condition, the measured window,
+//! saved clips and their validation.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::clip::{self, ClipReport};
+use crate::counters::{self, GpuCounters};
+use crate::engine::{Engine, Launch};
+use crate::process::{self, Job};
+use crate::scenario::{Condition, Load, Scenario};
+use crate::stages::{self, Pipeline};
+use crate::workload::{self, Workload};
+
+/// Settle time after the engine is ready, before the measured window.
+const SETTLE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProcessStats {
+    /// % of one core over the window.
+    pub cpu_percent_of_core: f64,
+    pub working_set_mb_max: f64,
+    pub private_mb_max: f64,
+    pub handles_max: u32,
+    pub threads_max: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GpuStats {
+    /// Mean utilisation per `adapter/engine`, all processes.
+    pub total: BTreeMap<String, f64>,
+    pub engine: BTreeMap<String, f64>,
+    pub workload: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveStats {
+    pub latency_ms: f64,
+    pub clip: ClipReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Trial {
+    pub load: String,
+    pub condition: Condition,
+    pub repetition: u32,
+    pub workload: Option<workload::Report>,
+    pub engine: Option<ProcessStats>,
+    pub gpu: GpuStats,
+    pub pipeline: Option<Pipeline>,
+    pub encoder: Option<String>,
+    /// A clip saved in the middle of the window and one after it.
+    pub saves: Vec<SaveStats>,
+    pub errors: Vec<String>,
+}
+
+pub struct Plan<'a> {
+    pub scenario: &'a Scenario,
+    pub load: &'a Load,
+    pub iterations: u32,
+    pub condition: Condition,
+    pub repetition: u32,
+    pub workload: &'a Path,
+    pub engine: Option<PathBuf>,
+    pub folder: PathBuf,
+    pub keep_clips: bool,
+    pub environment: &'a [(String, String)],
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
+/// What the measured window collects: samples once a second, and the clip
+/// saved in it.
+#[derive(Default)]
+struct Sampling {
+    usage: Vec<process::Usage>,
+    gpu: Vec<Vec<counters::Sample>>,
+    /// Validated after the window: decoding it would load the PC being measured.
+    saved: Option<Saved>,
+}
+
+/// A clip on disk and how long saving it took.
+struct Saved {
+    path: PathBuf,
+    latency_ms: f64,
+}
+
+fn mean_by_key(samples: &[Vec<counters::Sample>], pid: Option<u32>) -> BTreeMap<String, f64> {
+    let mut sums: BTreeMap<String, f64> = BTreeMap::new();
+    for sample in samples {
+        for (key, value) in counters::by_kind(sample, pid) {
+            *sums.entry(key).or_default() += value;
+        }
+    }
+    sums.into_iter()
+        .map(|(k, v)| (k, v / samples.len().max(1) as f64))
+        .filter(|(_, v)| *v >= 0.05)
+        .collect()
+}
+
+fn process_stats(usage: &[process::Usage], seconds: f64) -> Option<ProcessStats> {
+    let (first, last) = (usage.first()?, usage.last()?);
+    let megabytes = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    let max = |f: fn(&process::Usage) -> u64| usage.iter().map(f).max().unwrap_or(0);
+    Some(ProcessStats {
+        cpu_percent_of_core: (last.cpu_seconds - first.cpu_seconds) / seconds * 100.0,
+        working_set_mb_max: megabytes(max(|u| u.working_set)),
+        private_mb_max: megabytes(max(|u| u.private_bytes)),
+        handles_max: usage.iter().map(|u| u.handles).max().unwrap_or(0),
+        threads_max: usage.iter().map(|u| u.threads).max().unwrap_or(0),
+    })
+}
+
+impl Plan<'_> {
+    fn start_workload(&self, job: &Job, title: &str) -> Result<Workload, String> {
+        let s = self.scenario;
+        let options = workload::Options {
+            load: self.load,
+            title,
+            seed: s.seed,
+            iterations: Some(self.iterations),
+            calibrate_seconds: 0,
+            max_seconds: s.warmup_seconds + s.measure_seconds + 120,
+        };
+        let workload = Workload::start(self.workload, &options, job)?;
+        workload.ready()?;
+        Ok(workload)
+    }
+
+    fn start_engine(&self, job: &Job, title: &str) -> Result<Option<Engine>, String> {
+        let Some(executable) = self.engine.as_deref() else {
+            return Ok(None);
+        };
+        let launch = Launch {
+            executable,
+            folder: &self.folder,
+            window_title: title,
+            settings: &self.scenario.engine,
+            replay_seconds: self.scenario.replay_seconds,
+            record: self.condition.records(),
+            environment: self.environment,
+        };
+        Engine::start(&launch, job).map(Some)
+    }
+
+    fn save(&self, engine: &mut Engine, name: &str) -> Result<Saved, String> {
+        let (path, latency_ms) = engine.save(name, self.scenario.replay_seconds)?;
+        Ok(Saved { path, latency_ms })
+    }
+
+    fn validate(&self, saved: &Saved) -> Result<SaveStats, String> {
+        let clip = clip::validate(
+            &saved.path,
+            f64::from(self.scenario.replay_seconds),
+            self.scenario.engine.fps,
+        )?;
+        // Only the clip this trial just made, inside its own folder.
+        if !self.keep_clips && saved.path.starts_with(&self.folder) {
+            let _ = std::fs::remove_file(&saved.path);
+            let _ = std::fs::remove_file(saved.path.with_extension("jpg"));
+            let _ = std::fs::remove_file(saved.path.with_extension("clip"));
+        }
+        Ok(SaveStats {
+            latency_ms: saved.latency_ms,
+            clip,
+        })
+    }
+
+    /// Runs the measured window, saving a clip halfway through when recording.
+    fn measure(
+        &self,
+        workload: &mut Workload,
+        engine: &mut Option<Engine>,
+        gpu: &GpuCounters,
+        trial: &mut Trial,
+    ) -> Result<Sampling, String> {
+        let mut sampling = Sampling::default();
+        let _ = gpu.collect();
+        workload.send("begin")?;
+        let window = Duration::from_secs(self.scenario.measure_seconds);
+        let started = Instant::now();
+        // Half way, but never before the replay is full.
+        let save_at = Duration::from_secs(
+            (self.scenario.measure_seconds / 2).max(u64::from(self.scenario.replay_seconds)),
+        )
+        .min(window.saturating_sub(Duration::from_secs(2)));
+        let mut tried = false;
+        let mut tick = started;
+        while started.elapsed() < window {
+            tick += Duration::from_secs(1);
+            std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+            sampling.gpu.push(gpu.collect());
+            if let Some(engine) = engine.as_ref() {
+                sampling.usage.extend(process::usage(engine.child()));
+            }
+            if !tried && started.elapsed() >= save_at && self.condition.records() {
+                tried = true;
+                if let Some(engine) = engine.as_mut() {
+                    match self.save(engine, "during") {
+                        Ok(saved) => sampling.saved = Some(saved),
+                        Err(e) => trial.errors.push(format!("save during: {e}")),
+                    }
+                }
+            }
+        }
+        Ok(sampling)
+    }
+
+    fn execute(&self, gpu: &GpuCounters, trial: &mut Trial) -> Result<(), String> {
+        let job = Job::new().map_err(|e| e.to_string())?;
+        let title = format!("OtomachiBench-{}", std::process::id());
+        let mut workload = self.start_workload(&job, &title)?;
+        let mut engine = self.start_engine(&job, &title)?;
+        if let Some(engine) = engine.as_mut() {
+            let status = engine.wait_ready(self.condition.records())?;
+            trial.encoder = status.encoder;
+            engine.wait_probe()?;
+        }
+        std::thread::sleep(Duration::from_secs(self.scenario.warmup_seconds).max(SETTLE));
+        let from = unix_ms();
+        let mut sampling = self.measure(&mut workload, &mut engine, gpu, trial)?;
+        let to = unix_ms();
+        let workload_pid = workload.child().id();
+        trial.workload = Some(workload.finish()?);
+        let mut clips: Vec<Saved> = sampling.saved.take().into_iter().collect();
+        let engine_pid = engine.as_ref().map(|e| e.child().id());
+        trial.gpu = GpuStats {
+            total: mean_by_key(&sampling.gpu, None),
+            engine: engine_pid.map_or_else(BTreeMap::new, |p| mean_by_key(&sampling.gpu, Some(p))),
+            workload: mean_by_key(&sampling.gpu, Some(workload_pid)),
+        };
+        trial.engine = process_stats(&sampling.usage, (sampling.usage.len().max(2) - 1) as f64);
+        if let Some(mut engine) = engine {
+            if self.condition.records() {
+                if let Some(error) = engine.status()?.last_error {
+                    trial.errors.push(format!("engine: {error}"));
+                }
+                match self.save(&mut engine, "after") {
+                    Ok(saved) => clips.push(saved),
+                    Err(e) => trial.errors.push(format!("save after: {e}")),
+                }
+            }
+            // One more metrics interval before the engine stops.
+            std::thread::sleep(Duration::from_millis(1200));
+            trial.pipeline = stages::window(&engine.metrics, from, to + 1000);
+            let _ = std::fs::copy(&engine.log, self.folder.join("engine.log"));
+            engine.shutdown();
+        }
+        for saved in &clips {
+            match self.validate(saved) {
+                Ok(stats) => trial.saves.push(stats),
+                Err(e) => trial.errors.push(format!("validate clip: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the trial; failures are part of the result.
+    pub fn run(&self, gpu: &GpuCounters) -> Trial {
+        let mut trial = Trial {
+            load: self.load.name.clone(),
+            condition: self.condition,
+            repetition: self.repetition,
+            workload: None,
+            engine: None,
+            gpu: GpuStats::default(),
+            pipeline: None,
+            encoder: None,
+            saves: Vec::new(),
+            errors: Vec::new(),
+        };
+        if let Err(error) = self.execute(gpu, &mut trial) {
+            trial.errors.push(error);
+        }
+        for save in &trial.saves {
+            for failure in &save.clip.failures {
+                trial.errors.push(format!("clip: {failure}"));
+            }
+        }
+        trial
+    }
+}

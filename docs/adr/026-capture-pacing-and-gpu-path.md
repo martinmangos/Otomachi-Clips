@@ -4,6 +4,8 @@ Estado: implementado (pasos 1-4: ritmo, descarte previo a la copia, `Closed`, fu
 
 Notas de implementación: `MinUpdateInterval` = medio intervalo (a 143 Hz un valor de 1/fps entregaría ~47 fps por redondeo a vblanks); el descarte previo a la copia usa el mismo umbral. Medición con el escritorio inactivo (1,4 fps reales): 0 descartes y 60 fps codificados; falta medir con un juego.
 
+> **Sustituido en parte por [ADR-035](035-benchmark-harness-and-frame-pacing.md):** el intervalo mínimo fijo descartaba cuadros legítimos. Ahora `MinUpdateInterval` es de 1 ms y el descarte previo a la copia usa un crédito con tope medio de 2 × fps.
+
 ## Contexto
 Usuario: con el juego abierto la grabación "parece ~10 fps" y el juego da
 tirones. Log real (`%APPDATA%\OtomachiClips\logs\engine.log`, escritorio NVIDIA, monitor

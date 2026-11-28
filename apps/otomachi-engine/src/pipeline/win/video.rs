@@ -2,7 +2,9 @@
 
 use super::encoding::Held;
 use super::*;
-use crate::pipeline::{CfrClock, FramePacer, STATS_LOG_INTERVAL, StatsSnapshot, log_stats};
+use crate::pipeline::{
+    CfrClock, FramePacer, STATS_LOG_INTERVAL, StageMetrics, StatsSnapshot, log_stats,
+};
 use crate::sustained::SustainedRate;
 
 /// Whether the pipeline goes on.
@@ -39,6 +41,8 @@ pub(super) struct VideoLoop<'a> {
     last_stats: (Instant, StatsSnapshot),
     pub(super) sustained: SustainedRate,
     pub(super) encode_cost: Duration,
+    /// Stage timings, only while benchmarking.
+    pub(super) metrics: Option<StageMetrics>,
 }
 
 impl<'a> VideoLoop<'a> {
@@ -77,6 +81,7 @@ impl<'a> VideoLoop<'a> {
             last_stats: (Instant::now(), stats.snapshot()),
             sustained: SustainedRate::new(config.fps),
             encode_cost: Duration::ZERO,
+            metrics: StageMetrics::from_environment(stats.snapshot()),
         }
     }
 
@@ -130,6 +135,9 @@ impl<'a> VideoLoop<'a> {
     }
 
     fn log_stats_when_due(&mut self) {
+        if let Some(metrics) = self.metrics.as_mut() {
+            metrics.tick(self.stats.snapshot());
+        }
         if self.last_stats.0.elapsed() < STATS_LOG_INTERVAL {
             return;
         }

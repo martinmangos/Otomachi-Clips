@@ -9,6 +9,7 @@ cargo check --workspace --all-targets   # Validar compilación (incluye tests/be
 cargo test --workspace                  # tests unitarios + integración
 .\scripts\check.ps1                     # fmt + clippy de calidad + tamaños de archivo + tests (ADR-032)
 .\scripts\check-file-sizes.ps1          # Rust 500, C# 400, XAML 300, PowerShell 350 líneas
+.\scripts\bench.ps1 -Profile Smoke      # banco de pruebas; abre una ventana y carga la GPU (benchmarks/README.md)
 cargo build --release -p otomachi-engine
 cargo run -p otomachi-engine            # Motor + servidor IPC (autostart)
 cargo run --release -p otomachi-engine -- --diagnose-encoders  # Rutas de encoder de este equipo (ADR-031)
@@ -38,6 +39,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - `crates/otomachi-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.
 - `tests/{integration,performance,hardware}/` — Pruebas externas (previstas).
+- `tools/` y `benchmarks/` — Carga gráfica, ejecutor y escenarios del banco (ADR-035); nunca van en el instalador.
 
 ## Puntos de extensión
 - **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Ruta GPU, ritmo CFR (ADR-026/027/030). Pausa de captura/encode en `Ready`.

@@ -26,9 +26,6 @@ pub fn typical_encode(previous: Duration, latest: Duration) -> Duration {
 pub struct FramePacer {
     interval_ns: i64,
     next_due_ns: Option<i64>,
-    /// The last accepted frame was a repeat: a real frame that shows up a bit
-    /// late is still accepted (without moving the grid) instead of dropped.
-    after_repeat: bool,
     /// Grid slots passed without any frame (a resync jumped over them).
     skipped_slots: u64,
 }
@@ -40,7 +37,6 @@ impl FramePacer {
         Self {
             interval_ns: 1_000_000_000 / i64::from(fps.max(1)),
             next_due_ns: None,
-            after_repeat: false,
             skipped_slots: 0,
         }
     }
@@ -49,13 +45,6 @@ impl FramePacer {
     #[must_use]
     pub const fn skipped_slots(&self) -> u64 {
         self.skipped_slots
-    }
-
-    /// Like [`Self::accept`] for a repeat of the last frame (idle source).
-    pub fn accept_repeat(&mut self, pts_ns: i64) -> bool {
-        let ok = self.accept(pts_ns);
-        self.after_repeat = ok;
-        ok
     }
 
     /// Interval between accepted frames in nanoseconds.
@@ -70,9 +59,16 @@ impl FramePacer {
         self.next_due_ns
     }
 
+    /// Oldest capture time [`Self::accept`] takes now: a whole interval before
+    /// the next slot. `None` until the first frame.
+    #[must_use]
+    pub fn earliest_ns(&self) -> Option<i64> {
+        self.next_due_ns.map(|due| due - self.interval_ns)
+    }
+
     /// The next slot, when a real frame captured at `pts_ns` would jump over it.
-    /// The caller fills it with the previous frame ([`Self::accept_repeat`])
-    /// before offering the new one.
+    /// The caller fills it with the previous frame ([`Self::accept`] at the
+    /// slot's own time) before offering the new one.
     ///
     /// The wall-clock repeat alone cannot do this: WGC stamps frames with the
     /// vblank that will show them, so they arrive before their own timestamp and
@@ -84,18 +80,22 @@ impl FramePacer {
             .filter(|due| pts_ns >= due + self.interval_ns + self.interval_ns / 2)
     }
 
-    /// Returns true if a frame with timestamp `pts_ns` should be encoded.
-    /// A frame is accepted when it is at most half an interval early.
+    /// Returns true if a frame with timestamp `pts_ns` should be encoded; it
+    /// then fills the next slot.
+    ///
+    /// A frame may be up to a whole interval early. Capture stamps land on
+    /// display refreshes, so a source at the target rate arrives a refresh or
+    /// two off its slot. With half an interval of tolerance those frames were
+    /// dropped and a later slot repeated the previous picture (ADR-035). A
+    /// faster source is still limited: each accepted frame moves the grid.
     pub fn accept(&mut self, pts_ns: i64) -> bool {
         let Some(due) = self.next_due_ns else {
             self.next_due_ns = Some(pts_ns + self.interval_ns);
             return true;
         };
-        if pts_ns + self.interval_ns / 2 < due {
-            // A real frame right after a repeat is the one the repeat stood in for.
-            return std::mem::take(&mut self.after_repeat);
+        if self.earliest_ns().is_some_and(|earliest| pts_ns < earliest) {
+            return false;
         }
-        self.after_repeat = false;
         let next = due + self.interval_ns;
         // If we fell more than one and a half intervals behind, resync instead of
         // bursting. A frame up to half an interval past `next` (delivery latency
@@ -169,3 +169,6 @@ pub fn repeat_slack_ns(interval_ns: i64, refresh_hz: f64) -> i64 {
     let refresh_ns = (1e9 / refresh_hz.max(1.0)) as i64;
     (interval_ns / 2).max(refresh_ns * 3 / 2)
 }
+
+#[cfg(test)]
+mod tests;

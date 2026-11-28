@@ -69,11 +69,13 @@ pub use windows::Win32::Graphics::Direct3D11::{
 };
 
 mod copy;
+mod delivery;
 mod listing;
 mod priority;
 mod session;
 mod sources;
 
+use delivery::{captured_before, instant_of};
 pub use listing::{ListedWindow, MonitorModel, listable_windows, monitor_models};
 use sources::*;
 pub use sources::{
@@ -215,8 +217,10 @@ pub struct WgcCapture {
     /// the next frame so its allocation (and page faults) are not repeated.
     spare: Option<Vec<u8>>,
     copy_stats: CopyStats,
-    /// Minimum spacing between delivered frames (0 = deliver everything).
-    min_interval: Duration,
+    /// Frames captured before this instant are not wanted.
+    not_before: Option<Instant>,
+    /// How often Windows is asked for frames.
+    delivery: delivery::Delivery,
     /// GPU mode: frames stay in VRAM (see [`WgcCapture::gpu_frame`]) and
     /// `CapturedFrame::data` is empty.
     gpu_frames: bool,
@@ -237,7 +241,8 @@ impl WgcCapture {
                 frames: 0,
                 total: Duration::ZERO,
             },
-            min_interval: Duration::ZERO,
+            not_before: None,
+            delivery: delivery::Delivery::UNPACED,
             gpu_frames: false,
         }
     }
@@ -306,11 +311,19 @@ impl WgcCapture {
         Ok((data, w, h))
     }
 
-    /// Asks for about `fps` frames per second: frames that arrive sooner than
-    /// half an interval after the previous one are discarded before the
-    /// GPU to CPU copy, and Windows is told not to deliver them where it can.
+    /// The rate frames are used at. With a much faster source, Windows is
+    /// asked for fewer of them. Set it before `start`.
     pub fn set_target_fps(&mut self, fps: u32) {
-        self.min_interval = Duration::from_nanos(1_000_000_000 / u64::from(fps.max(1)) / 2);
+        self.delivery = delivery::Delivery::for_fps(fps);
+    }
+
+    /// Frames captured before `instant` are discarded before any copy: the
+    /// caller would drop them. `None` (the default) delivers everything.
+    ///
+    /// A fixed minimum spacing between frames instead also discarded frames
+    /// the caller needed, 5.6 ms apart on a 180 Hz screen (ADR-035).
+    pub const fn set_not_before(&mut self, instant: Option<Instant>) {
+        self.not_before = instant;
     }
 
     /// Dimensions (width, height) of the most recently delivered frame.
@@ -380,14 +393,15 @@ impl WgcCapture {
 
         let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
 
-        // Too soon after the previous delivered frame: drop it before the
-        // expensive GPU to CPU copy.
-        if let (Some(t), Some(last)) = (sys_time, self.last_system_time) {
-            let delta = u64::try_from(t - last).unwrap_or(0) * 100;
-            if Duration::from_nanos(delta) < self.min_interval {
-                let _ = frame.Close();
-                return Ok(None);
-            }
+        // Not wanted (surplus of a fast source): drop it before the copy.
+        let anchor = self.first_instant.zip(self.first_system_time);
+        let surplus = sys_time.is_some_and(|t| captured_before(anchor, t, self.not_before));
+        if let Some(interval) = sys_time.and_then(|t| self.delivery.observe(t, !surplus)) {
+            session::set_update_interval(&s.session, interval);
+        }
+        if surplus {
+            let _ = frame.Close();
+            return Ok(None);
         }
 
         let copied = if self.gpu_frames {
@@ -407,12 +421,11 @@ impl WgcCapture {
         // anchored to the first frame's arrival, not the arrival of this one.
         let (timestamp, pts, duration) = if let Some(t) = sys_time {
             let first = *self.first_system_time.get_or_insert(t);
-            let since_first = Duration::from_nanos(u64::try_from(t - first).unwrap_or(0) * 100);
             let pts = (t - first).max(0) * 100;
             let dur = self.last_system_time.map_or(0, |l| (t - l).max(0) * 100);
             self.last_system_time = Some(t);
             (
-                first_instant + since_first,
+                instant_of((first_instant, first), t),
                 pts,
                 Duration::from_nanos(dur as u64),
             )
@@ -441,6 +454,7 @@ impl Capture for WgcCapture {
         self.first_system_time = None;
         self.last_system_time = None;
         self.first_instant = None;
+        self.delivery.restart();
         self.session = Some(self.create_session()?);
         Ok(())
     }

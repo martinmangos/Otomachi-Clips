@@ -1,5 +1,7 @@
 # OtomachiClips — Rendimiento
 
+Para comparar versiones de forma repetible y revisar los clips, sin juego ni administrador, está el [banco de pruebas](../benchmarks/README.md) (ADR-035).
+
 ## Cómo medir con tu juego
 
 `scripts/benchmark.ps1` compara los FPS de tu juego **sin** OtomachiClips (fase A) y **con** el motor grabando (fase B), y lee las estadísticas del motor. No necesitas cargo ni compilar: basta `target\release\otomachi-engine.exe` (o `-Engine <ruta>`).
