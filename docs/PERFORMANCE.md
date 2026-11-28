@@ -24,6 +24,48 @@ Qué significan los números:
 
 Envía de vuelta la carpeta `<fecha-hora>` (o al menos `resumen.md`) y el nombre del juego. Para probar solo el script, sin juego: `.\scripts\benchmark.ps1 -DryRun` (datos falsos).
 
+## Tiempos por etapa y A/B de prioridad GPU (2026-11-28)
+
+Cada línea `pipeline stats` (una por ventana de 60 s, solo en el log) añade
+`wait_p50_ms`/`wait_p99_ms` (espera al siguiente frame de captura, incluido el
+sondeo de WGC), `copy_p50_ms`/`copy_p99_ms` (`copy_to_slot` en la ruta GPU o
+`copy_frame` en la CPU) y `encode_p50_ms`/`encode_p99_ms` (conversión BGRA→NV12
+más NVENC). Los histogramas son fijos (cubos de 0,5 ms hasta 100 ms y un cubo de
+desbordamiento): no asignan memoria por frame y estos valores **no van por IPC**.
+`100,00` en un percentil significa ">= 100 ms".
+
+`OTOMACHI_GPU_PRIORITY` está activo por defecto; `"0"` lo desactiva, igual que
+`OTOMACHI_GPU_PATH`. Controla tres peticiones: `IDXGIDevice::SetGPUThreadPriority(7)`
+en el device D3D11 de captura (el mismo que usa el encoder), prioridad de
+planificación GPU del proceso con `D3DKMTSetProcessSchedulingPriorityClass(HIGH)`
+(**nunca** `REALTIME`) y MMCSS `"Capture"` en el hilo del pipeline (revertido al
+salir). Si alguna falla (por ejemplo, sin privilegios), el motor escribe un
+`warn!` una vez y sigue; el arranque registra con `info!` qué se aplicó.
+
+### Comparación A/B real con Fortnite
+
+Mismo escenario de partida, 5 minutos por caso (4-5 líneas `pipeline stats`),
+con el motor ya compilado y la variable definida **antes** de arrancarlo:
+
+```powershell
+$env:OTOMACHI_GPU_PRIORITY="0"   # sin prioridad
+.\target\release\otomachi-engine.exe --config <config.toml> --pipe '\\.\pipe\otomachi-ab' --output-dir <clips> --source monitor:0
+# ... 5 min jugando; guarda %APPDATA%\OtomachiClips\logs\engine.log como sin-prioridad.log
+
+$env:OTOMACHI_GPU_PRIORITY="1"   # con prioridad (por defecto)
+.\target\release\otomachi-engine.exe --config <config.toml> --pipe '\\.\pipe\otomachi-ab' --output-dir <clips> --source monitor:0
+# ... 5 min en la misma escena; guarda el log como con-prioridad.log
+```
+
+Compara en cada caso `encoded_fps`, `skipped_slots_per_s` y los nuevos
+`wait_p99_ms`, `copy_p99_ms` y `encode_p99_ms` (además de `slow_encodes_per_s`,
+que debe seguir en 0). Si `encode_p99_ms` manda, el cuello está en NVENC; si `copy_p99_ms`
+o `wait_p99_ms` mandan, el cuello está en la cola de la GPU/DWM. Con el escritorio
+en reposo no debe haber cambio: misma CPU del motor (±0,5 %) y mismo
+`encoded_fps`. `.\scripts\benchmark.ps1 -DryRun` comprueba solo el script (datos
+falsos); para el reposo real usa el motor con cada valor de la variable durante
+65 s y compara su CPU con la del mismo barrido.
+
 ## Metodología anterior (spec §14, fases A-D)
 
 El script antiguo medía 4 fases (A sin motor, B motor en `Ready`, C replay activo, D replay + `SaveReplay` cada 10 s) con CPU/RAM/Video Encode de la GPU; está en el historial de git. Las tablas de resultados de abajo vienen de él.

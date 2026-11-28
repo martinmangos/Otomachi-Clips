@@ -584,6 +584,9 @@ pub struct WgcCapture {
     /// the next frame so its allocation (and page faults) are not repeated.
     spare: Option<Vec<u8>>,
     copy_stats: CopyStats,
+    /// Duration of the last `copy_to_slot` / `copy_frame` call, for the
+    /// pipeline's per-stage timing histogram (no allocation per frame).
+    last_copy: Duration,
     /// Minimum spacing between delivered frames (0 = deliver everything).
     min_interval: Duration,
     /// GPU mode: frames stay in VRAM (see [`WgcCapture::gpu_frame`]) and
@@ -623,6 +626,7 @@ impl WgcCapture {
                 frames: 0,
                 total: Duration::ZERO,
             },
+            last_copy: Duration::ZERO,
             min_interval: Duration::ZERO,
             gpu_frames: false,
             adapter_luid: None,
@@ -708,6 +712,13 @@ impl WgcCapture {
     #[must_use]
     pub const fn copy_stats(&self) -> CopyStats {
         self.copy_stats
+    }
+
+    /// Duration of the most recent `copy_to_slot` (GPU path) or `copy_frame`
+    /// (CPU path). Zero before the first frame.
+    #[must_use]
+    pub const fn last_copy_duration(&self) -> Duration {
+        self.last_copy
     }
 
     /// Hands back the pixel buffer of a frame that is no longer needed so the
@@ -813,6 +824,20 @@ impl WgcCapture {
         let dxgi: IDXGIDevice = d3d_device
             .cast()
             .map_err(|e| cap_err("cast IDXGIDevice", e))?;
+        // The capture device is shared with the encoder: ask the driver to run
+        // its work at GPU thread priority 7 (OBS does the same). Non-fatal,
+        // and disabled with OTOMACHI_GPU_PRIORITY=0 for A/B comparisons.
+        if std::env::var("OTOMACHI_GPU_PRIORITY").map_or(true, |v| v != "0") {
+            // SAFETY: `dxgi` is a valid IDXGIDevice obtained from the capture device.
+            match unsafe { dxgi.SetGPUThreadPriority(7) } {
+                Ok(()) => info!("GPU thread priority 7 set on the capture device"),
+                Err(e) => {
+                    warn!(error = %e, "could not set GPU thread priority 7; continuing")
+                }
+            }
+        } else {
+            info!("GPU thread priority not requested (OTOMACHI_GPU_PRIORITY=0)");
+        }
         // SAFETY: `dxgi` is a valid IDXGIDevice.
         let device: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
             .and_then(|i| i.cast())
@@ -1069,11 +1094,21 @@ impl WgcCapture {
             }
         }
 
-        let copied = if self.gpu_frames {
-            Self::copy_to_slot(s, &frame).map(|(w, h)| (w, h, Vec::new(), Duration::ZERO))
+        let (copied, copy_time) = if self.gpu_frames {
+            let started = Instant::now();
+            let copied = Self::copy_to_slot(s, &frame);
+            (
+                copied.map(|(w, h)| (w, h, Vec::new(), Duration::ZERO)),
+                started.elapsed(),
+            )
         } else {
-            Self::copy_frame(s, &frame, self.spare.take())
+            let copied = Self::copy_frame(s, &frame, self.spare.take());
+            let elapsed = copied
+                .as_ref()
+                .map_or(Duration::ZERO, |&(_, _, _, elapsed)| elapsed);
+            (copied, elapsed)
         };
+        self.last_copy = copy_time;
         // Return the frame to the pool even when the copy failed.
         let _ = frame.Close();
         let (w, h, data, copy_time) = copied?;

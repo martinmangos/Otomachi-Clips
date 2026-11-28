@@ -1,6 +1,6 @@
 # ADR-027: Grabación a 120 fps estable
 
-Estado: aceptado e implementado (pasos 1-3; el paso 6 no hizo falta). Amplía ADR-022 (valores de fps) y ADR-026 (ritmo de captura).
+Estado: aceptado e implementado (pasos 1-3 y prioridad del paso 6; `FrameArrived` sigue pendiente). Amplía ADR-022 (valores de fps) y ADR-026 (ritmo de captura).
 
 ## Contexto
 Objetivo: grabar a 30, 60 o 120 fps; 120 debe sostenerse con un juego a 120 fps o más.
@@ -57,6 +57,8 @@ Banco de pruebas temporal: `WgcCapture` con ruta GPU, `next_frame` en bucle dura
    - La línea de stats ya está en frames/s.
    - Audio: sin cambios si se arregla el punto 3 de Causas.
 6. **Opcional** si después de los pasos 1-2 sigue habiendo jitter: el evento `FrameArrived` en lugar del sondeo de 2 ms, y MMCSS "Capture" en el hilo del pipeline.
+    - Implementado (2026-11-28): MMCSS "Capture" en el hilo del pipeline (revertido al salir), `IDXGIDevice::SetGPUThreadPriority(7)` al crear el device de captura y `D3DKMTSetProcessSchedulingPriorityClass(HIGH)` para el proceso (nunca `REALTIME`). Todo detrás de `OTOMACHI_GPU_PRIORITY` (activo por defecto, `"0"` lo desactiva); los fallos se registran con `warn!` y no detienen el pipeline. `FrameArrived` sigue **fuera de alcance**.
+    - La misma línea `pipeline stats` añade p50/p99 por ventana de 60 s de `wait`, `copy` (`copy_to_slot`/`copy_frame`) y `encode` (`encode_gpu`/`encode_scaled_sync`), con histogramas fijos de 0,5 ms hasta 100 ms + cubo de desbordamiento. Solo al log, sin IPC.
 
 ## Verificación ("120 estable")
 Usar la fuente D3D topmost o un juego a 120 fps o más, 5 minutos (5 líneas de stats). En cada línea:

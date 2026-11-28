@@ -378,6 +378,141 @@ impl CfrClock {
     }
 }
 
+/// Width of one stage-timing bucket, in milliseconds.
+const STAGE_BUCKET_MS: f64 = 0.5;
+/// 0..100 ms in half-millisecond buckets, plus one bucket for >= 100 ms.
+const STAGE_BUCKETS: usize = 200;
+const STAGE_SLOTS: usize = STAGE_BUCKETS + 1;
+
+/// Fixed histogram of one pipeline stage's duration. The hot path is a single
+/// relaxed atomic increment: no allocation and no locking per frame.
+#[derive(Debug)]
+pub struct DurationHistogram {
+    buckets: [std::sync::atomic::AtomicU64; STAGE_SLOTS],
+}
+
+impl Default for DurationHistogram {
+    fn default() -> Self {
+        Self {
+            buckets: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+}
+
+impl DurationHistogram {
+    /// Adds one sample. Longer durations saturate in the last bucket.
+    pub fn record(&self, duration: Duration) {
+        let ms = duration.as_secs_f64() * 1000.0;
+        let bucket = (ms / STAGE_BUCKET_MS) as usize;
+        self.buckets[bucket.min(STAGE_BUCKETS)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> [u64; STAGE_SLOTS] {
+        std::array::from_fn(|i| self.buckets[i].load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// Nearest-rank percentiles of a window, in milliseconds (bucket lower bounds).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StagePercentiles {
+    pub p50_ms: f64,
+    pub p99_ms: f64,
+    pub samples: u64,
+}
+
+impl StagePercentiles {
+    fn from_counts(counts: &[u64; STAGE_SLOTS]) -> Self {
+        let samples = counts.iter().sum();
+        let percentile = |q: f64| -> f64 {
+            if samples == 0 {
+                return 0.0;
+            }
+            let target = (q * samples as f64).ceil() as u64;
+            let mut seen = 0;
+            for (i, &n) in counts.iter().enumerate() {
+                seen += n;
+                if seen >= target {
+                    return i as f64 * STAGE_BUCKET_MS;
+                }
+            }
+            STAGE_BUCKETS as f64 * STAGE_BUCKET_MS
+        };
+        Self {
+            p50_ms: percentile(0.5),
+            p99_ms: percentile(0.99),
+            samples,
+        }
+    }
+}
+
+/// Percentiles of `wait`, `copy` and `encode` for one stats window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StageStats {
+    pub wait: StagePercentiles,
+    pub copy: StagePercentiles,
+    pub encode: StagePercentiles,
+}
+
+#[derive(Debug)]
+struct StageWindow {
+    wait: [u64; STAGE_SLOTS],
+    copy: [u64; STAGE_SLOTS],
+    encode: [u64; STAGE_SLOTS],
+}
+
+impl Default for StageWindow {
+    fn default() -> Self {
+        Self {
+            wait: [0; STAGE_SLOTS],
+            copy: [0; STAGE_SLOTS],
+            encode: [0; STAGE_SLOTS],
+        }
+    }
+}
+
+/// The three stage histograms plus the previous 60 s window. Cumulative bucket
+/// counts are never cleared (they are atomics shared with other threads); each
+/// window is the difference between two snapshots.
+#[derive(Debug, Default)]
+pub struct StageTimings {
+    pub wait: DurationHistogram,
+    pub copy: DurationHistogram,
+    pub encode: DurationHistogram,
+    last: std::sync::Mutex<StageWindow>,
+}
+
+impl StageTimings {
+    /// Percentiles for the samples added since the previous call.
+    pub fn window(&self) -> StageStats {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let (wait, copy, encode) = (
+            self.wait.snapshot(),
+            self.copy.snapshot(),
+            self.encode.snapshot(),
+        );
+        let delta = |now: &[u64; STAGE_SLOTS], before: &[u64; STAGE_SLOTS]| {
+            std::array::from_fn(|i| now[i].saturating_sub(before[i]))
+        };
+        let stats = StageStats {
+            wait: StagePercentiles::from_counts(&delta(&wait, &last.wait)),
+            copy: StagePercentiles::from_counts(&delta(&copy, &last.copy)),
+            encode: StagePercentiles::from_counts(&delta(&encode, &last.encode)),
+        };
+        *last = StageWindow { wait, copy, encode };
+        stats
+    }
+
+    /// Discards samples recorded before a pause (the next window starts fresh).
+    pub fn reset_window(&self) {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        *last = StageWindow {
+            wait: self.wait.snapshot(),
+            copy: self.copy.snapshot(),
+            encode: self.encode.snapshot(),
+        };
+    }
+}
+
 /// Counters updated by the pipeline thread.
 #[derive(Debug, Default)]
 pub struct PipelineStats {
@@ -397,6 +532,8 @@ pub struct PipelineStats {
     pub packets: std::sync::atomic::AtomicU64,
     /// Bytes produced by the encoder.
     pub bytes: std::sync::atomic::AtomicU64,
+    /// Per-stage durations (log only; never sent over IPC).
+    pub timings: StageTimings,
 }
 
 /// Plain snapshot of [`PipelineStats`].
@@ -433,6 +570,13 @@ impl PipelineStats {
 /// How often the capturing pipeline logs its frame counters.
 const STATS_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Whether to ask Windows for GPU/CPU priority (`OTOMACHI_GPU_PRIORITY`, on by
+/// default; `"0"` disables it, like `OTOMACHI_GPU_PATH`).
+#[must_use]
+pub fn gpu_priority_enabled() -> bool {
+    std::env::var("OTOMACHI_GPU_PRIORITY").map_or(true, |v| v != "0")
+}
+
 /// Per-second rates between two snapshots: real frames from the source,
 /// repeats, pacer drops and slow encodes (evidence for performance work).
 fn stats_rates(prev: &StatsSnapshot, now: &StatsSnapshot, secs: f64) -> [f64; 6] {
@@ -448,10 +592,16 @@ fn stats_rates(prev: &StatsSnapshot, now: &StatsSnapshot, secs: f64) -> [f64; 6]
 }
 
 #[cfg(windows)]
-fn log_stats(prev: &StatsSnapshot, now: &StatsSnapshot, elapsed: std::time::Duration) {
+fn log_stats(
+    prev: &StatsSnapshot,
+    now: &StatsSnapshot,
+    elapsed: std::time::Duration,
+    timings: &StageTimings,
+) {
     let secs = elapsed.as_secs_f64();
     let [captured, encoded, repeated, dropped, slow, skipped] = stats_rates(prev, now, secs);
     let kbps = now.bytes.saturating_sub(prev.bytes) as f64 * 8.0 / 1000.0 / secs.max(f64::EPSILON);
+    let stages = timings.window();
     tracing::info!(
         captured_fps = format!("{captured:.1}"),
         encoded_fps = format!("{encoded:.1}"),
@@ -460,6 +610,12 @@ fn log_stats(prev: &StatsSnapshot, now: &StatsSnapshot, elapsed: std::time::Dura
         slow_encodes_per_s = format!("{slow:.2}"),
         skipped_slots_per_s = format!("{skipped:.2}"),
         kbps = format!("{kbps:.0}"),
+        wait_p50_ms = format!("{:.2}", stages.wait.p50_ms),
+        wait_p99_ms = format!("{:.2}", stages.wait.p99_ms),
+        copy_p50_ms = format!("{:.2}", stages.copy.p50_ms),
+        copy_p99_ms = format!("{:.2}", stages.copy.p99_ms),
+        encode_p50_ms = format!("{:.2}", stages.encode.p50_ms),
+        encode_p99_ms = format!("{:.2}", stages.encode.p99_ms),
         "pipeline stats"
     );
 }
@@ -672,6 +828,87 @@ mod win {
         crop_bgra_to_even, fit_size, parse_dynamic_source, parse_source, plan_encoder,
         repeat_timeout,
     };
+
+    /// GPU/CPU priority requests for the pipeline thread, behind
+    /// `OTOMACHI_GPU_PRIORITY`. The capture device's `SetGPUThreadPriority(7)`
+    /// is applied in `otomachi-capture-win` when the device is created.
+    mod priority {
+        // Win32 priority APIs are COM-free but unsafe; each call has a SAFETY note.
+        #![allow(unsafe_code)]
+
+        use tracing::{info, warn};
+        use windows::Wdk::Graphics::Direct3D::{
+            D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, D3DKMTSetProcessSchedulingPriorityClass,
+        };
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{
+            AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, GetCurrentProcess,
+        };
+        use windows::core::w;
+
+        /// MMCSS task that gives capture threads a steadier CPU schedule (OBS).
+        const MMCSS_TASK: windows::core::PCWSTR = w!("Capture");
+
+        /// Holds the MMCSS registration until the pipeline thread exits.
+        #[must_use]
+        pub(super) struct PipelinePriority {
+            mmcss: Option<HANDLE>,
+        }
+
+        impl PipelinePriority {
+            /// Applies the process GPU scheduling priority (HIGH, never
+            /// REALTIME) and the MMCSS class. Every failure is non-fatal.
+            pub(super) fn acquire() -> Self {
+                if !super::super::gpu_priority_enabled() {
+                    info!("GPU/CPU priority disabled (OTOMACHI_GPU_PRIORITY=0)");
+                    return Self { mmcss: None };
+                }
+                // SAFETY: `GetCurrentProcess` is a valid process handle for this call.
+                let status = unsafe {
+                    D3DKMTSetProcessSchedulingPriorityClass(
+                        GetCurrentProcess(),
+                        D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH,
+                    )
+                };
+                if status.0 >= 0 {
+                    info!("process GPU scheduling priority set to HIGH");
+                } else {
+                    warn!(
+                        ntstatus = format_args!("{:#x}", status.0 as u32),
+                        "could not set process GPU scheduling priority (HIGH); continuing"
+                    );
+                }
+                let mut task_index = 0u32;
+                // SAFETY: `MMCSS_TASK` is a null-terminated wide string and
+                // `task_index` is a valid out-pointer used for this call only.
+                let handle =
+                    unsafe { AvSetMmThreadCharacteristicsW(MMCSS_TASK, &mut task_index) }.ok();
+                let mmcss = if let Some(handle) = handle {
+                    info!(
+                        task = "Capture",
+                        task_index, "MMCSS Capture class set on the pipeline thread"
+                    );
+                    Some(handle)
+                } else {
+                    warn!("could not set MMCSS 'Capture' class; continuing");
+                    None
+                };
+                Self { mmcss }
+            }
+        }
+
+        impl Drop for PipelinePriority {
+            fn drop(&mut self) {
+                if let Some(handle) = self.mmcss.take() {
+                    // SAFETY: `handle` came from AvSetMmThreadCharacteristicsW
+                    // on this thread and has not been reverted yet.
+                    if let Err(e) = unsafe { AvRevertMmThreadCharacteristics(handle) } {
+                        warn!(error = %e, "could not revert MMCSS Capture class");
+                    }
+                }
+            }
+        }
+    }
 
     /// Real monitors and windows as IPC `CaptureSourceInfo` (`monitor:N` / `process:<exe>`).
     ///
@@ -1330,6 +1567,9 @@ mod win {
             .build()
             .map_err(|e| OtomachiError::Fatal(format!("pipeline runtime: {e}")))?;
 
+        // Request GPU/CPU priority once per pipeline start; MMCSS is reverted
+        // when this guard is dropped (also on an early error).
+        let _priority = priority::PipelinePriority::acquire();
         // 1 ms timer resolution so polling/timeouts can sustain high fps.
         let _timer = HighResTimer::begin();
         let mut capture = WgcCapture::new(config.source.clone());
@@ -1462,6 +1702,7 @@ mod win {
                         enc.request_keyframe();
                     }
                     last_stats = (Instant::now(), stats.snapshot());
+                    stats.timings.reset_window();
                 }
                 // Transient GPU failures are retried after a backoff. Drain the
                 // CPU encoder first, then force a new encoder on the GPU device
@@ -1482,7 +1723,7 @@ mod win {
                 }
                 if last_stats.0.elapsed() >= super::STATS_LOG_INTERVAL {
                     let now = stats.snapshot();
-                    super::log_stats(&last_stats.1, &now, last_stats.0.elapsed());
+                    super::log_stats(&last_stats.1, &now, last_stats.0.elapsed(), &stats.timings);
                     last_stats = (Instant::now(), now);
                 }
 
@@ -1496,6 +1737,7 @@ mod win {
                     .max(Duration::from_millis(1)),
                     _ => initial_wait,
                 };
+                let wait_started = Instant::now();
                 let fresh = match rt
                     .block_on(async { tokio::time::timeout(wait, capture.next_frame()).await })
                 {
@@ -1507,9 +1749,12 @@ mod win {
                     Ok(Err(e)) => return Err(e),
                     Err(_elapsed) => None,
                 };
+                stats.timings.wait.record(wait_started.elapsed());
 
                 let raw_pts = if let Some(f) = fresh {
                     stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+                    // Duration of `copy_to_slot` / `copy_frame` inside WGC.
+                    stats.timings.copy.record(capture.last_copy_duration());
                     let base = match t0 {
                         Some(base) => base,
                         None => {
@@ -1678,41 +1923,45 @@ mod win {
                 }
 
                 let started = Instant::now();
-                let packets = if capture.gpu_frames() {
+                let encode_result = if capture.gpu_frames() {
                     let Some(g) = capture.gpu_frame() else {
                         continue;
                     };
                     let (pts, dur) = (h.frame.meta.pts, h.frame.meta.duration);
-                    match enc.encode_gpu(&g.texture, h.width, h.height, pts, dur) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            warn!(error = %e, "GPU encode failed; switching to the CPU path");
-                            // `drain_sync` submits the frame pending in the NV12
-                            // ring before draining the MFT, so no frame is lost.
-                            if let Some(mut old) = encoder.take() {
-                                drain_and_send(&mut pending_stream, &mut old, tx, stop, stats);
-                            }
-                            if gpu_path_allowed && capture.d3d_device().is_some() {
-                                if gpu_retry.on_failure(Instant::now()) {
-                                    warn!(
-                                        "GPU frame path retries exhausted; staying on the CPU path"
-                                    );
-                                } else {
-                                    info!("GPU frame path retry scheduled");
-                                }
-                            }
-                            leave_gpu_path(&mut capture, h)?;
-                            continue;
-                        }
-                    }
+                    enc.encode_gpu(&g.texture, h.width, h.height, pts, dur)
                 } else {
-                    enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)?
+                    enc.encode_scaled_sync(&h.frame, h.width as usize, h.height as usize)
+                };
+                let encode_elapsed = started.elapsed();
+                stats.timings.encode.record(encode_elapsed);
+                let packets = match encode_result {
+                    Ok(p) => p,
+                    Err(e) => {
+                        if !capture.gpu_frames() {
+                            return Err(e);
+                        }
+                        warn!(error = %e, "GPU encode failed; switching to the CPU path");
+                        // `drain_sync` submits the frame pending in the NV12
+                        // ring before draining the MFT, so no frame is lost.
+                        if let Some(mut old) = encoder.take() {
+                            drain_and_send(&mut pending_stream, &mut old, tx, stop, stats);
+                        }
+                        if gpu_path_allowed && capture.d3d_device().is_some() {
+                            if gpu_retry.on_failure(Instant::now()) {
+                                warn!("GPU frame path retries exhausted; staying on the CPU path");
+                            } else {
+                                info!("GPU frame path retry scheduled");
+                            }
+                        }
+                        leave_gpu_path(&mut capture, h)?;
+                        continue;
+                    }
                 };
                 stats.frames_encoded.fetch_add(1, Ordering::Relaxed);
                 if capture.gpu_frames() {
                     gpu_retry.on_healthy(started);
                 }
-                if started.elapsed() > Duration::from_nanos(2 * interval_ns as u64) {
+                if encode_elapsed > Duration::from_nanos(2 * interval_ns as u64) {
                     stats.slow_encodes.fetch_add(1, Ordering::Relaxed);
                 }
                 if !packets.is_empty() && !send_stream(&mut pending_stream, enc, tx, stop) {
@@ -2029,6 +2278,42 @@ mod tests {
             super::stats_rates(&prev, &now, 60.0),
             [20.0, 60.0, 40.0, 1.0, 0.05, 0.0]
         );
+    }
+
+    #[test]
+    fn stage_histogram_reports_p50_and_p99_per_window() {
+        let timings = StageTimings::default();
+        for _ in 0..50 {
+            timings.wait.record(Duration::from_micros(500));
+        }
+        for _ in 0..30 {
+            timings.wait.record(Duration::from_millis(5));
+        }
+        for _ in 0..19 {
+            timings.wait.record(Duration::from_millis(80));
+        }
+        // Beyond 100 ms saturates in the overflow bucket.
+        timings.wait.record(Duration::from_millis(250));
+        timings.copy.record(Duration::from_millis(3));
+        timings.encode.record(Duration::from_millis(7));
+        let first = timings.window();
+        assert_eq!(first.wait.samples, 100);
+        assert_eq!(first.wait.p50_ms, 0.5);
+        assert_eq!(first.wait.p99_ms, 80.0);
+        assert_eq!((first.copy.p50_ms, first.copy.p99_ms), (3.0, 3.0));
+        assert_eq!((first.encode.p50_ms, first.encode.p99_ms), (7.0, 7.0));
+        // The next window only sees new samples, not cumulative totals.
+        for _ in 0..4 {
+            timings.wait.record(Duration::from_millis(2));
+        }
+        let second = timings.window();
+        assert_eq!(second.wait.samples, 4);
+        assert_eq!((second.wait.p50_ms, second.wait.p99_ms), (2.0, 2.0));
+        assert_eq!((second.copy.samples, second.encode.samples), (0, 0));
+        // A reset starts an empty window (used when capture resumes).
+        timings.reset_window();
+        let third = timings.window();
+        assert_eq!((third.wait.samples, third.wait.p50_ms), (0, 0.0));
     }
 
     #[test]

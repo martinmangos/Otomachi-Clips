@@ -232,7 +232,7 @@ try {
     $statsB = Get-FrameStats $csvB
     if ($DryRun) {
         New-Item -ItemType Directory -Force (Split-Path $engineLog) | Out-Null
-        'INFO otomachi_engine::pipeline: pipeline stats captured_fps="118.9" encoded_fps="120.0" repeated_fps="1.1" dropped_fps="0.0" slow_encodes_per_s="0.00" skipped_slots_per_s="0.00" kbps="14500"' | Set-Content $engineLog
+        'INFO otomachi_engine::pipeline: pipeline stats captured_fps="118.9" encoded_fps="120.0" repeated_fps="1.1" dropped_fps="0.0" slow_encodes_per_s="0.00" skipped_slots_per_s="0.00" kbps="14500" wait_p50_ms="0.50" wait_p99_ms="2.00" copy_p50_ms="1.00" copy_p99_ms="4.00" encode_p50_ms="7.50" encode_p99_ms="12.00"' | Set-Content $engineLog
     }
 } finally {
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
@@ -245,7 +245,7 @@ function Get-EngineStats {
     if (Test-Path $engineLog) { $lines = @(Get-Content $engineLog | Where-Object { $_ -match 'pipeline stats' } | ForEach-Object { $_ -replace '\x1b\[[0-9;]*m', '' }) }
     if ($lines.Count -eq 0) { return $null }
     $o = @{ Lines = $lines.Count }
-    foreach ($k in 'captured_fps', 'encoded_fps', 'repeated_fps', 'dropped_fps', 'slow_encodes_per_s', 'skipped_slots_per_s', 'kbps') {
+    foreach ($k in 'captured_fps', 'encoded_fps', 'repeated_fps', 'dropped_fps', 'slow_encodes_per_s', 'skipped_slots_per_s', 'kbps', 'wait_p50_ms', 'wait_p99_ms', 'copy_p50_ms', 'copy_p99_ms', 'encode_p50_ms', 'encode_p99_ms') {
         $v = @($lines | ForEach-Object { if ($_ -match "$k=`"?([0-9.]+)") { [double]::Parse($Matches[1], $inv) } })
         $o[$k] = if ($v.Count) { [math]::Round(($v | Measure-Object -Average).Average, 2) } else { $null }
     }
@@ -283,7 +283,8 @@ if ($eng) {
 
 $engTxt = if ($eng) {
     "- Capturados: $($eng.captured_fps) fps | codificados: $($eng.encoded_fps) fps | repetidos: $($eng.repeated_fps) fps | descartados: $($eng.dropped_fps) fps`n" +
-    "- Encodes lentos/s: $($eng.slow_encodes_per_s) | skipped_slots/s: $($eng.skipped_slots_per_s) | bitrate: $($eng.kbps) kbps (promedio de $($eng.Lines) lineas de stats)"
+    "- Encodes lentos/s: $($eng.slow_encodes_per_s) | skipped_slots/s: $($eng.skipped_slots_per_s) | bitrate: $($eng.kbps) kbps (promedio de $($eng.Lines) lineas de stats)`n" +
+    "- P99 por etapa (ms): wait $($eng.wait_p99_ms) | copy $($eng.copy_p99_ms) | encode $($eng.encode_p99_ms)"
 } else { "- Sin estadisticas del motor." }
 
 $gpu = (Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) ($($_.DriverVersion))" }) -join '; '
