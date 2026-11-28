@@ -134,10 +134,10 @@ public sealed partial class MainWindow : Window
     {
         var scale = NativeMethods.GetDpiForWindow(_handle) / 96.0;
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-        var width = Math.Min((int)(1200 * scale), area.Width);
-        var height = Math.Min((int)(780 * scale), area.Height);
+        var width = Math.Min((int)(980 * scale), area.Width);
+        var height = Math.Min((int)(720 * scale), area.Height);
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
-        _presenter.PreferredMinimumWidth = Math.Min((int)(760 * scale), area.Width);
+        _presenter.PreferredMinimumWidth = Math.Min((int)(680 * scale), area.Width);
         _presenter.PreferredMinimumHeight = Math.Min((int)(560 * scale), area.Height);
     }
 

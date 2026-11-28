@@ -70,16 +70,19 @@ La estructura sigue a la app Tauri: la marca vive en el panel lateral, no en la 
 | Medida | Valor |
 |--------|-------|
 | Barra de título | Solo zona de arrastre, del alto exacto de los botones de ventana (32 px, de `AppWindow.TitleBar.Height`) |
-| Panel lateral | 280 px; compacto (48 px) con la ventana por debajo de 1000 px |
+| Panel lateral | 240 px; compacto (48 px) con la ventana por debajo de 1000 px |
 | Columnas del panel | Marca, iconos y puntos centrados a 24 px; textos a partir de 48 px |
-| Columna de página | Máximo 1000 px, centrada; margen de 56 px (24 px con menos de 800 px de página): `PageColumn` |
+| Columna de página | Máximo 820 px, centrada; margen de 32 px (20 px con menos de 700 px de página): `PageColumn` |
 | Cabecera de página | 28 px arriba y 24 px abajo en todas, para que el título no salte |
 | Rejilla de clips | `ClipGridLayout`: las tarjetas llenan la fila exacta, separadas 12 px |
 | Estados de la rejilla | Resaltado y foco sobre el borde de la tarjeta (sin márgenes ni foco hacia fuera) |
 | Ajustes | Todo control a la derecha mide 280 px; los interruptores no llevan texto al lado |
 
-Se verificó midiendo rectángulos por UI Automation a 100 % de escala, en 1200×780, en el mínimo
-(760×560) y maximizada. **No** se verificó en otras escalas de pantalla ni en tema claro.
+Se verificó midiendo rectángulos por UI Automation a 100 % de escala, en 980×720, en el mínimo
+(680×560) y maximizada. **No** se verificó en otras escalas de pantalla. El 2026-11-28 se compactó
+el layout a petición del usuario (panel 240, columna 820, márgenes 32, controles de Ajustes 240 y
+rejilla de «Últimos clips» como la biblioteca); `ui-smoke.ps1` sigue pasando. El tema claro se
+comprobó con `-LightTheme`, pero su aspecto es visual (ver `docs/winui-manual-checklist.md`).
 
 ### Dos trampas encontradas
 

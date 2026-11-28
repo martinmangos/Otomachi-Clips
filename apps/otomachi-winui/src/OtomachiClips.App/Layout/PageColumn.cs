@@ -7,10 +7,10 @@ namespace OtomachiClips.App.Layout;
 /// <summary>The one horizontal measure every page shares, so their edges line up exactly.</summary>
 public static class PageMetrics
 {
-    public const double MaxWidth = 1000;
-    private const double WideGutter = 56;
-    private const double NarrowGutter = 24;
-    private const double NarrowBelow = 800;
+    public const double MaxWidth = 820;
+    private const double WideGutter = 32;
+    private const double NarrowGutter = 20;
+    private const double NarrowBelow = 700;
 
     /// <summary>Space at each side of the column for a page of this width: always the same on both sides.</summary>
     public static double Gutter(double pageWidth)

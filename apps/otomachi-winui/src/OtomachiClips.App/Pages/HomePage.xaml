@@ -17,7 +17,7 @@
             <StackPanel x:Name="Problems" Spacing="8" />
 
             <!-- Status card: 24 px on every side. -->
-            <Grid Margin="0,0,0,16" Padding="23" ColumnSpacing="24" Style="{StaticResource CardStyle}">
+            <Grid Margin="0,0,0,12" Padding="16" ColumnSpacing="16" Style="{StaticResource CardStyle}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -37,8 +37,8 @@
                 <Button
                     x:Name="SaveButton"
                     Grid.Column="1"
-                    Width="176"
-                    Height="40"
+                    Width="140"
+                    Height="36"
                     VerticalAlignment="Center"
                     AutomationProperties.Name="Guardar clip"
                     Click="OnSave"
@@ -52,7 +52,7 @@
             </Grid>
 
             <!-- Recent clips: 16 px inside the card; thumbnails line up with the heading. -->
-            <Grid Margin="0,0,0,40" Padding="15,11,15,3" Style="{StaticResource CardStyle}">
+            <Grid Margin="0,0,0,24" Padding="12,10,12,0" Style="{StaticResource CardStyle}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />

@@ -27,12 +27,12 @@
             Grid.Row="1"
             CompactModeThresholdWidth="0"
             DisplayModeChanged="OnDisplayModeChanged"
-            ExpandedModeThresholdWidth="1000"
+            ExpandedModeThresholdWidth="760"
             IsBackButtonVisible="Collapsed"
             IsPaneToggleButtonVisible="False"
             IsSettingsVisible="False"
             ItemInvoked="OnNavigationInvoked"
-            OpenPaneLength="280">
+            OpenPaneLength="240">
             <NavigationView.PaneCustomContent>
                 <Grid Height="48" Margin="0,0,0,8">
                     <Ellipse
