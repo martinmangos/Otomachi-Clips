@@ -66,6 +66,56 @@ en reposo no debe haber cambio: misma CPU del motor (±0,5 %) y mismo
 falsos); para el reposo real usa el motor con cada valor de la variable durante
 65 s y compara su CPU con la del mismo barrido.
 
+## Benchmark sintético de juego pesado
+
+`scripts/bench-game-load.ps1` mide la grabación sin depender de un juego real. El ejemplo
+`crates/otomachi-capture-win/examples/game_load.rs` abre una ventana D3D11 topmost a pantalla
+completa (flip-discard, BGRA) y dibuja un triángulo con un pixel shader compilado en tiempo de
+ejecución (`D3DCompile`): fbm/raymarching con `N` iteraciones, cámara que se mueve en cada frame,
+detalle fino en toda la pantalla y una zona HUD con un contador decimal que cambia. Reserva además
+8 GiB de VRAM (tiles de 64 MiB que se van escribiendo) para parecerse al consumo de un juego pesado.
+`Present(0, 0)` va sin vsync; `--fps-cap` limita opcionalmente hasta 240 fps (el techo de Fortnite).
+
+```powershell
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+.\scripts\bench-game-load.ps1                      # 5 escenarios, ~9 min
+.\scripts\bench-game-load.ps1 -Scenarios prio-on,prio-off
+.\scripts\bench-game-load.ps1 -List
+```
+
+El script compila el motor y el ejemplo, calibrando una vez `--load` con `--calibrate` (sube la carga
+hasta que el generador baja de 150 presents/s). Cada escenario usa `OTOMACHI_CONFIG`, `OTOMACHI_DB` y
+`OTOMACHI_PIPE` propios, config temporal (monitor:0, 1920x1080, 120 o 60 fps, 60 Mbps, H.264,
+replay 15 s, audio del sistema), 5 s de calentamiento, 75 s de grabación y dos `SaveReplay` por IPC.
+Escenarios: `prio-on`, `prio-off`, `prio-on-60fps` y `capped-game` (`--fps-cap 144`). Mide una pasada
+de 30 s del generador sin motor como referencia. Escribe `resumen.md`, `results.csv`, logs y clips en
+`%TEMP%\otoclips-bench\<fecha-hora>`. No toca `%APPDATA%\OtomachiClips` ni la carpeta de vídeos;
+mata los procesos que lanza y restaura las variables de entorno aunque falle.
+
+### Resultado 2026-11-28 (RTX 3060, 143 Hz, calibración `load=256`)
+
+El generador solo (30 s) presentó **112,1 fps**, con **91,9 %** del contador
+`\GPU Engine(*engtype_3D)\Utilization Percentage` de su PID y ~98-99 % de GPU global
+(`nvidia-smi`), con **≈ 9,3 GB de VRAM** ocupados (8 GiB reservados por el ejemplo). Con el motor
+grabando, el generador cae a ~105 fps y su contador 3D baja a 27-44 % porque el motor usa el resto
+de la GPU. `resumen.md` y `results.csv` en `%TEMP%\otoclips-bench\20261128-180724\`.
+
+| Escenario | capturados | codificados | skipped/s | lentos/s | wait p99 | copy p99 | encode p99 | kbps | fps juego | GPU3D % | frames clip | fps clip | huecos | hueco máx | dup |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| prio-on | 97,4 | 101,5 | 12,67 | 2,07 | 3,5 | 0 | 18,5 | 50861 | 105,1 | 29,5 | 1615 | 103,68 | 156 | 33,3 ms | 122 |
+| prio-off | 98,5 | 101,4 | 12,98 | 1,63 | 4,0 | 0 | 18,5 | 50858 | 104,9 | 27,0 | 1575 | 102,99 | 161 | 33,3 ms | 74 |
+| prio-on-60fps | 66,5 | 60,0 | 0 | 0 | 23,5 | 0 | 19,5 | 60492 | 106,3 | 43,5 | 895 | 60,00 | 0 | 0 | 37 |
+| capped-game (144) | 97,6 | 100,0 | 13,86 | 2,58 | 4,5 | 0 | 18,5 | 50261 | 104,9 | 0,5 | 1561 | 101,41 | 189 | 33,3 ms | 75 |
+
+Lectura: con contenido difícil a 120 fps el pipeline **no sostiene 120**: codifica ~101 fps,
+salta ~13 huecos/s y los clips tienen 156-189 huecos de hasta 33,3 ms (un vblank a 143 Hz). El
+p99 alto es el de **encode** (18,5 ms), no el de `wait` (3,5-4,5 ms) ni el de `copy` (0 ms): el
+cuello está en la conversión+NVENC, no en la cola de captura. La prioridad GPU apenas cambia el
+resultado (101,5 frente a 101,4 fps; skipped 12,67 frente a 12,98) y los encodes lentos no se
+eliminan. Limitar el juego a 144 fps no ayuda porque la GPU ya lo deja en ~105 fps. A 60 fps sí
+hay convergencia: 60,0 codificados, 0 skipped, 0 huecos y 0 encodes lentos, aunque `wait p99`
+sube a 23,5 ms por la mayor distancia entre frames. No se implementó ninguna optimización.
+
 ## Metodología anterior (spec §14, fases A-D)
 
 El script antiguo medía 4 fases (A sin motor, B motor en `Ready`, C replay activo, D replay + `SaveReplay` cada 10 s) con CPU/RAM/Video Encode de la GPU; está en el historial de git. Las tablas de resultados de abajo vienen de él.
