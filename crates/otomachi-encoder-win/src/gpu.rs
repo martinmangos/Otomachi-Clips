@@ -36,6 +36,8 @@ use windows::core::Interface;
 /// NV12 textures in the ring. Must exceed the frames an asynchronous MFT can
 /// hold; the encoder waits for outputs before it would reuse a texture in use.
 pub(crate) const POOL_SIZE: usize = 12;
+/// Synchronous paths map/encode/unmap or copy to staging within one call, so one texture is enough.
+pub(crate) const SYNC_POOL_SIZE: usize = 1;
 
 fn gpu_err(ctx: &str, e: &windows::core::Error) -> OtomachiError {
     OtomachiError::Encoding(format!("GPU path, {ctx}: {e}"))
@@ -62,13 +64,18 @@ pub(crate) struct GpuConverter {
 }
 
 impl GpuConverter {
-    /// Builds the converter and its NV12 ring for `out_w`x`out_h`. Fails when
-    /// the device cannot do BGRA to NV12 with the video processor.
+    /// Builds the converter and an NV12 ring of `pool_size` textures for
+    /// `out_w`x`out_h`. Fails when the device cannot do BGRA to NV12 with the
+    /// video processor.
     pub(crate) fn new(
         device: &ID3D11Device,
         out_w: u32,
         out_h: u32,
+        pool_size: usize,
     ) -> Result<Self, OtomachiError> {
+        if pool_size == 0 {
+            return Err(OtomachiError::Encoding("GPU path: empty NV12 ring".into()));
+        }
         if crate::fault::video_processor() {
             return Err(OtomachiError::Encoding("injected: video processor".into()));
         }
@@ -109,8 +116,8 @@ impl GpuConverter {
                 CPUAccessFlags: 0,
                 MiscFlags: 0,
             };
-            let mut textures = Vec::with_capacity(POOL_SIZE);
-            for _ in 0..POOL_SIZE {
+            let mut textures = Vec::with_capacity(pool_size);
+            for _ in 0..pool_size {
                 let mut tex: Option<ID3D11Texture2D> = None;
                 device
                     .CreateTexture2D(&desc, None, Some(&mut tex))
@@ -404,7 +411,7 @@ impl Nv12Readback {
         Ok(Self {
             device: device.clone(),
             ctx,
-            converter: GpuConverter::new(device, out_w, out_h)?,
+            converter: GpuConverter::new(device, out_w, out_h, SYNC_POOL_SIZE)?,
             staging: [None, None],
             next: 0,
         })
@@ -668,18 +675,34 @@ mod tests {
         let mut tex = None;
         // SAFETY: valid descriptor/data; `bgra` outlives the call.
         unsafe { dev.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }.ok()?;
-        let mut conv = GpuConverter::new(&dev, out as u32, out as u32).ok()?;
+        let mut conv = GpuConverter::new(&dev, out as u32, out as u32, POOL_SIZE).ok()?;
         let nv12 = conv
             .convert(&tex?, src as u32, src as u32)
             .expect("convert");
+        read_nv12(&dev, &ctx, &nv12, out)
+    }
+
+    /// Reads an NV12 texture back into tightly packed CPU bytes.
+    fn read_nv12(
+        dev: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        nv12: &ID3D11Texture2D,
+        out: usize,
+    ) -> Option<Vec<u8>> {
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Width: out as u32,
             Height: out as u32,
+            MipLevels: 1,
+            ArraySize: 1,
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             Format: DXGI_FORMAT_NV12,
-            ..desc
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            MiscFlags: 0,
         };
         let mut staging = None;
         // SAFETY: valid descriptor; the mapped memory covers RowPitch * height * 3/2.
@@ -687,7 +710,7 @@ mod tests {
             dev.CreateTexture2D(&staging_desc, None, Some(&mut staging))
                 .ok()?;
             let staging = staging?;
-            ctx.CopyResource(&staging, &nv12);
+            ctx.CopyResource(&staging, nv12);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
             let pitch = m.RowPitch as usize;
@@ -739,6 +762,36 @@ mod tests {
             return;
         };
         assert_close(&gpu, &bgra_to_nv12(&quadrants(out), out, out), out, 4);
+    }
+
+    #[test]
+    fn sync_ring_converts_many_frames_without_corruption() {
+        let size = 64;
+        let Some((dev, ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        let bgra = quadrants(size);
+        let Some(tex) = bgra_texture(&dev, &bgra, size, size) else {
+            eprintln!("SKIP: cannot upload the BGRA texture");
+            return;
+        };
+        let Ok(mut conv) = GpuConverter::new(&dev, size as u32, size as u32, SYNC_POOL_SIZE) else {
+            eprintln!("SKIP: no D3D11 video processor");
+            return;
+        };
+        let expected = bgra_to_nv12(&bgra, size, size);
+        // Reuses the single texture of the NVENC/readback ring many times.
+        for i in 0..(3 * SYNC_POOL_SIZE + 3) {
+            let nv12 = conv
+                .convert(&tex, size as u32, size as u32)
+                .expect("convert");
+            let Some(packed) = read_nv12(&dev, &ctx, &nv12, size) else {
+                eprintln!("SKIP: cannot read the NV12 texture (frame {i})");
+                return;
+            };
+            assert_close(&packed, &expected, size, 4);
+        }
     }
 
     #[test]
@@ -850,6 +903,46 @@ mod tests {
             .expect("previous frame");
         assert_eq!(third.pts_ns, step_ns);
         assert_eq!(third.nv12, second.nv12);
+    }
+
+    #[test]
+    fn readback_survives_more_frames_than_the_nv12_ring() {
+        let size = 64;
+        let Some((dev, _ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        let bgra = quadrants(size);
+        let Some(tex) = bgra_texture(&dev, &bgra, size, size) else {
+            eprintln!("SKIP: cannot upload the BGRA texture");
+            return;
+        };
+        let Ok(mut reader) = Nv12Readback::new(&dev, size as u32, size as u32) else {
+            eprintln!("SKIP: no D3D11 video processor");
+            return;
+        };
+        let frames = 3 * SYNC_POOL_SIZE + 3;
+        let step = Duration::from_nanos(1_000_000_000 / 60);
+        let step_ns = i64::try_from(step.as_nanos()).expect("pts");
+        let expected = bgra_to_nv12(&bgra, size, size);
+        let mut delivered = 0;
+        for i in 0..frames {
+            let pts = i as i64 * step_ns;
+            if let Some(frame) = reader
+                .convert(&tex, size as u32, size as u32, pts, step)
+                .expect("convert")
+            {
+                assert_eq!(frame.pts_ns, pts - step_ns, "frames stay in order");
+                assert_close(&frame.nv12, &expected, size, 4);
+                delivered += 1;
+            }
+        }
+        if let Some(frame) = reader.finish().expect("finish") {
+            assert_eq!(frame.pts_ns, (frames as i64 - 1) * step_ns);
+            assert_close(&frame.nv12, &expected, size, 4);
+            delivered += 1;
+        }
+        assert_eq!(delivered, frames, "no frame is lost after reusing the ring");
     }
 
     #[test]

@@ -217,6 +217,8 @@ En una repetición del escenario 2 con el búfer lleno, los contadores del proce
      el ticker y el servidor IPC en menos hilos, y recortar el working set cuando el búfer esté lleno
      (`EmptyWorkingSet`), sin tocar la configuración ni los valores por defecto.
 
+- **Anillo NV12 (2026-11-27):** el MFT hardware asíncrono mantiene `POOL_SIZE = 12`; NVENC SDK y `Nv12Readback` usan `SYNC_POOL_SIZE = 1` (sin buffers en vuelo: `frameIntervalP=1`, `lookaheadDepth=0`, map/encode/unmap en la misma llamada y copia a staging en el mismo contexto). Antes → después, 2 pasadas por escenario, bytes privados con el búfer lleno (y, entre paréntesis, normalizados restando `kbps × 60 / 8` para quitar el ruido del bitrate del escritorio): 2-real 224,4/267,4 → 196,1/172,0 MB (174,5 → 126,4 MB, −48 MB); 4-mft, control que sigue con 12, 231,4/259,5 → 256,7/201,3 MB (168,4 → 168,1 MB, sin cambio); 7-software 313,4/318,2 → 267,8/251,6 MB (275,3 → 233,7 MB, −42 MB). `slow_encodes` 0,00 en todas salvo 0,05 en una pasada anterior del control; `encoded_fps` 59,8–60,0 antes y 59,9–60,0 después. Las texturas estaban en memoria del proceso, no solo en VRAM.
+
 Para repetir: `.\scripts\measure-engine-memory.ps1` (los 7 escenarios, ~16 min) o
 `.\scripts\measure-engine-memory.ps1 -Scenarios 2-real,3-no-audio`. Los CSV y logs quedan en
 `%TEMP%\otoclips-mem\<escenario>\`.

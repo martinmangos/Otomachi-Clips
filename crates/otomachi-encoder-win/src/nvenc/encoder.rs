@@ -11,7 +11,7 @@ use windows::core::Interface;
 
 use super::api::{Api, Session, codec_guid, nv};
 use super::sys;
-use crate::gpu::GpuConverter;
+use crate::gpu::{GpuConverter, SYNC_POOL_SIZE};
 
 /// What the encoder needs to open a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,7 @@ impl NvencEncoder {
         if cfg.codec == Codec::Av1 {
             return Err(OtomachiError::Unsupported("NVENC AV1 not wired yet".into()));
         }
-        let gpu = GpuConverter::new(device, cfg.width, cfg.height)?;
+        let gpu = GpuConverter::new(device, cfg.width, cfg.height, SYNC_POOL_SIZE)?;
         let session = api.open_session(device)?;
         let h = session.h;
         let codec = codec_guid(cfg.codec);

@@ -43,6 +43,8 @@ $all = @(    @{ Name = "1-simulated";  Args = @("--simulated");                 
 
 if ($List) { $all | ForEach-Object { $_.Name }; return }
 
+# `powershell.exe -File ... -Scenarios 2-real,4-mft` binds one string; split it.
+$Scenarios = @($Scenarios | ForEach-Object { $_ -split ',' })
 if (-not $Scenarios) { $Scenarios = $all.Name }
 $selected = $all | Where-Object { $Scenarios -contains $_.Name }
 if (-not $selected) { throw "no known scenario in: $($Scenarios -join ', ')" }

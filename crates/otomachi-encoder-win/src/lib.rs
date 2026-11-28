@@ -1442,7 +1442,7 @@ impl MfVideoEncoder {
             return;
         };
         let (w, h) = (self.settings.width, self.settings.height);
-        let result = GpuConverter::new(device, w, h).and_then(|conv| {
+        let result = GpuConverter::new(device, w, h, POOL_SIZE).and_then(|conv| {
             if fault::d3d_manager() {
                 return Err(OtomachiError::Encoding("injected: SET_D3D_MANAGER".into()));
             }

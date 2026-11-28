@@ -280,6 +280,30 @@ fn stream_300_frames_gop_and_decodes() {
 }
 
 #[test]
+fn sync_ring_encodes_more_frames_than_textures() {
+    let _hw = crate::hw_lock();
+    let Some((api, dev)) = setup() else { return };
+    let (w, h) = (640, 360);
+    let frames = noise_frames(&dev, w, h, 4);
+    let mut enc = NvencEncoder::new(&api, config(Codec::H264, w, h, 60), &dev).expect("new");
+    let frames_to_encode = crate::gpu::SYNC_POOL_SIZE * 3 + 3;
+    let step = Duration::from_nanos(1_000_000_000 / 60);
+    let mut packets = 0;
+    for i in 0..frames_to_encode {
+        let pts = i as i64 * 1_000_000_000 / 60;
+        packets += enc
+            .encode_gpu(&frames[i % frames.len()], w, h, pts, step)
+            .expect("encode")
+            .len();
+    }
+    packets += enc.drain_sync().expect("drain").len();
+    assert_eq!(
+        packets, frames_to_encode,
+        "every frame past the one-texture ring produced a packet"
+    );
+}
+
+#[test]
 fn request_keyframe_forces_idr() {
     let _hw = crate::hw_lock();
     let Some((api, dev)) = setup() else { return };
