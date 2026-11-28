@@ -1,4 +1,4 @@
-﻿# 🪟 OtomachiClips — Continuar en Windows
+# 🪟 OtomachiClips — Continuar en Windows
 
 **Fecha de documentación:** 2026-11-23
 

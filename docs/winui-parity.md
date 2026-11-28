@@ -1,4 +1,4 @@
-﻿# Paridad del dashboard WinUI 3 (ADR-029)
+# Paridad del dashboard WinUI 3 (ADR-029)
 
 Inventario sacado del código de `apps/otomachi-desktop` (29 comandos, `ui/`, bandeja, aviso).
 

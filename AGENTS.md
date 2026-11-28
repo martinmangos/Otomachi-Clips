@@ -1,4 +1,4 @@
-﻿# OtomachiClips — Agent Quick Reference
+# OtomachiClips — Agent Quick Reference
 
 ## Reparto de modelos
 - **Opus 5.5** → Arquitectura, planificación, orquestación y problemas complejos.
@@ -43,7 +43,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Puntos de extensión
 - **M1/M2/M3:** Pipeline integrado (WGC + H.264/HEVC/AV1 por Media Foundation —hardware asíncrono con vuelta a software— + WASAPI loopback/micrófono con una pista AAC-LC en MP4). Pausa de captura/encode en `Ready`.
-- **M10:** instalador NSIS (ADR-015), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
+- **M10:** instalador Velopack (ADR-029, `scripts/build-winui-installer.ps1`), hotkey global (ADR-013), configuración persistente TOML (ADR-014), autoarranque en registro Windows y pausa en `Ready` (ADR-016), bandeja y aviso de clip (ADR-019/024).
 - **Pendiente:** firma de código, verificar AMD/Intel/AV1, miniaturas y pantalla de diagnósticos.
 
 ## Contratos que no deben romperse sin versionar

@@ -1,4 +1,4 @@
-﻿# Créditos
+# Créditos
 
 OtomachiClips es un proyecto personal, sin fines comerciales, para compartir con amigos.
 

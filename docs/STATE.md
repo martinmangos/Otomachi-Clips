@@ -1,4 +1,4 @@
-﻿# OtomachiClips — Project State
+# OtomachiClips — Project State
 
 **Última actualización:** 2026-11-27
 
@@ -21,7 +21,7 @@ Las voces compartidas viven en `assets/sounds/`. El código recuperable queda en
 | M3 — Audio WASAPI | ✅ Completo | `otomachi-audio`: loopback, micrófono y dispositivo por id, modo compartido, f32 (ADR-011). AAC-LC en `AacEncoder` (MF), pista `soun` en el MP4 e integración en el engine con silencio de huecos y `--no-audio` (ADR-012). Pendiente: audio por proceso y reconexión de dispositivo. |
 | M4 — Replay buffer | ✅ Completo | Buffer circular, índice temporal, evicción FIFO/edad, snapshots. 11 tests. |
 | M5 — Engine persistente e IPC | ✅ Completo | Protocolo Serde, framing, transporte Named Pipe async, servidor de engine y cliente. Tests unitarios + E2E. |
-| M6 — UI | 🟡 Funcional | Dashboard Tauri 2 conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Reproductor de clips en la biblioteca. Pendiente: miniaturas. |
+| M6 — UI | 🟡 Funcional | Dashboard WinUI 3 (ADR-029) conectado por Named Pipe: estado, buffer, guardado, biblioteca, ajustes y fuentes reales (monitores/ventanas). Selector de fuente que reinicia el pipeline (`SetSource`) y reinicio con `Reconfigure`. Reproductor de clips en la biblioteca. Pendiente: miniaturas. |
 | M7 — Compatibilidad multi-GPU | ⬜ Pendiente | |
 | M8 — Performance Governor | ❌ Eliminado | Código muerto (`allowed_growth` sin llamadores), borrado el 2026-11-27; sin cambio de comportamiento. |
 | M9 — Biblioteca y almacenamiento | ✅ Completo | SQLite (`clips.db`), guardado de `.clip`/`.mp4`, listado, borrado completo (fila + ficheros, restringido a la carpeta de clips) y consulta por id. |

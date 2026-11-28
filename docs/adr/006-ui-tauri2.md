@@ -1,4 +1,4 @@
-﻿# ADR-006: UI de escritorio = Tauri 2
+# ADR-006: UI de escritorio = Tauri 2
 
 - **Fecha:** 2026-11-23
 - **Estado:** Sustituido por [ADR-029](029-ui-winui3.md) (retirado el 2026-11-27)

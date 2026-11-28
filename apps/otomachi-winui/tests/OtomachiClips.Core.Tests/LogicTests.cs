@@ -1,4 +1,4 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using OtomachiClips.Core.Engine;
 using OtomachiClips.Core.Notifications;
 using OtomachiClips.Core.Platform;

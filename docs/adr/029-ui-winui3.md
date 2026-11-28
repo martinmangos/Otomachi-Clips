@@ -1,4 +1,4 @@
-﻿# ADR-029: UI de escritorio = WinUI 3 (C#, .NET 10, Native AOT)
+# ADR-029: UI de escritorio = WinUI 3 (C#, .NET 10, Native AOT)
 
 - **Fecha:** 2026-11-26
 - **Estado:** Aceptado y completado el 2026-11-27. Sustituye a [ADR-006](006-ui-tauri2.md); Tauri quedó retirado.

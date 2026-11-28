@@ -1,4 +1,4 @@
-﻿# Architecture — OtomachiClips
+# Architecture — OtomachiClips
 
 **Fecha:** 2026-11-23
 

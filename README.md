@@ -1,4 +1,4 @@
-﻿# OtomachiClips
+# OtomachiClips
 
 Aplicación nativa de escritorio para Windows que captura gameplay de forma continua y guarda los últimos N segundos con un solo atajo (replay retroactivo).
 

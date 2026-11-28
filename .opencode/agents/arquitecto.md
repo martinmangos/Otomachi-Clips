@@ -1,4 +1,4 @@
-﻿---
+---
 description: Arquitectura, planificación, orquestación y problemas complejos de OtomachiClips. Divide el trabajo y delega implementación en `implementador` y exploración en `explorador`.
 mode: all
 model: claude-agent/opus

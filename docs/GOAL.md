@@ -1,4 +1,4 @@
-﻿# Goal: OtomachiClips — captura por ventana, calidad de clips, robustez y distribución
+# Goal: OtomachiClips — captura por ventana, calidad de clips, robustez y distribución
 
 Repo: c:\Users\marti\Documents\otoclips (Rust + dashboard WinUI 3, Windows 11). Rama `main`, remoto `origin` (github.com/martinmangos/Otomachi-Clips).
 Lee primero: AGENTS.md (contratos que no se rompen sin versionar), docs/STATE.md, docs/SPEC-GAP.md, docs/PERFORMANCE.md, docs/adr/026-*.md y 027-*.md.

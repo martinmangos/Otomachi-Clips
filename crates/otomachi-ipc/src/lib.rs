@@ -1,4 +1,4 @@
-﻿//! # otomachi-ipc
+//! # otomachi-ipc
 //!
 //! Named Pipe IPC protocol for inter-process communication between the
 //! `otomachi-engine` (capture process) and the WinUI 3 dashboard (UI process).

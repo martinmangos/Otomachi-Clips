@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Mide cuanto le cuesta OtomachiClips a un juego: FPS con PresentMon SIN el motor (fase A)
   y CON el motor grabando a -Fps (fase B), mas las estadisticas del motor.

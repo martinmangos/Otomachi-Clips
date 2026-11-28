@@ -1,4 +1,4 @@
-﻿namespace OtomachiClips.Core.Platform;
+namespace OtomachiClips.Core.Platform;
 
 /// <summary>
 /// Where things live, with the same defaults and environment overrides as the engine.
