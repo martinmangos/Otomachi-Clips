@@ -65,6 +65,9 @@ impl OutputResolution {
 /// Valid values of `quality_preset`.
 pub const QUALITY_PRESETS: [&str; 4] = ["rendimiento", "equilibrado", "alta", "personalizado"];
 
+/// Highest target bitrate accepted by the engine (100 Mbps, the UI's maximum).
+pub const MAX_BITRATE_KBPS: u32 = 100_000;
+
 /// `(fps, bitrate_kbps)` applied when a preset is chosen. `personalizado`
 /// (and anything unknown) has none: fps and bitrate stay manual.
 pub fn preset_params(preset: &str) -> Option<(u32, u32)> {
@@ -196,8 +199,8 @@ impl EngineConfig {
         if self.target_fps == 0 || self.target_fps > 240 {
             return Err(ConfigError::InvalidFps(self.target_fps));
         }
-        if self.target_bitrate_kbps < 1000 {
-            return Err(ConfigError::BitrateTooLow(self.target_bitrate_kbps));
+        if !(1000..=MAX_BITRATE_KBPS).contains(&self.target_bitrate_kbps) {
+            return Err(ConfigError::InvalidBitrate(self.target_bitrate_kbps));
         }
         if self.capture_source_id.trim().is_empty() {
             return Err(ConfigError::EmptyCaptureSource);
@@ -284,6 +287,8 @@ impl EngineConfig {
             .to_string();
         // Replays are at most one minute; older files may hold longer ones.
         config.replay_duration_seconds = config.replay_duration_seconds.min(60);
+        // Old files may exceed the current bitrate cap; keep them loadable.
+        config.target_bitrate_kbps = config.target_bitrate_kbps.min(MAX_BITRATE_KBPS);
         config.validate().map_err(|err| err.to_string())?;
         Ok(config)
     }
@@ -317,8 +322,8 @@ pub enum ConfigError {
     ReplayDurationOutOfRange(u32),
     #[error("FPS must be between 1 and 240, got {0}")]
     InvalidFps(u32),
-    #[error("bitrate must be at least 1000 kbps, got {0}")]
-    BitrateTooLow(u32),
+    #[error("bitrate must be between 1000 and 100000 kbps, got {0}")]
+    InvalidBitrate(u32),
     #[error("capture source id must not be empty")]
     EmptyCaptureSource,
     /// A runtime settings change was rejected; `field` is the `SettingsPatch` field.
@@ -478,6 +483,23 @@ mod tests {
         let (config, outcome) = EngineConfig::load_or_default(&path).unwrap();
         assert_eq!(outcome, LoadOutcome::Loaded);
         assert_eq!(config.replay_duration_seconds, 60);
+    }
+
+    #[test]
+    fn bitrate_over_the_cap_is_clamped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "target_bitrate_kbps = 250000\n").unwrap();
+
+        let (mut config, outcome) = EngineConfig::load_or_default(&path).unwrap();
+        assert_eq!(outcome, LoadOutcome::Loaded);
+        assert_eq!(config.target_bitrate_kbps, MAX_BITRATE_KBPS);
+
+        config.target_bitrate_kbps = MAX_BITRATE_KBPS + 1;
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::InvalidBitrate(100_001))
+        ));
     }
 
     #[test]

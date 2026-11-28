@@ -141,8 +141,27 @@ public sealed partial class SettingsPage : Page
             Fill(MicDevice, microphones, config.MicDeviceId ?? "", "Dispositivo no disponible");
 
             FolderCard.Description = config.OutputPath is { Length: > 0 } folder ? folder : "—";
+            RenderEstimate();
         });
         RenderEngineState();
+    }
+
+    /// <summary>Live CBR estimate from the control values, without waiting for the engine.</summary>
+    private void RenderEstimate()
+    {
+        // A preset owns the bitrate while it is selected; personalizado uses the NumberBox.
+        var kbps = Format.PresetBitrateKbps(Selected(Quality) ?? "equilibrado");
+        var value = Bitrate.Value;
+        if (kbps == 0 && double.IsFinite(value) && value >= 1)
+        {
+            kbps = (int)Math.Round(value * 1000);
+        }
+
+        var seconds = int.TryParse(Selected(Duration), out var parsed) ? parsed : 0;
+        var audio = SystemAudio.IsOn || Mic.IsOn;
+        ClipEstimate.Text = kbps > 0 && seconds > 0
+            ? $"Cada clip pesará {Format.EstimatedClipSize(Format.EstimatedClipBytes(kbps, seconds, audio))} ({seconds} s a {Format.Mbps(kbps)} Mbps)"
+            : "—";
     }
 
     /// <summary>"Automático" plus one option per selectable encoder; the adapter is added only when two GPUs offer the same label.</summary>
@@ -376,6 +395,7 @@ public sealed partial class SettingsPage : Page
     {
         if (!_rendering && int.TryParse(Selected(Duration), out var seconds))
         {
+            RenderEstimate();
             await PatchAsync(Duration, new SettingsPatch { ReplayDurationSeconds = seconds });
         }
     }
@@ -384,6 +404,7 @@ public sealed partial class SettingsPage : Page
     {
         if (!_rendering && Selected(Quality) is { } preset)
         {
+            RenderEstimate();
             await PatchAsync(Quality, new SettingsPatch { QualityPreset = preset });
         }
     }
@@ -410,6 +431,7 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        RenderEstimate();
         await PatchAsync(Bitrate, new SettingsPatch { BitrateKbps = (int)Math.Round(args.NewValue * 1000) });
     }
 
@@ -449,6 +471,7 @@ public sealed partial class SettingsPage : Page
     {
         if (!_rendering)
         {
+            RenderEstimate();
             await PatchAsync(SystemAudio, new SettingsPatch { SystemAudioEnabled = SystemAudio.IsOn });
         }
     }
@@ -457,6 +480,7 @@ public sealed partial class SettingsPage : Page
     {
         if (!_rendering)
         {
+            RenderEstimate();
             await PatchAsync(Mic, new SettingsPatch { MicEnabled = Mic.IsOn });
         }
     }

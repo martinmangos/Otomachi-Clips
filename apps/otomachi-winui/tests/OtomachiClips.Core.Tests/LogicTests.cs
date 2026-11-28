@@ -191,6 +191,41 @@ public sealed class PresentationTests
         Assert.Equal("clip-20261126-215320", Format.DefaultClipName(new DateTime(2026, 11, 26, 21, 53, 20)));
     }
 
+    [Theory]
+    [InlineData(100_000, 15, true, 187_800_000L)]
+    [InlineData(100_000, 60, true, 751_200_000L)]
+    [InlineData(100_000, 15, false, 187_500_000L)]
+    public void Clip_size_estimate_follows_the_CBR_formula(int kbps, int seconds, bool audio, long expected) =>
+        Assert.Equal(expected, Format.EstimatedClipBytes(kbps, seconds, audio));
+
+    [Fact]
+    public void Estimate_matches_the_measured_100_mbps_clip_within_one_percent()
+    {
+        const long measured = 187_869_770; // 15 s at 100 Mbps with audio
+        var estimate = Format.EstimatedClipBytes(100_000, 15, true);
+
+        Assert.InRange(Math.Abs(estimate - measured), 0, measured / 100);
+    }
+
+    [Fact]
+    public void Sizes_use_decimal_units_and_a_decimal_comma()
+    {
+        Assert.Equal("≈ 188 MB", Format.EstimatedClipSize(Format.EstimatedClipBytes(100_000, 15, true)));
+        Assert.Equal("≈ 750 MB", Format.EstimatedClipSize(Format.EstimatedClipBytes(100_000, 60, false)));
+        Assert.Equal("≈ 1,2 GB", Format.EstimatedClipSize(1_200_000_000));
+        Assert.Equal("≈ 500 B", Format.EstimatedClipSize(500));
+        Assert.Equal("1,5", Format.Mbps(1_500));
+    }
+
+    [Fact]
+    public void Quality_presets_have_the_engine_bitrates()
+    {
+        Assert.Equal(8_000, Format.PresetBitrateKbps("rendimiento"));
+        Assert.Equal(16_000, Format.PresetBitrateKbps("equilibrado"));
+        Assert.Equal(30_000, Format.PresetBitrateKbps("alta"));
+        Assert.Equal(0, Format.PresetBitrateKbps("personalizado"));
+    }
+
     [Fact]
     public void Sources_have_names_even_when_gone()
     {

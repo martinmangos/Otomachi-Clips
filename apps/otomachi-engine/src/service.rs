@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use otomachi_common::{
-    ClipMetadata, Codec, ConfigError, EncoderId, EngineConfig, EngineState, OtomachiError,
-    OutputResolution, TransitionError, normalize_quality_preset, preset_params,
+    ClipMetadata, Codec, ConfigError, EncoderId, EngineConfig, EngineState, MAX_BITRATE_KBPS,
+    OtomachiError, OutputResolution, TransitionError, normalize_quality_preset, preset_params,
 };
 use otomachi_ipc::{
     AudioDeviceEntry, CaptureSourceInfo, EncoderEntry, EngineStatus, LastClip, SettingsPatch,
@@ -1290,10 +1290,10 @@ impl EngineService {
             next.target_fps = fps;
         }
         if let Some(bitrate) = patch.bitrate_kbps {
-            if bitrate < 1000 {
+            if !(1000..=MAX_BITRATE_KBPS).contains(&bitrate) {
                 return Err(Self::invalid(
                     "bitrate_kbps",
-                    format!("must be at least 1000 kbps, got {bitrate}"),
+                    format!("must be between 1000 and {MAX_BITRATE_KBPS} kbps, got {bitrate}"),
                 ));
             }
             next.target_bitrate_kbps = bitrate;
@@ -3373,6 +3373,13 @@ mod tests {
                 },
             ),
             (
+                "bitrate_kbps",
+                SettingsPatch {
+                    bitrate_kbps: Some(MAX_BITRATE_KBPS + 1),
+                    ..patch()
+                },
+            ),
+            (
                 "codec",
                 SettingsPatch {
                     codec: Some("vp9".into()),
@@ -3399,6 +3406,27 @@ mod tests {
             assert!(err.contains(field), "{field} not named in: {err}");
         }
         assert_eq!(service.ipc_config(), before);
+        assert!(calls.lock().unwrap().is_empty(), "nothing restarted");
+    }
+
+    #[test]
+    fn bitrate_above_100_mbps_is_rejected_with_the_range_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Calls::default();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.attach_capture_runner(fake_runner(&calls, None, None));
+
+        let err = service
+            .update_settings(&SettingsPatch {
+                bitrate_kbps: Some(MAX_BITRATE_KBPS + 1),
+                ..patch()
+            })
+            .unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("bitrate_kbps: must be between 1000 and 100000 kbps, got 100001")
+        );
         assert!(calls.lock().unwrap().is_empty(), "nothing restarted");
     }
 

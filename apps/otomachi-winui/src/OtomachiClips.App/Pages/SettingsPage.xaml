@@ -22,6 +22,14 @@
             <toolkit:SettingsCard Header="Duración del replay">
                 <ComboBox x:Name="Duration" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Duración del replay" SelectionChanged="OnDurationChanged" />
             </toolkit:SettingsCard>
+            <toolkit:SettingsCard Header="Tamaño del clip">
+                <toolkit:SettingsCard.Description>
+                    <StackPanel>
+                        <TextBlock x:Name="ClipEstimate" TextWrapping="Wrap" AutomationProperties.Name="Tamaño estimado del clip" />
+                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="Puede ser menor con escenas quietas." TextWrapping="Wrap" />
+                    </StackPanel>
+                </toolkit:SettingsCard.Description>
+            </toolkit:SettingsCard>
             <toolkit:SettingsCard Description="Pulsa el botón y después la combinación (con Ctrl, Alt, Mayús o Win). Esc cancela." Header="Atajo para guardar">
                 <Button x:Name="HotkeyButton" Width="{StaticResource SettingControlWidth}" Click="OnHotkeyClicked" LostFocus="OnHotkeyLostFocus" PreviewKeyDown="OnHotkeyKeyDown" />
             </toolkit:SettingsCard>

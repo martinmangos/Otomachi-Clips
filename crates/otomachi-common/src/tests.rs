@@ -240,6 +240,15 @@ fn bitrate_1000_passes() {
     assert!(cfg.validate().is_ok());
 }
 
+#[test]
+fn bitrate_above_100_mbps_fails() {
+    let mut cfg = EngineConfig::default();
+    cfg.target_bitrate_kbps = 100_001;
+    assert!(cfg.validate().is_err());
+    cfg.target_bitrate_kbps = crate::MAX_BITRATE_KBPS;
+    assert!(cfg.validate().is_ok());
+}
+
 // ─── EncoderCapabilities compatibility ──────────────────────────────────────
 
 fn test_capabilities() -> EncoderCapabilities {

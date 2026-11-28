@@ -50,6 +50,49 @@ public static class Format
         return value.ToString(unit == 0 ? "0" : "0.0", CultureInfo.InvariantCulture) + " " + units[unit];
     }
 
+    /// <summary>One AAC track, whether it comes from the loopback, the mic or both.</summary>
+    public const int AudioKbps = 160;
+
+    /// <summary>CBR estimate: (video + audio) kbps × 1000 / 8 × seconds.</summary>
+    public static long EstimatedClipBytes(int bitrateKbps, int seconds, bool audio)
+    {
+        if (bitrateKbps <= 0 || seconds <= 0)
+        {
+            return 0;
+        }
+
+        var kbps = (long)bitrateKbps + (audio ? AudioKbps : 0);
+        return kbps * 1000 / 8 * seconds;
+    }
+
+    /// <summary>"≈ 188 MB" / "≈ 1,2 GB" in decimal units with the app's comma.</summary>
+    public static string EstimatedClipSize(long bytes)
+    {
+        string[] units = ["B", "kB", "MB", "GB", "TB"];
+        double value = Math.Max(bytes, 0);
+        var unit = 0;
+        while (value >= 1000 && unit < units.Length - 1)
+        {
+            value /= 1000;
+            unit++;
+        }
+
+        var format = unit == 0 || value >= 100 ? "0" : "0.0";
+        return $"≈ {value.ToString(format, Spanish)} {units[unit]}";
+    }
+
+    /// <summary>Bitrate a preset selects, so the estimate can change before the engine replies.</summary>
+    public static int PresetBitrateKbps(string preset) => preset switch
+    {
+        "rendimiento" => 8_000,
+        "equilibrado" => 16_000,
+        "alta" => 30_000,
+        _ => 0, // personalizado: the NumberBox is the source of truth
+    };
+
+    /// <summary>Mbps as shown in the estimate line, with a decimal comma when needed.</summary>
+    public static string Mbps(int kbps) => (kbps / 1000.0).ToString("0.##", Spanish);
+
     /// <summary>Local date of a nanosecond Unix timestamp.</summary>
     public static string Date(long nanoseconds)
     {
