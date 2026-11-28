@@ -94,7 +94,7 @@ restaurado. Lo que comprobó ese script se marca `(ui-smoke)`; el resto queda en
 ## Entrega
 - [x] 42 pruebas de `OtomachiClips.Core`, incluido el contrato con el motor Rust real
 - [x] Versión portable generada por Velopack, ejecutada
-- [~] `Setup.exe` generado; no se ha ejecutado (instalar, actualizar y desinstalar sin probar)
+- [x] `Setup.exe` ejecutado (2026-11-27): instalación silenciosa en carpeta temporal con app, motor y `sounds\`, acceso directo y clave de desinstalación; actualización 0.2.0 → 0.2.1 y desinstalación sin dejar carpeta, clave ni acceso directo
 - [x] Comparación de consumo
 - [x] README y `AGENTS.md` actualizados
 - [ ] Origen de actualizaciones (Velopack está listo, falta dónde publicarlas)

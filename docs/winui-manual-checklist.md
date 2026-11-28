@@ -57,8 +57,11 @@ Marca cada punto a mano y vuelve a `docs/winui-parity.md` para cambiarlo a `[x]`
   app o el motor según la entrada, y el clic izquierdo abre/restaura la ventana.
 - **Progreso y errores de subida en el aviso** — Sube un clip grande y luego corta la red. Esperado:
   el aviso muestra `Subiendo… N %`, `Enlace copiado` o `No se pudo subir` con el motivo.
-- **Migración de `ClipCore`** — Con una instalación antigua, arranca la app WinUI. Esperado: las
-  carpetas y el valor de autoarranque `ClipCore` pasan a `OtomachiClips` sin perder clips.
+- **Migración de `ClipCore` / Tauri NSIS** — Si tenías la versión antigua, desinstálala desde
+  Configuración > Aplicaciones antes de usar esta: la verificación de la fase 3 no encontró
+  `%LOCALAPPDATA%\OtomachiClips\otomachi-desktop.exe` ni el valor `OtomachiClips` en `Run`, así que
+  no se pudo probar la convivencia. Esperado: las carpetas y el autoarranque `ClipCore` pasan a
+  `OtomachiClips` sin perder clips.
 - **Escalas 150 % y 200 %** — En Configuración de Windows cambia la escala, reinicia la app y abre las
   tres páginas. Esperado: texto sin cortar y controles dentro de la ventana (mide `BoundingRectangle`
   como en ADR-029). El smoke solo pudo ejecutarse al 100 %: cambiar la escala del sistema toca la
