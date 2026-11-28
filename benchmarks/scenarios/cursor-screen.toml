@@ -1,0 +1,27 @@
+# The cursor over the recorded picture, in the two ways the app records:
+# a window, and the whole screen (its default source). Run it while a cursor
+# path moves inside the picture: `otomachi-bench cursor circle 640 400 200 <s>`.
+name = "cursor-screen"
+repetitions = 3
+warmup_seconds = 5
+measure_seconds = 20
+replay_seconds = 15
+calibrate_seconds = 8
+seed = 11
+conditions = ["C", "D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+monitor = true
+
+[[loads]]
+name = "pantalla-completa"
+adapter = "minimum-power"
+width = 0
+height = 0
+fps = 60
+target_gpu_ms = 6.0
+

@@ -19,15 +19,16 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
-    DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
-    DXGI_GPU_PREFERENCE_UNSPECIFIED, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
-    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIFactory6,
-    IDXGISwapChain1,
+    DXGI_FRAME_STATISTICS, DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_GPU_PREFERENCE_UNSPECIFIED, DXGI_PRESENT,
+    DXGI_PRESENT_ALLOW_TEARING, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIFactory6, IDXGISwapChain1,
 };
 use windows::core::{BOOL, PCSTR, s};
 
 use crate::timing::GpuTimer;
+use otomachi_gpu_workload::frame_log::{PresentStats, qpc_ticks};
 
 const SHADER: &str = include_str!("scene.hlsl");
 
@@ -261,6 +262,26 @@ impl Renderer {
         unsafe { context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())])) };
         // SAFETY: as above.
         unsafe { context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())])) };
+    }
+
+    #[must_use]
+    pub fn present_stats(&self) -> PresentStats {
+        // SAFETY: plain query on a valid swap chain.
+        let present_id = unsafe { self.swapchain.GetLastPresentCount() }.unwrap_or(0);
+        let mut statistics = DXGI_FRAME_STATISTICS::default();
+        // SAFETY: valid out-pointer. Fails while statistics are disjoint.
+        if unsafe { self.swapchain.GetFrameStatistics(&mut statistics) }.is_err() {
+            return PresentStats {
+                present_id,
+                ..PresentStats::default()
+            };
+        }
+        PresentStats {
+            present_id,
+            shown_id: statistics.PresentCount,
+            shown_refresh: statistics.PresentRefreshCount,
+            shown_ticks: qpc_ticks(statistics.SyncQPCTime),
+        }
     }
 
     /// Draws and presents one frame. GPU times that became ready are appended

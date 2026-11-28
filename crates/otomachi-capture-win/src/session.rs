@@ -101,6 +101,7 @@ impl WgcCapture {
             gpu_prev: None,
             closed,
             hwnd,
+            small_change: None,
         })
     }
 
@@ -119,6 +120,11 @@ impl WgcCapture {
             debug!("could not disable capture border: {e}");
         }
         set_update_interval(session, self.delivery.interval());
+        // Windows 11 24H2+: each delivery says which areas changed. Older
+        // Windows cannot, and every delivery counts as a new picture.
+        if let Err(e) = session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly) {
+            debug!("changed areas are not reported: {e}");
+        }
     }
 }
 

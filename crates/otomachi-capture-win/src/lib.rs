@@ -22,7 +22,8 @@ use windows::{
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
-            GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
+            GraphicsCaptureAccessKind, GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem,
+            GraphicsCaptureSession,
         },
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
         SizeInt32,
@@ -70,6 +71,7 @@ pub use windows::Win32::Graphics::Direct3D11::{
 
 mod copy;
 mod delivery;
+mod handover;
 mod listing;
 mod priority;
 mod session;
@@ -176,6 +178,9 @@ struct Session {
     /// Captured window, when the source is one: `Closed` does not always fire
     /// (e.g. killed process), so its existence is polled too.
     hwnd: Option<isize>,
+    /// The newest delivery that changed almost nothing, not copied yet; see
+    /// [`WgcCapture::take_small_change`].
+    small_change: Option<Direct3D11CaptureFrame>,
 }
 
 // SAFETY: the frame pool is free-threaded and the D3D11 device/context are only
@@ -380,6 +385,7 @@ impl WgcCapture {
             {
                 debug!("capture size changed to {}x{}", cs.Width, cs.Height);
                 s.pool_size = cs;
+                s.small_change = None;
                 if let Err(e) = s.pool.Recreate(
                     &s.device,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -392,56 +398,36 @@ impl WgcCapture {
         }
 
         let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
-
-        // Not wanted (surplus of a fast source): drop it before the copy.
+        // The cursor, or something small elsewhere on the desktop: the picture
+        // is the one before it. It must not take the slot of the next one.
+        let small = self.first_system_time.is_some() && delivery::changes_almost_nothing(&frame);
+        // Surplus of a fast source, which the caller would drop.
         let anchor = self.first_instant.zip(self.first_system_time);
         let surplus = sys_time.is_some_and(|t| captured_before(anchor, t, self.not_before));
-        if let Some(interval) = sys_time.and_then(|t| self.delivery.observe(t, !surplus)) {
+        // Small changes count as surplus: while the cursor floods the
+        // deliveries, asking for fewer spares the GPU what the picture does not
+        // need (measured, ADR-036).
+        let used = !small && !surplus;
+        if let Some(interval) = sys_time.and_then(|t| self.delivery.observe(t, used)) {
             session::set_update_interval(&s.session, interval);
         }
+        if small {
+            if let Some(older) = s.small_change.replace(frame) {
+                let _ = older.Close();
+            }
+            return Ok(None);
+        }
+        // Not wanted: drop it before the copy.
         if surplus {
             let _ = frame.Close();
             return Ok(None);
         }
+        // This picture is newer than any small change still waiting.
+        if let Some(older) = s.small_change.take() {
+            let _ = older.Close();
+        }
 
-        let copied = if self.gpu_frames {
-            Self::copy_to_slot(s, &frame).map(|(w, h)| (w, h, Vec::new(), Duration::ZERO))
-        } else {
-            Self::copy_frame(s, &frame, self.spare.take())
-        };
-        // Return the frame to the pool even when the copy failed.
-        let _ = frame.Close();
-        let (w, h, data, copy_time) = copied?;
-        self.copy_stats.frames += 1;
-        self.copy_stats.total += copy_time;
-
-        let now = Instant::now();
-        let first_instant = *self.first_instant.get_or_insert(now);
-        // The timestamp is the frame's own capture time (SystemRelativeTime),
-        // anchored to the first frame's arrival, not the arrival of this one.
-        let (timestamp, pts, duration) = if let Some(t) = sys_time {
-            let first = *self.first_system_time.get_or_insert(t);
-            let pts = (t - first).max(0) * 100;
-            let dur = self.last_system_time.map_or(0, |l| (t - l).max(0) * 100);
-            self.last_system_time = Some(t);
-            (
-                instant_of((first_instant, first), t),
-                pts,
-                Duration::from_nanos(dur as u64),
-            )
-        } else {
-            (
-                now,
-                i64::try_from(now.duration_since(first_instant).as_nanos()).unwrap_or(i64::MAX),
-                Duration::ZERO,
-            )
-        };
-
-        self.frame_size = Some((w, h));
-        Ok(Some(CapturedFrame {
-            meta: FrameMeta::new(timestamp, pts, duration, false),
-            data,
-        }))
+        self.deliver(frame, sys_time).map(Some)
     }
 }
 

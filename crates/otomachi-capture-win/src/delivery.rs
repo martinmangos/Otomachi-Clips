@@ -12,6 +12,35 @@
 
 use std::time::{Duration, Instant};
 
+use windows::Graphics::Capture::Direct3D11CaptureFrame;
+
+/// A delivery that changed less than one part in this many of the picture
+/// shows the same picture. Measured at 2560x1440 (ADR-036): the cursor changes
+/// under 0.1 % and animations of other windows up to 2.6 %; a new frame of the
+/// recorded window changes all of its area.
+const SMALL_PART: u64 = 20;
+
+const fn is_small(changed: u64, picture: u64) -> bool {
+    changed.saturating_mul(SMALL_PART) < picture
+}
+
+/// Whether Windows says `frame` changed only a small part of the picture.
+/// `false` where it cannot tell.
+pub(crate) fn changes_almost_nothing(frame: &Direct3D11CaptureFrame) -> bool {
+    let read = || -> windows::core::Result<bool> {
+        let size = frame.ContentSize()?;
+        let picture = u64::from(size.Width.unsigned_abs()) * u64::from(size.Height.unsigned_abs());
+        let regions = frame.DirtyRegions()?;
+        let mut changed = 0u64;
+        for index in 0..regions.Size()? {
+            let area = regions.GetAt(index)?;
+            changed += u64::from(area.Width.unsigned_abs()) * u64::from(area.Height.unsigned_abs());
+        }
+        Ok(is_small(changed, picture))
+    };
+    read().unwrap_or(false)
+}
+
 /// Every composition: 1 ms, in 100 ns ticks.
 const EVERY_COMPOSITION: i64 = 10_000;
 /// How long deliveries are counted before deciding, in 100 ns ticks.
@@ -105,4 +134,22 @@ pub(crate) fn captured_before(
     anchor
         .zip(limit)
         .is_some_and(|(anchor, limit)| instant_of(anchor, stamp) < limit)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::is_small;
+
+    #[test]
+    fn the_cursor_and_other_windows_are_small_changes_a_new_frame_is_not() {
+        // Measured areas on a 2560x1440 screen, and a 1280x720 window.
+        let screen = 2560 * 1440;
+        assert!(is_small(1_188, screen));
+        assert!(is_small(95_491, screen));
+        assert!(!is_small(1280 * 720, screen));
+        assert!(!is_small(screen, screen));
+        assert!(is_small(1_188, 1280 * 720));
+        // Nothing reported as changed is no new picture either.
+        assert!(is_small(0, screen));
+    }
 }

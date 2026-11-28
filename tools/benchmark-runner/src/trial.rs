@@ -121,6 +121,8 @@ fn process_stats(usage: &[process::Usage], seconds: f64) -> Option<ProcessStats>
 impl Plan<'_> {
     fn start_workload(&self, job: &Job, title: &str) -> Result<Workload, String> {
         let s = self.scenario;
+        std::fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
+        let frame_log = self.folder.join("frames.csv");
         let options = workload::Options {
             load: self.load,
             title,
@@ -128,6 +130,7 @@ impl Plan<'_> {
             iterations: Some(self.iterations),
             calibrate_seconds: 0,
             max_seconds: s.warmup_seconds + s.measure_seconds + 120,
+            frame_log: Some(&frame_log),
         };
         let workload = Workload::start(self.workload, &options, job)?;
         workload.ready()?;

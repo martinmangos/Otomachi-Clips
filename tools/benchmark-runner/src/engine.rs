@@ -36,14 +36,18 @@ fn config(l: &Launch<'_>) -> String {
     format!(
         "target_fps = {}\ntarget_bitrate_kbps = {}\nquality_preset = \"personalizado\"\n\
          video_codec = \"{}\"\nreplay_duration_seconds = {}\nreplay_enabled = {}\n\
-         system_audio_enabled = {}\ncapture_source_id = \"window:{}\"\n",
+         system_audio_enabled = {}\ncapture_source_id = \"{}\"\n",
         l.settings.fps,
         l.settings.bitrate_kbps,
         l.settings.codec,
         l.replay_seconds,
         l.record,
         l.settings.audio,
-        l.window_title
+        if l.settings.monitor {
+            "primary".to_string()
+        } else {
+            format!("window:{}", l.window_title)
+        }
     )
 }
 

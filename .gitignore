@@ -10,3 +10,6 @@ target/
 .DS_Store
 Thumbs.db
 
+
+# Benchmark evidence: raw results hold local paths; never versioned.
+benchmarks/results/

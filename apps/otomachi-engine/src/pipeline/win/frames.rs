@@ -47,9 +47,9 @@ impl VideoLoop<'_> {
         match next {
             Ok(Ok(Some(frame))) => self.on_new_frame(frame),
             Ok(Ok(None)) => Err(OtomachiError::Capture("capture source ended".into())),
-            Ok(Err(e)) if is_idle_timeout(&e) => Ok(self.repeat_slot()),
+            Ok(Err(e)) if is_idle_timeout(&e) => self.repeat_slot(),
             Ok(Err(e)) => Err(e),
-            Err(_elapsed) => Ok(self.repeat_slot()),
+            Err(_elapsed) => self.repeat_slot(),
         }
     }
 
@@ -60,22 +60,29 @@ impl VideoLoop<'_> {
         Some(self.t0? + Duration::from_nanos(ns.max(0) as u64))
     }
 
-    /// Idle source: repeat the last frame to keep CFR and keyframes. The repeat
-    /// takes the timestamp of the slot it fills, never the wall clock, so it
-    /// cannot move the grid.
-    fn repeat_slot(&mut self) -> Slot {
+    /// No new picture by the deadline: the slot shows the latest small change
+    /// (a cursor that moved) or repeats the last frame, to keep CFR and
+    /// keyframes. It takes the timestamp of the slot it fills, never the wall
+    /// clock, so it cannot move the grid.
+    fn repeat_slot(&mut self) -> Result<Slot, OtomachiError> {
         if self.t0.is_none() || self.held.is_none() {
-            return Slot::Skip;
+            return Ok(Slot::Skip);
         }
         let Some(pts) = self.pacer.next_due_ns() else {
-            return Slot::Skip;
+            return Ok(Slot::Skip);
         };
         if !self.pacer.accept(pts) {
-            return Slot::Skip;
+            return Ok(Slot::Skip);
         }
-        self.stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
-        self.trace(Pacing::Repeat, pts, pts);
-        Slot::Encode(pts)
+        if let Some(frame) = self.capture.take_small_change()? {
+            self.stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+            self.trace(Pacing::Frame, pts, pts);
+            self.hold(frame)?;
+        } else {
+            self.stats.frames_repeated.fetch_add(1, Ordering::Relaxed);
+            self.trace(Pacing::Repeat, pts, pts);
+        }
+        Ok(Slot::Encode(pts))
     }
 
     /// Records a pacing decision while benchmarking.

@@ -24,6 +24,12 @@ otomachi-bench run <scenario.toml> --out <folder> [options]
     --keep-clips
 otomachi-bench validate <clip> --seconds <n> --fps <n>
 otomachi-bench report <results.json>
+otomachi-bench probe <window title> [--seconds n] [--out path] [--monitor]
+    [--no-cursor] [--min-interval-us n] [--frame-log csv]
+    [--spawn WIDTHxHEIGHT@FPS] [--iterations n]
+    what Windows delivers: frame numbers, repeats, holes (no engine involved)
+otomachi-bench cursor <still|circle|sweep> <x> <y> <radius> <seconds>
+    moves the real cursor, then puts it back
 
 Set OTOMACHI_FFMPEG_DIR if ffmpeg and ffprobe are not on the PATH.";
 
@@ -143,6 +149,7 @@ fn calibrate(scenario: &Scenario, load: &Load, executable: &Path) -> Result<u32,
         iterations: None,
         calibrate_seconds: scenario.calibrate_seconds,
         max_seconds: scenario.calibrate_seconds + 60,
+        frame_log: None,
     };
     let workload = Workload::start(executable, &options, &job)?;
     let timeout = Duration::from_secs(scenario.calibrate_seconds + 30);
@@ -292,6 +299,8 @@ pub fn main() -> ExitCode {
         Some("run") => run(&args[1..]),
         Some("validate") => validate(&args[1..]),
         Some("report") => regenerate(&args[1..]),
+        Some("probe") => crate::probe_cli::probe(&args[1..]),
+        Some("cursor") => crate::probe_cli::move_cursor(&args[1..]),
         _ => {
             println!("{HELP}");
             Ok(true)

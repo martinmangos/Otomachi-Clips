@@ -40,6 +40,8 @@ pub struct Options<'a> {
     pub iterations: Option<u32>,
     pub calibrate_seconds: u64,
     pub max_seconds: u64,
+    /// CSV of every present, written when the workload ends.
+    pub frame_log: Option<&'a Path>,
 }
 
 fn arguments(o: &Options<'_>) -> Vec<String> {
@@ -67,6 +69,9 @@ fn arguments(o: &Options<'_>) -> Vec<String> {
             "--iterations".into(),
             "20".into(),
         ]),
+    }
+    if let Some(path) = o.frame_log {
+        args.extend(["--frame-log".into(), path.display().to_string()]);
     }
     args
 }

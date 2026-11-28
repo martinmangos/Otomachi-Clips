@@ -5,6 +5,7 @@ use std::io::{BufRead, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use otomachi_gpu_workload::frame_log::{FrameLog, Row, now_ticks};
 use otomachi_gpu_workload::marker;
 use otomachi_gpu_workload::metrics::{self, Distribution, FrameSummary};
 
@@ -148,6 +149,7 @@ struct Loop {
     frame: u32,
     recent_gpu: VecDeque<f64>,
     window: Window,
+    log: Option<FrameLog>,
 }
 
 impl Loop {
@@ -171,8 +173,17 @@ impl Loop {
             burn(Duration::from_micros(self.args.cpu_us));
         }
         let constants = self.constants();
+        let before = now_ticks();
         self.renderer
             .frame(&constants, self.args.vsync, &mut self.recent_gpu)?;
+        if let Some(log) = self.log.as_mut() {
+            log.record(Row {
+                frame: self.frame,
+                before,
+                after: now_ticks(),
+                stats: self.renderer.present_stats(),
+            });
+        }
         self.window.presented(self.frame);
         self.frame = self.frame.wrapping_add(1);
         if let Some(calibration) = self.calibration.as_mut() {
@@ -211,6 +222,7 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
         frame: 0,
         recent_gpu: VecDeque::new(),
         window: Window::default(),
+        log: args.frame_log.clone().map(FrameLog::new),
         renderer,
         args,
     };
@@ -225,6 +237,10 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
             Err(_) => {}
         }
         state.step()?;
+    }
+    // Before the report: whoever reads it expects the log on disk.
+    if let Some(log) = &state.log {
+        log.write()?;
     }
     write_line(&report(
         &state.args,

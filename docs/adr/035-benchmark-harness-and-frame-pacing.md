@@ -82,6 +82,8 @@ Intel UHD, 60 fps, pantalla a 180 Hz. «Antes» es el commit `7cede31` con la in
 
 ### Cursor sobre la zona capturada: sin confirmar
 
+> **Resuelto después en [ADR-036](036-small-changes-do-not-take-slots.md):** se reprodujo sin la app y explica la variabilidad de la versión anterior. Los diseños de esta sección y su causa 3 quedan como evidencia histórica.
+
 En una tanda anterior (ventana de 2560×1440, cursor dentro el 100 % del tiempo) las dos versiones repetían mucho (13,6 % antes y 11,7 % con un diseño previo, entre 2 y 25 % según la prueba). En la última tanda, con el cursor también dentro, ninguna pasó del nivel de los cortes. La causa 3 (cuadros de más) está medida, pero no cuándo llega a verse en el clip. **No se da por resuelto.**
 
 ### Consecuencias

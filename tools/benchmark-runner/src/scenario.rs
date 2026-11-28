@@ -58,6 +58,11 @@ pub struct EngineSettings {
     /// hold the user's audio.
     #[serde(default)]
     pub audio: bool,
+    /// Records the primary screen (the app's default source) instead of the
+    /// workload's window. Every load must then cover it (width and height 0),
+    /// so clips hold nothing but the workload.
+    #[serde(default)]
+    pub monitor: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +104,10 @@ impl Scenario {
             ),
             (!self.conditions.is_empty(), "no conditions"),
             (!self.loads.is_empty(), "no loads"),
+            (
+                !self.engine.monitor || self.loads.iter().all(|l| l.width == 0 && l.height == 0),
+                "recording the screen needs loads that cover it (width = 0, height = 0)",
+            ),
             (
                 u64::from(self.replay_seconds) <= self.measure_seconds,
                 "the replay must fit in the measured window",

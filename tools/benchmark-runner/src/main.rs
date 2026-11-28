@@ -13,9 +13,17 @@ mod clip;
 #[cfg(windows)]
 mod counters;
 #[cfg(windows)]
+mod cursor;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod inventory;
+#[cfg(windows)]
+mod probe;
+#[cfg(windows)]
+mod probe_cli;
+#[cfg(windows)]
+mod probe_report;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
