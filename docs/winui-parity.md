@@ -54,6 +54,7 @@ restaurado. Lo que comprobó ese script se marca `(ui-smoke)`; el resto queda en
 - [x] Botón «Probar» del sonido sin errores (volumen 0)
 - [x] Aviso y sonido: interruptores y volumen (ui-smoke: `SaveSound` y `Volume` → `ui-prefs.txt`)
 - [x] Subida: lee host, clave y «automática»
+- [x] Subida en trozos de clips > 90 MiB con sesión reanudable (`ChunkedUploadTests`; ADR-028)
 - [~] Subida: editar los campos y «Probar conexión» desde la pantalla (`UploadTests`)
 - [x] Motor: datos de conexión y «Detener motor» con confirmación (ui-smoke: `InfoPipe`/`InfoDatabase`/`InfoConfig` y diálogo `Detener`)
 
