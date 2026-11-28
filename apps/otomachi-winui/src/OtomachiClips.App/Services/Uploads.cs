@@ -82,7 +82,7 @@ public sealed class Uploads(AppPaths paths, ClipStore clips, Notifier notifier, 
                     // 100 % is replaced by the result notice right after.
                     if (percent < 100)
                     {
-                        notifier.Silent(new Notice(NoticeKind.Busy, "Subiendo…", $"{percent} %"));
+                        notifier.Silent(new Notice(NoticeKind.Busy, "Subiendo…", $"{percent} %", percent));
                     }
                 }));
             TryCopy(info.Url);

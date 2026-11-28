@@ -157,20 +157,34 @@ public sealed class MediaHostClient : IDisposable
                     void ReportSingle(long sent)
                     {
                         var percent = file.Length == 0 ? 0 : (int)Math.Min(sent * 100 / file.Length, 100);
-                        if (percent != lastPercent)
+                        if (percent > lastPercent)
                         {
                             lastPercent = percent;
                             progress?.Invoke(percent);
                         }
                     }
 
-                    using var part = new ProgressContent(file, ReportSingle);
-                    part.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
-                    using var form = new MultipartFormDataContent { { part, "file", Path.GetFileName(clip) } };
-                    using var request = Authorized(HttpMethod.Post, $"{host}/api/v1/upload", key);
-                    request.Content = form;
-                    body = await SendAsync(request, UploadTimeout, UploadJson.Default.UploadResponse, NetworkError, cancel)
-                        .ConfigureAwait(false);
+                    for (var attempt = 0; ; attempt++)
+                    {
+                        file.Position = 0;
+                        using var part = new ProgressContent(file, ReportSingle);
+                        part.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
+                        using var form = new MultipartFormDataContent { { part, "file", Path.GetFileName(clip) } };
+                        using var request = Authorized(HttpMethod.Post, $"{host}/api/v1/upload", key);
+                        request.Content = form;
+                        try
+                        {
+                            body = await SendAsync(request, UploadTimeout, UploadJson.Default.UploadResponse, NetworkError, cancel)
+                                .ConfigureAwait(false);
+                            break;
+                        }
+                        catch (UploadException e) when (attempt < 2 && e.InnerException is HttpRequestException or IOException)
+                        {
+                            // Connection cut mid-body: 4xx and timeouts carry no such inner exception.
+                            Log.Warn($"subida: reintento {attempt + 1}/2 tras {e.Message}");
+                            await Task.Delay(attempt == 0 ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(3), cancel).ConfigureAwait(false);
+                        }
+                    }
                 }
                 else
                 {
@@ -258,8 +272,15 @@ public sealed class MediaHostClient : IDisposable
         catch (Exception e) when (e is HttpRequestException or IOException or UriFormatException or InvalidOperationException
             || (e is OperationCanceledException && !cancel.IsCancellationRequested))
         {
-            throw new UploadException($"{networkError}: {e.Message}", e);
+            throw new UploadException($"{networkError}: {Describe(e)}", e);
         }
+    }
+
+    /// <summary>Message plus the innermost cause, which is what tells a reset from a read error.</summary>
+    private static string Describe(Exception e)
+    {
+        var root = e.GetBaseException();
+        return ReferenceEquals(root, e) ? e.Message : $"{e.Message} ({root.Message})";
     }
 
     /// <summary>The API's own error text when there is one, else a hint from the status.</summary>

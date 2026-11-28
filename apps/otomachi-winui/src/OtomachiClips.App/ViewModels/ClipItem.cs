@@ -51,6 +51,7 @@ public sealed partial class ClipItem : ObservableObject
     public partial bool IsUploading { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShareLabel))]
     public partial double UploadPercent { get; set; }
 
     public bool IsUploaded => UploadUrl is not null;
@@ -61,7 +62,7 @@ public sealed partial class ClipItem : ObservableObject
 
     public bool CanShare => !IsUploading;
 
-    public string ShareLabel => IsUploading ? "Subiendo…" : IsUploaded ? "Copiar enlace" : "Subir";
+    public string ShareLabel => IsUploading ? $"Subiendo… {(int)UploadPercent} %" : IsUploaded ? "Copiar enlace" : "Subir";
 
     /// <summary>What screen readers announce for the grid item.</summary>
     public override string ToString() => $"Clip del {Date}, {Duration}, {Details}";

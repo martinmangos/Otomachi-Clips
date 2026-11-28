@@ -128,4 +128,79 @@ public sealed class UploadTests
         await Assert.ThrowsAsync<UploadException>(() => client.TestConnectionAsync(host.Url, "good"));
         Assert.Single(host.Bodies);
     }
+
+    /// <summary>Cuts the connection mid-body on the first attempts, then answers like the server.</summary>
+    private sealed class FlakyHost(int cuts, HttpStatusCode finalStatus = HttpStatusCode.Created) : HttpMessageHandler
+    {
+        public int Posts { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/v1/me")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(MeWithSubdomain) };
+            }
+
+            Posts++;
+            if (Posts <= cuts)
+            {
+                // CopyToAsync wraps the stream's IOException in HttpRequestException, like a real reset.
+                await request.Content!.CopyToAsync(new CuttingStream(), cancel);
+            }
+
+            await request.Content!.CopyToAsync(Stream.Null, cancel);
+
+            return new HttpResponseMessage(finalStatus) { Content = new StringContent(finalStatus == HttpStatusCode.Created ? Uploaded : """{"error":"nope"}""") };
+        }
+    }
+
+    private sealed class CuttingStream : MemoryStream
+    {
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancel) => throw new IOException("reset");
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancel = default) => throw new IOException("reset");
+    }
+
+    [Fact]
+    public async Task A_connection_cut_mid_body_is_retried_and_progress_never_goes_back()
+    {
+        using var dir = new TempDir();
+        var clip = dir.File("clip.mp4", new string('x', 600_000));
+        var progress = new List<int>();
+        var host = new FlakyHost(cuts: 2);
+        using var client = new MediaHostClient(host);
+
+        var info = await client.UploadAsync("http://h", "good", clip, progress.Add, TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, host.Posts);
+        Assert.Equal("abc1234", info.Id);
+        Assert.Equal(progress.OrderBy(p => p), progress);
+        Assert.Equal(100, progress[^1]);
+    }
+
+    [Fact]
+    public async Task A_connection_that_keeps_failing_gives_up_after_three_attempts()
+    {
+        using var dir = new TempDir();
+        var clip = dir.File("clip.mp4", new string('x', 1000));
+        var host = new FlakyHost(cuts: 99);
+        using var client = new MediaHostClient(host);
+
+        await Assert.ThrowsAsync<UploadException>(() => client.UploadAsync("http://h", "good", clip, null, TestContext.Current.CancellationToken));
+
+        Assert.Equal(3, host.Posts);
+    }
+
+    [Fact]
+    public async Task A_4xx_is_not_retried()
+    {
+        using var dir = new TempDir();
+        var clip = dir.File("clip.mp4", new string('x', 1000));
+        var host = new FlakyHost(cuts: 0, HttpStatusCode.RequestEntityTooLarge);
+        using var client = new MediaHostClient(host);
+
+        await Assert.ThrowsAsync<UploadException>(() => client.UploadAsync("http://h", "good", clip, null, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, host.Posts);
+    }
 }

@@ -12,7 +12,8 @@ public enum NoticeKind
     Busy,
 }
 
-public sealed record Notice(NoticeKind Kind, string Title, string Detail);
+/// <param name="Percent">Busy notices only: 0-100 fills the bar, null leaves it indeterminate.</param>
+public sealed record Notice(NoticeKind Kind, string Title, string Detail, int? Percent = null);
 
 /// <summary>Turns consecutive engine statuses into "clip saved" and "save failed" notices.</summary>
 public sealed class SaveTracker

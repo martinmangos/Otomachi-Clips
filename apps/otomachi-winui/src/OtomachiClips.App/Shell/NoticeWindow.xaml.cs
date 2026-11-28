@@ -70,6 +70,8 @@ public sealed partial class NoticeWindow : Window
         TitleText.Foreground = new SolidColorBrush(notice.Kind == NoticeKind.Error ? Color.FromArgb(255, 255, 128, 149) : Colors.White);
 
         var busy = notice.Kind == NoticeKind.Busy;
+        BusyBar.IsIndeterminate = notice.Percent is null;
+        BusyBar.Value = notice.Percent ?? 0;
         BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         HoldBar.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
 
