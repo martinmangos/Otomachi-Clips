@@ -13,7 +13,8 @@
 //!       mdhd  (timescale 90000)
 //!       hdlr  ("vide")
 //!       minf  vmhd, dinf/dref/url, stbl
-//!         stbl: stsd(avc1(avcC) | hvc1(hvcC) | av01(av1C)), stts, stss, stsc, stsz, stco | co64
+//!         stbl: stsd(avc1(avcC, colr) | hvc1(hvcC, colr) | av01(av1C, colr)),
+//!           stts, stss, stsc, stsz, stco | co64
 //! ```
 //!
 //! Optional audio track (ADR-012), added with [`Mp4Writer::add_audio_track`]:

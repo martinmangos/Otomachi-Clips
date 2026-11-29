@@ -134,6 +134,11 @@ fn moov_tree_has_expected_children_in_order() {
     // width/height sit after 6 reserved + 2 data_reference_index + 16 pre_defined.
     assert_eq!(u16::from_be_bytes([avc1.1[24], avc1.1[25]]), 640);
     assert_eq!(u16::from_be_bytes([avc1.1[26], avc1.1[27]]), 360);
+    // The colour the frames really have: nclx, BT.709 x3, limited range.
+    assert_eq!(
+        child(&avc1.1[78..], b"colr"),
+        b"nclx\x00\x01\x00\x01\x00\x01\x00"
+    );
     let avcc = child(&avc1.1[78..], b"avcC");
     assert_eq!(&avcc[..4], &[1, 0x4D, 0x40, 0x1E]);
     assert_eq!(avcc[4], 0xFF);
@@ -449,6 +454,11 @@ fn hevc_and_av1_sample_entries() {
         let entry_box = boxes(&stsd[8..]).remove(0);
         assert_eq!(&entry_box.0, entry);
         assert!(!child(&entry_box.1[78..], record).is_empty());
+        assert_eq!(
+            &child(&entry_box.1[78..], b"colr")[..4],
+            b"nclx",
+            "{codec:?}"
+        );
         // entry_count 1, sync sample 1 only.
         assert_eq!(&child(stbl, b"stss")[4..], &[0, 0, 0, 1, 0, 0, 0, 1]);
     }

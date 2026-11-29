@@ -101,7 +101,7 @@ target\release\otomachi-bench.exe run benchmarks\scenarios\quality.toml --out <c
 python -I tools\compare\quality.py measure <carpeta>
 ```
 
-Escribe `quality.json` (VMAF, VMAF NEG, PSNR, SSIM, bitrate real, fórmula de color detectada y etiquetas del clip). `quality.py check <carpeta>` comprueba la propia medida. Para comparar grabadoras: misma escena, varios `bitrate_kbps` y comparar al bitrate **real**. Con OBS, `conditions = ["E"]` y `--external`. Medir tarda unos 40 s por clip y usa todo el procesador: hazlo después de grabar.
+Escribe `quality.json` (VMAF, VMAF NEG, PSNR-Y, SSIM, color a resolución completa en `full_colour`, bitrate real, fórmula de color detectada y etiquetas del clip). No compares el color a media resolución: favorece a quien lo reduzca con el mismo filtro que la referencia. `quality.py check <carpeta>` comprueba la propia medida. Para comparar grabadoras: misma escena, varios `bitrate_kbps` y comparar al bitrate **real**. Con OBS, `conditions = ["E"]` y `--external`. Medir tarda unos 40 s por clip y usa todo el procesador: hazlo después de grabar.
 
 ## PresentMon y WPR (administrador)
 

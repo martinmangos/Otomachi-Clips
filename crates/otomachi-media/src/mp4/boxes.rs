@@ -262,6 +262,20 @@ pub(super) fn sample_entry_boxes(codec: Codec) -> (&'static [u8; 4], &'static [u
     }
 }
 
+/// `colr` of type `nclx` (ISO/IEC 14496-12 §12.1.5): BT.709 primaries,
+/// transfer and matrix with limited range. Both colour converters of the app
+/// (video processor and CPU) produce exactly that, whatever encodes it, and
+/// players need not guess.
+fn colr_box() -> Vec<u8> {
+    const BT709: u16 = 1;
+    let mut body = b"nclx".to_vec();
+    for code in [BT709, BT709, BT709] {
+        body.extend_from_slice(&code.to_be_bytes()); // primaries, transfer, matrix
+    }
+    body.push(0); // full_range_flag 0, then 7 reserved bits
+    boxed(b"colr", &body)
+}
+
 pub(super) fn stsd_box(codec: Codec, config_record: &[u8], width: u16, height: u16) -> Vec<u8> {
     let (entry_type, config_type) = sample_entry_boxes(codec);
     // VisualSampleEntry (ISO/IEC 14496-12 §12.1.3), 78 bytes before child boxes.
@@ -278,6 +292,7 @@ pub(super) fn stsd_box(codec: Codec, config_record: &[u8], width: u16, height: u
     avc1.extend_from_slice(&0x0018u16.to_be_bytes()); // depth
     avc1.extend_from_slice(&(-1i16).to_be_bytes()); // pre_defined
     avc1.extend_from_slice(&boxed(config_type, config_record));
+    avc1.extend_from_slice(&colr_box());
 
     let mut body = 1u32.to_be_bytes().to_vec(); // entry_count
     body.extend_from_slice(&boxed(entry_type, &avc1));

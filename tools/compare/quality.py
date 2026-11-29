@@ -9,6 +9,11 @@ draws exactly those pictures again (`gpu-workload --reference`) and each clip
 frame is compared with its own original. Repeated or skipped frames therefore
 do not count against quality; the benchmark reports them separately.
 
+VMAF, PSNR-Y and SSIM judge brightness. Colour is judged apart, at full
+resolution against the original: a clip stores colour at half resolution, and
+comparing at that size would favour whichever recorder halved it with the same
+filter as the reference.
+
 `measure` writes quality.json in each folder. `check` shows the measure can be
 trusted on that folder: a lossless copy must score as identical, and moving
 the reference by one frame or two pixels must score clearly worse.
@@ -149,9 +154,41 @@ def vmaf(clip, first, last, color, folder, reference_numbers=None):
     if len(log["frames"]) != last - first + 1:
         sys.exit(f"{clip.path}: compared {len(log['frames'])} of {last - first + 1} frames")
     out = {}
-    for name in ("vmaf", "vmaf_neg", "psnr_y", "psnr_cb", "psnr_cr", "float_ssim"):
+    # libvmaf's psnr_cb and psnr_cr are left out: see `full_colour`.
+    for name in ("vmaf", "vmaf_neg", "psnr_y", "float_ssim"):
         values = sorted(f["metrics"][name] for f in log["frames"])
         out[name] = {"mean": sum(values) / len(values), "p1": values[len(values) // 100], "min": values[0]}
+    return out
+
+
+def full_colour(clip, first, last, matrix_range, folder, count=24):
+    """Colour against the original at full resolution, on `count` frames of the
+    window, with the clip's colour enlarged as players do (two common filters).
+    No halving filter is taken as the truth."""
+    matrix, rng = matrix_range
+    frames = samples(first, last, count)
+    pictures = run(clip.reference_command([clip.markers[i] for i in frames], folder)).stdout
+    select = "+".join(f"eq(n\\,{i})" for i in frames)
+    exact = "accurate_rnd+full_chroma_int"
+    out = {}
+    for upscale in ("bilinear", "bicubic"):
+        enlarge = f"in_color_matrix={matrix}:in_range={rng}:in_chroma_loc=left:flags={upscale}+{exact}"
+        paths = {
+            "yuv": (f"scale=in_range=pc:out_color_matrix={matrix}:out_range={rng}:flags=bicubic+{exact},"
+                    "format=yuv444p",
+                    f"scale={enlarge}:out_color_matrix={matrix}:out_range={rng},format=yuv444p"),
+            "rgb": ("format=gbrp", f"scale={enlarge}:out_range=pc,format=gbrp"),
+        }
+        scores = {}
+        for space, (reference, decoded) in paths.items():
+            tags = ",setparams=colorspace=bt709:range=tv" if space == "yuv" else ""
+            filters = (f"[1:v]select='{select}',{decoded},settb=1/60,setpts=N{tags},{crop(clip.size)}[d];"
+                       f"[0:v]{reference},settb=1/60,setpts=N{tags},{crop(clip.size)}[r];[d][r]psnr")
+            result = run([tool("ffmpeg"), "-hide_banner", "-nostats", *clip.raw_input(), "-i", str(clip.path),
+                          "-lavfi", filters, "-f", "null", "-"], input=pictures)
+            line = re.search(r"PSNR (.+)", result.stderr.decode(errors="replace")).group(1)
+            scores[space] = {k: float(v) for k, v in (part.split(":") for part in line.split())}
+        out[upscale] = {"u": scores["yuv"]["u"], "v": scores["yuv"]["v"], "rgb": scores["rgb"]["average"]}
     return out
 
 
@@ -181,12 +218,14 @@ def measure(results, span, only_last):
                    "clip": clip.path.name, "target_kbps": clip.kbps, "frames": frames,
                    "video_kbps": sum(sizes[first:last + 1]) * 8 * FPS / frames / 1000,
                    "tags": stream, "color": " ".join(color), "color_psnr": colors,
-                   **vmaf(clip, first, last, color, folder)}
+                   **vmaf(clip, first, last, color, folder),
+                   "full_colour": full_colour(clip, first, last, color, folder)}
         out.append(row)
         print(f"{clip.condition}{clip.repetition} {clip.load['name']} {row['video_kbps']:7.0f} kbps "
               f"{row['color']}: VMAF {row['vmaf']['mean']:.2f} (p1 {row['vmaf']['p1']:.2f}) "
               f"NEG {row['vmaf_neg']['mean']:.2f} PSNR-Y {row['psnr_y']['mean']:.2f} "
-              f"SSIM {row['float_ssim']['mean']:.4f}", flush=True)
+              f"SSIM {row['float_ssim']['mean']:.4f} colour RGB "
+              f"{row['full_colour']['bilinear']['rgb']:.2f}/{row['full_colour']['bicubic']['rgb']:.2f}", flush=True)
     (results / "quality.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
 
 

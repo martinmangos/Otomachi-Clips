@@ -24,7 +24,8 @@
 
 - Medidor contra un original sin pérdidas, fotograma a fotograma (`tools/compare/quality.py`), con comprobación propia; escena nueva parecida a un juego.
 - Escena de juego desde 6 Mbps: VMAF muy parecido al de OBS; PSNR de luminancia igual o algo menor. A 4 Mbps OBS queda por delante en VMAF medio (salvo QSV ligero; en el peor 1 % la app supera a tres de sus cuatro ajustes). Con ruido, OBS es mejor en PSNR, y en VMAF a 6 Mbps.
-- **Defecto hallado:** la app pierde color antes de codificar (1,3–4,9 dB por debajo de OBS en la escena de juego; triplicar el bitrate no lo arregla). A simple vista es leve. Sus clips además no declaran el espacio de color.
+- **Color:** la pérdida publicada primero era un sesgo del medidor; medido a resolución completa, en la escena de juego queda a ±0,5 dB de OBS. El procesador de vídeo reduce el color sin filtrar; filtrarlo no mejora de forma consistente y no se cambió.
+- **Corregido:** los clips declaran ahora su color (BT.709, rango limitado) en el MP4.
 - **Sin comparar:** juegos reales, otras GPU, HEVC/AV1 y visionado a ciegas.
 
 ## 2026-11-28 — Comparación con OBS (ADR-039)
@@ -166,7 +167,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); corregir la pérdida de color y declarar el espacio de color de los clips (ADR-040).
+0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); mejorar la codificación con ruido y a bitrates bajos (ADR-040).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.
