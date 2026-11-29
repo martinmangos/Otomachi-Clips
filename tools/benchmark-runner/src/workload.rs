@@ -83,6 +83,13 @@ fn arguments(o: &Options<'_>) -> Vec<String> {
     }
     if let Some(path) = o.frame_log {
         args.extend(["--frame-log".into(), path.display().to_string()]);
+        if load.clicks {
+            let clicks = path.with_file_name("clicks.csv");
+            args.extend(["--clicks".into(), clicks.display().to_string()]);
+            if load.click_gaps {
+                args.push("--click-gaps".into());
+            }
+        }
     }
     args
 }

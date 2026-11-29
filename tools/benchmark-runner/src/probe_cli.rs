@@ -51,6 +51,8 @@ fn load(text: &str) -> Result<Load, String> {
         cpu_us: 0,
         timeline: None,
         scene: None,
+        clicks: false,
+        click_gaps: false,
     })
 }
 

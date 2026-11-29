@@ -60,6 +60,13 @@ pub struct Load {
     /// What the workload draws: `bars` (its default) or `world`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<String>,
+    /// The workload plays audible clicks, timed in `clicks.csv`, to measure
+    /// audio/video sync (needs `engine.audio`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clicks: bool,
+    /// With `clicks`, the sound also stops for a while every few seconds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub click_gaps: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

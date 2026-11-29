@@ -220,6 +220,19 @@ fn judge(report: &mut ClipReport, expected_seconds: f64, fps: u32) {
     );
 }
 
+/// For a load that draws at least as fast as the clip: a clip that mostly
+/// repeats one picture did not record it. Windows stops composing the desktop
+/// while the screen is locked or off, and such a run measures nothing.
+pub fn require_new_pictures(report: &mut ClipReport) {
+    let s = &report.sequence;
+    if s.repeated * 2 > s.frames {
+        report.failures.push(format!(
+            "{} of {} frames repeat the one before: was the screen locked or off?",
+            s.repeated, s.frames
+        ));
+    }
+}
+
 /// Validates the clip of a workload recording of about `expected_seconds`.
 pub fn validate(path: &Path, expected_seconds: f64, fps: u32) -> Result<ClipReport, String> {
     let mut report = ClipReport {
@@ -256,6 +269,18 @@ mod tests {
                 steps,
             }
         );
+    }
+
+    #[test]
+    fn a_clip_that_mostly_stands_still_fails() {
+        let mut report = ClipReport::default();
+        report.sequence.frames = 855;
+        report.sequence.repeated = 427;
+        require_new_pictures(&mut report);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        report.sequence.repeated = 800;
+        require_new_pictures(&mut report);
+        assert!(report.failures[0].contains("locked"));
     }
 
     #[test]

@@ -18,6 +18,10 @@ pub const HELP: &str = "gpu-workload [OPTIONS]
   --frame-log PATH         CSV of every present (QPC ticks, DXGI statistics)
   --left N --top N         window position in desktop pixels (default 0 0)
   --scene bars|world       what to draw (default bars)
+  --clicks PATH            play a short click every half second on the default
+                           output and write when each one played (audible)
+  --click-gaps             with --clicks, stop the sound for a while every
+                           few seconds
   --reference FILE         no window: write the pictures of the frame numbers
                            listed in FILE to standard output as raw BGRA
   --timeline PATH          phases whose load changes over time; their fps and
@@ -50,6 +54,9 @@ pub struct Args {
     /// Top left corner, in desktop pixels.
     pub position: (i32, i32),
     pub scene: Scene,
+    /// CSV of the clicks played, for audio/video sync.
+    pub clicks: Option<std::path::PathBuf>,
+    pub click_gaps: bool,
     /// Frame numbers to draw off screen instead of running.
     pub reference: Option<std::path::PathBuf>,
 }
@@ -73,6 +80,8 @@ impl Default for Args {
             timeline: None,
             position: (0, 0),
             scene: Scene::Bars,
+            clicks: None,
+            click_gaps: false,
             reference: None,
         }
     }
@@ -113,6 +122,7 @@ fn set(args: &mut Args, name: &str, value: &str) -> Result<(), String> {
         "--adapter" => args.adapter = adapter(value)?,
         "--scene" => args.scene = scene(value)?,
         "--reference" => args.reference = Some(value.into()),
+        "--clicks" => args.clicks = Some(value.into()),
         "--seed" => args.seed = number(name, value)?,
         "--title" => args.title = value.to_string(),
         "--max-seconds" => args.max_seconds = number(name, value)?,
@@ -130,14 +140,16 @@ fn set(args: &mut Args, name: &str, value: &str) -> Result<(), String> {
 pub fn parse(mut input: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
     while let Some(name) = input.next() {
-        if name == "--vsync" {
-            args.vsync = true;
-            continue;
+        match name.as_str() {
+            "--vsync" => args.vsync = true,
+            "--click-gaps" => args.click_gaps = true,
+            _ => {
+                let value = input
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a value"))?;
+                set(&mut args, &name, &value)?;
+            }
         }
-        let value = input
-            .next()
-            .ok_or_else(|| format!("{name} needs a value"))?;
-        set(&mut args, &name, &value)?;
     }
     Ok(args)
 }

@@ -10,6 +10,7 @@ use otomachi_gpu_workload::metrics::{self, Distribution, FrameSummary};
 use otomachi_gpu_workload::timeline::{PhaseReport, Timeline};
 
 use crate::args::{Args, MAX_ITERATIONS};
+use crate::clicks::Clicks;
 use crate::passes::Passes;
 use crate::player::Player;
 use crate::render::{Constants, Renderer};
@@ -304,6 +305,12 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
         args,
     };
     state.step()?;
+    let gaps = state.args.click_gaps;
+    let clicks = state
+        .args
+        .clicks
+        .clone()
+        .map(|path| Clicks::start(path, gaps));
     write_line(&serde_json::json!({ "ready": state.renderer.adapter }))?;
     let commands = commands();
     let deadline = now + Duration::from_secs(state.args.max_seconds);
@@ -326,6 +333,9 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     // Before the report: whoever reads it expects the log on disk.
     if let Some(log) = &state.log {
         log.write()?;
+    }
+    if let Some(clicks) = clicks {
+        clicks.finish()?;
     }
     let figures = match frozen {
         Some(figures) => figures,

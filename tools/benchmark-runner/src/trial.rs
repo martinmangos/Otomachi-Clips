@@ -172,11 +172,16 @@ impl Plan<'_> {
     }
 
     fn validate(&self, saved: &Saved) -> Result<SaveStats, String> {
-        let clip = clip::validate(
+        let mut clip = clip::validate(
             &saved.path,
             f64::from(self.scenario.replay_seconds),
             self.scenario.engine.fps,
         )?;
+        // A timeline may slow the load down; otherwise its pace is known.
+        let keeps_up = self.load.fps == 0 || self.load.fps >= self.scenario.engine.fps;
+        if self.load.timeline.is_none() && keeps_up {
+            clip::require_new_pictures(&mut clip);
+        }
         // Only the clip this trial just made, inside its own folder.
         let own = std::path::absolute(&self.folder).is_ok_and(|f| saved.path.starts_with(f))
             || saved.path.starts_with(&self.folder);

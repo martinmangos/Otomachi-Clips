@@ -102,6 +102,10 @@ def configure(args, folder):
         "modules": {"scripts-tool": [{"path": SCRIPT.as_posix(),
                                       "settings": {"folder": folder.as_posix()}}]},
     }
+    if args.desktop_audio:
+        scene["DesktopAudioDevice1"] = {"name": "Desktop Audio", "id": "wasapi_output_capture",
+                                        "versioned_id": "wasapi_output_capture",
+                                        "settings": {"device_id": "default"}, "mixers": 255}
     scenes = CONFIG / "basic" / "scenes"
     scenes.mkdir(parents=True, exist_ok=True)
     (scenes / "Bench.json").write_text(json.dumps(scene), encoding="utf-8")
@@ -180,6 +184,8 @@ def main():
     parser.add_argument("--method", choices=["window", "game"], default="window")
     parser.add_argument("--encoder", choices=["qsv", "nvenc"], default="qsv")
     parser.add_argument("--preset", help="QSV target usage (TU1-TU7) or NVENC preset")
+    parser.add_argument("--desktop-audio", action="store_true",
+                        help="record the PC's own sound, as OBS's Desktop Audio does")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                         help="encoder setting; may be repeated")
     parser.add_argument("--adapter", type=int, default=0, help="OBS video adapter index")

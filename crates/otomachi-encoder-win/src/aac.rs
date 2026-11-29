@@ -12,8 +12,9 @@
 //! the `pts_ns` of the first non-empty [`AacEncoder::encode`] call. The input
 //! must therefore be contiguous: the caller inserts silence for gaps.
 //!
-//! The AAC encoder delay (one frame, 1024 samples, about 21 ms) is not
-//! compensated: the MP4 has no edit list.
+//! No encoder delay needs compensating: clicks fed to the Microsoft AAC MFT
+//! come out at the very sample they went in, as FFmpeg decodes its frames
+//! (measured, ADR-042).
 //!
 //! AudioSpecificConfig (ASC): read from `MF_MT_USER_DATA` on the negotiated
 //! output type. That blob starts with the 12-byte fixed part of HEAACWAVEINFO

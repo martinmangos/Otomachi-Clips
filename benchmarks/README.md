@@ -103,6 +103,20 @@ python -I tools\compare\quality.py measure <carpeta>
 
 Escribe `quality.json` (VMAF, VMAF NEG, PSNR-Y, SSIM, color a resolución completa en `full_colour`, bitrate real, fórmula de color detectada y etiquetas del clip). No compares el color a media resolución: favorece a quien lo reduzca con el mismo filtro que la referencia. `quality.py check <carpeta>` comprueba la propia medida. Para comparar grabadoras: misma escena, varios `bitrate_kbps` y comparar al bitrate **real**. Con OBS, `conditions = ["E"]` y `--external`. Medir tarda unos 40 s por clip y usa todo el procesador: hazlo después de grabar.
 
+## Audio y sincronización
+
+`scenarios/av-sync.toml` graba el sonido del PC mientras la carga emite clics ([ADR-042](../docs/adr/042-audio-video-sync.md)). El PC debe estar **desbloqueado y con la pantalla encendida** durante toda la tanda (como en cualquier otra: el banco marca error si los clips apenas cambian). **Se oyen pitidos y los clips contienen todo lo que suene en el PC:** no reproduzcas nada más y bórralos después. Con `click_gaps = true` en la carga hay silencios periódicos.
+
+```powershell
+target\release\otomachi-bench.exe run benchmarks\scenarios\av-sync.toml --out <carpeta> --keep-clips
+```
+
+```powershell
+python -I tools\compare\avsync.py <carpeta>
+```
+
+Con OBS, añade `--desktop-audio` a su orden. Compara tandas entre sí y con la misma referencia de video (`--video present` la fuerza): el valor aislado no es lo que llega al oído.
+
 ## PresentMon y WPR (administrador)
 
 Opcional y **todavía sin probar**. Desde una PowerShell normal; Windows pide confirmación y solo el grabador corre elevado. Requiere PresentMon 2.6.0 en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`.

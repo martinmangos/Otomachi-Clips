@@ -12,6 +12,8 @@
 #[cfg(windows)]
 mod args;
 #[cfg(windows)]
+mod clicks;
+#[cfg(windows)]
 mod passes;
 #[cfg(windows)]
 mod player;

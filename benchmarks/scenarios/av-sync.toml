@@ -1,0 +1,28 @@
+# Audio/video sync (ADR-042): the workload plays an audible click every half
+# second while the app records the PC's own sound. Anything else the PC plays
+# ends up in the clips too: keep it quiet, and delete the clips afterwards.
+# Run with --keep-clips, then tools/compare/avsync.py.
+name = "av-sync"
+repetitions = 1
+warmup_seconds = 4
+measure_seconds = 18
+replay_seconds = 15
+calibrate_seconds = 3
+seed = 29
+conditions = ["D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = true
+
+[[loads]]
+name = "world-clicks"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 1.0
+scene = "world"
+clicks = true
