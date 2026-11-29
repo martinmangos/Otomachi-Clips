@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::{
     GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
@@ -118,13 +119,46 @@ pub fn idle_seconds() -> Option<u64> {
     Some(u64::from(now.wrapping_sub(info.dwTime)) / 1000)
 }
 
+/// Which GPU each screen hangs from, as DXGI reports it to this process:
+/// `(adapter LUID, screen device name)`.
+fn outputs() -> Vec<(u32, String)> {
+    // SAFETY: creating a factory has no preconditions.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    // SAFETY: an out-of-range index returns an error, which ends each loop.
+    let adapters = (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok());
+    for adapter in adapters {
+        // SAFETY: plain query on a valid adapter.
+        let Ok(luid) = (unsafe { adapter.GetDesc1() }).map(|d| d.AdapterLuid.LowPart) else {
+            continue;
+        };
+        // SAFETY: as for the adapters.
+        for output in (0..).map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok()) {
+            // SAFETY: plain query on a valid output.
+            if let Ok(desc) = unsafe { output.GetDesc() } {
+                let end = desc.DeviceName.iter().position(|c| *c == 0).unwrap_or(0);
+                found.push((luid, String::from_utf16_lossy(&desc.DeviceName[..end])));
+            }
+        }
+    }
+    found
+}
+
 fn displays() -> Value {
+    let outputs = outputs();
     let monitors = enumerate_monitors().unwrap_or_default();
     let models = monitor_models();
     json!({
         "monitors": monitors.iter().map(|m| {
             let screen = models.iter().find(|s| s.device == m.name);
+            let adapter = outputs
+                .iter()
+                .find(|(_, device)| *device == m.name)
+                .map(|(luid, _)| format!("{luid:08x}"));
             json!({ "width": m.width, "height": m.height, "primary": m.primary,
+                    "adapter_luid": adapter,
                     "model": screen.map(|s| s.model.clone()),
                     "internal": screen.map(|s| s.internal) })
         }).collect::<Vec<_>>(),
@@ -141,7 +175,8 @@ pub fn collect(repository: &Path) -> Value {
         .iter()
         .map(|a| {
             json!({ "name": a.name, "vendor": format!("{:04X}", a.vendor_id),
-                    "device": format!("{:04X}", a.device_id), "driver": a.driver })
+                    "device": format!("{:04X}", a.device_id), "driver": a.driver,
+                    "luid": format!("{:08x}", a.luid.low) })
         })
         .collect();
     json!({

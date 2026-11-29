@@ -49,7 +49,7 @@ Carga constante sin límite a 1080p (`cost.toml`), 3 parejas por variante; la In
 (Columnas de motor: puntos de uso.)
 
 - La GPU tarda lo mismo en cada cuadro de la carga (6,46 ms): el tiempo se pierde **entre** cuadros.
-- No es la prioridad de GPU. El codificador va en otro motor: a la mitad de su uso (720p), el coste apenas baja.
+- No es la prioridad de GPU. El codificador va en otro motor: a la mitad de su uso (720p), el coste apenas baja. *(Corregido en [ADR-044](044-cost-by-stage.md): codificar cuesta cerca de un tercio, porque la carga dibuja más lento mientras tanto.)*
 - En 1080p60 y 30 fps, la pérdida se parece a la suma de 3D de la app, 3D de otros y conversión de color (15,1 frente a 15,6; 8,9 frente a 8,1); a 720p la suma sobrestima (15,0 frente a 12,5). Es una correlación, no una prueba de que esos motores compartan hardware.
 - La cifra de «solo capturar» incluye la lectura que hace la sonda en cada entrega; es una cota alta de la captura sola.
 

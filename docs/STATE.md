@@ -20,6 +20,13 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Coste por etapas (ADR-044)
+
+- Cortes del motor solo para el banco. Con la Intel saturada, a 1080p (11,0 % de fps): **capturar ≈ 50–58 %, codificar ≈ 32–36 %, convertir ≈ 15 %**; las etapas suman aproximadamente.
+- La parte de captura es `dwm.exe` en el 3D (≈0,4 ms de GPU por entrega). Windows entrega ≈95–99 cuadros por segundo para usar 62: pedir menos es lo siguiente a probar. Retenerlos sin copia no cuesta.
+- Codificar no usa el 3D, pero la carga dibuja más lento mientras tanto (corrige ADR-037).
+- El inventario del banco registra qué GPU maneja cada pantalla: en esta laptop, las dos van por la Intel.
+
 ## 2026-11-29 — PresentMon y coste con la GPU saturada (ADR-043)
 
 - PresentMon integrado en el banco (solo se eleva su ejecutable firmado) y validado contra el registro de la carga. Vigilancia térmica sin administrador; **la temperatura del procesador sigue sin medirse**.
