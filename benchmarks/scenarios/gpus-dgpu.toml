@@ -1,0 +1,26 @@
+# gpus-igpu.toml with the load on the high-performance GPU (ADR-045). It is
+# capped: uncapped, it brought that GPU to 8 C of its limit in under a minute,
+# and the thermal watch stopped the run. So the cost shows in frame times and
+# GPU time per frame, not in average FPS.
+name = "gpus-dgpu"
+repetitions = 6
+warmup_seconds = 6
+measure_seconds = 30
+replay_seconds = 15
+calibrate_seconds = 10
+seed = 29
+conditions = ["A", "D", "HighAll", "Split"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+[[loads]]
+name = "dgpu-90fps"
+adapter = "high-performance"
+width = 1920
+height = 1080
+fps = 90
+target_gpu_ms = 5.0
