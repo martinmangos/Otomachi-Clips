@@ -93,7 +93,7 @@ impl VideoLoop<'_> {
 
     /// Opens an encoder for the held frame's output size, draining the previous
     /// one first.
-    fn ensure_encoder(&mut self) -> Result<(), OtomachiError> {
+    pub(super) fn ensure_encoder(&mut self) -> Result<(), OtomachiError> {
         let Some(held) = self.held.as_ref() else {
             return Ok(());
         };
@@ -185,7 +185,7 @@ impl VideoLoop<'_> {
     /// Stamps, encodes and sends the held frame for the slot at `raw_pts`.
     pub(super) fn encode_slot(&mut self, raw_pts: i64) -> Result<Flow, OtomachiError> {
         self.stamp_held(raw_pts);
-        if self.held.is_none() {
+        if self.held.is_none() || self.cut_slot()? {
             return Ok(Flow::Continue);
         }
         self.ensure_encoder()?;
@@ -217,7 +217,7 @@ impl VideoLoop<'_> {
         Ok(flow)
     }
 
-    fn time(&mut self, stage: Stage, since: Instant) {
+    pub(super) fn time(&mut self, stage: Stage, since: Instant) {
         if let Some(metrics) = self.metrics.as_mut() {
             metrics.record(stage, since.elapsed());
         }

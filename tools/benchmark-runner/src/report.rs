@@ -158,16 +158,10 @@ fn table(
     pairs: &[(Condition, Condition)],
 ) {
     let conditions: BTreeSet<&str> = trials.iter().map(|t| t.condition.label()).collect();
-    let ordered: Vec<Condition> = [
-        Condition::A,
-        Condition::B,
-        Condition::C,
-        Condition::D,
-        Condition::E,
-    ]
-    .into_iter()
-    .filter(|c| conditions.contains(c.label()))
-    .collect();
+    let ordered: Vec<Condition> = Condition::ALL
+        .into_iter()
+        .filter(|c| conditions.contains(c.label()))
+        .collect();
     let mut header = String::from("| Métrica |");
     for c in &ordered {
         let _ = write!(header, " {c:?} |");
@@ -209,9 +203,9 @@ fn table(
     }
 }
 
-/// Utilisation of one GPU engine in one trial: all processes, the workload and
-/// OtomachiClips.
-type GpuShare = (f64, f64, f64);
+/// Utilisation of one GPU engine in one trial: all processes, the workload,
+/// OtomachiClips and Windows' compositor.
+type GpuShare = (f64, f64, f64, f64);
 
 fn gpu_table(out: &mut String, trials: &[&Trial]) {
     let mut rows: BTreeMap<(Condition, String), Vec<GpuShare>> = BTreeMap::new();
@@ -223,14 +217,15 @@ fn gpu_table(out: &mut String, trials: &[&Trial]) {
                 get(&t.gpu.total),
                 get(&t.gpu.workload),
                 get(&t.gpu.engine),
+                get(&t.gpu.compositor),
             ));
         }
     }
     let _ = writeln!(
         out,
-        "\n| Condición | Motor de GPU | Total % | Carga % | OtomachiClips % |"
+        "\n| Condición | Motor de GPU | Total % | Carga % | OtomachiClips % | DWM % |"
     );
-    let _ = writeln!(out, "|---|---|---|---|---|");
+    let _ = writeln!(out, "|---|---|---|---|---|---|");
     for ((condition, key), samples) in rows {
         let mean =
             |f: fn(&GpuShare) -> f64| samples.iter().map(f).sum::<f64>() / samples.len() as f64;
@@ -238,9 +233,10 @@ fn gpu_table(out: &mut String, trials: &[&Trial]) {
         if total >= 1.0 {
             let _ = writeln!(
                 out,
-                "| {condition:?} | {key} | {total:.1} | {:.1} | {:.1} |",
+                "| {condition:?} | {key} | {total:.1} | {:.1} | {:.1} | {:.1} |",
                 mean(|s| s.1),
-                mean(|s| s.2)
+                mean(|s| s.2),
+                mean(|s| s.3)
             );
         }
     }
@@ -302,6 +298,14 @@ pub fn markdown(results: &Results) -> String {
             (Condition::C, Condition::D),
             (Condition::A, Condition::E),
             (Condition::D, Condition::E),
+            // Stage by stage (ADR-044).
+            (Condition::A, Condition::Acquire),
+            (Condition::Acquire, Condition::Retain),
+            (Condition::Retain, Condition::Convert),
+            (Condition::Convert, Condition::D),
+            (Condition::A, Condition::Prepared),
+            (Condition::Prepared, Condition::Still),
+            (Condition::Still, Condition::D),
         ];
         let recorders = [(Condition::C, Condition::D), (Condition::D, Condition::E)];
         let _ = writeln!(out, "\n### Efecto en la carga\n");
@@ -311,13 +315,7 @@ pub fn markdown(results: &Results) -> String {
         let _ = writeln!(out, "\n### Captura y clips\n");
         table(&mut out, results, &trials, &CAPTURE, &recorders);
         gpu_table(&mut out, &trials);
-        for condition in [
-            Condition::A,
-            Condition::B,
-            Condition::C,
-            Condition::D,
-            Condition::E,
-        ] {
+        for condition in Condition::ALL {
             let played: Vec<&[PhaseResult]> = trials
                 .iter()
                 .filter(|t| t.condition == condition)

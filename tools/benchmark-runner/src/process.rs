@@ -93,21 +93,20 @@ fn memory(handle: HANDLE) -> Option<PROCESS_MEMORY_COUNTERS_EX> {
     ok.as_bool().then_some(counters)
 }
 
-fn threads(pid: u32) -> u32 {
+/// The first running process `wanted` accepts.
+fn find(wanted: impl Fn(&PROCESSENTRY32W) -> bool) -> Option<PROCESSENTRY32W> {
     // SAFETY: a snapshot of all processes.
-    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return 0;
-    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut found = 0;
+    let mut found = None;
     // SAFETY: `entry` has its size set.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
     while more {
-        if entry.th32ProcessID == pid {
-            found = entry.cntThreads;
+        if wanted(&entry) {
+            found = Some(entry);
             break;
         }
         // SAFETY: as above.
@@ -116,6 +115,19 @@ fn threads(pid: u32) -> u32 {
     // SAFETY: the snapshot handle, closed once.
     let _ = unsafe { CloseHandle(snapshot) };
     found
+}
+
+fn threads(pid: u32) -> u32 {
+    find(|entry| entry.th32ProcessID == pid).map_or(0, |entry| entry.cntThreads)
+}
+
+/// The id of a running program, by its file name, e.g. `dwm.exe`.
+pub fn pid_of(program: &str) -> Option<u32> {
+    find(|entry| {
+        let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(program)
+    })
+    .map(|entry| entry.th32ProcessID)
 }
 
 /// The usage of a child that is still running.

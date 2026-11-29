@@ -1,5 +1,6 @@
 //! [`MfVideoEncoder`]: H.264 / HEVC / AV1 on Media Foundation.
 
+mod ablation;
 mod configure;
 mod input;
 mod output;
@@ -17,6 +18,7 @@ use otomachi_common::OtomachiError;
 use otomachi_encoder::{EncodedPacket, VideoEncoder};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
+pub use ablation::PreparedFrame;
 pub use select::{ActiveRoute, Rejection};
 pub(crate) use select::{ladder_for, open_attempt};
 pub(crate) use session::Session;

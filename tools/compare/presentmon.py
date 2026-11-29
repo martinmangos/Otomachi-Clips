@@ -127,6 +127,12 @@ FIGURES = [("presented_fps", "load presented fps"), ("displayed_fps", "load disp
            ("recorder.gpu_ms_per_second", "recorder present GPU ms/s")]
 
 
+ORDER = ["A", "B", "Acquire", "Retain", "Convert", "Prepared", "Still", "C", "D", "E"]
+# Each pair is "base-other"; a pair without trials is skipped.
+PAIRS = ("A-B,A-C,A-D,A-E,C-D,D-E,A-Acquire,Acquire-Retain,Retain-Convert,"
+         "Convert-D,A-Prepared,Prepared-Still,Still-D")
+
+
 def value(row, key):
     if "." in key:
         group, name = key.split(".")
@@ -135,7 +141,8 @@ def value(row, key):
 
 
 def summarise(rows, pairs):
-    conditions = sorted({r["condition"] for r in rows})
+    present = {r["condition"] for r in rows}
+    conditions = [c for c in ORDER if c in present] + sorted(present - set(ORDER))
     print(f"{'figure':42}" + "".join(f"{c:>10}" for c in conditions))
     for key, label in FIGURES:
         cells = []
@@ -165,6 +172,7 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--pairs", default=PAIRS, help="comma-separated base-other pairs")
     args = parser.parse_args()
     data = json.loads((args.results / "results.json").read_text(encoding="utf-8"))
     trace = TraceRows(args.trace, ticks_per_count())
@@ -199,7 +207,7 @@ def main():
     for name in sorted({r["load_name"] for r in rows}):
         print(f"\n== load {name}")
         summarise([r for r in rows if r["load_name"] == name],
-                  [("A", "B"), ("A", "C"), ("A", "D"), ("A", "E"), ("C", "D"), ("D", "E")])
+                  [tuple(pair.split("-")) for pair in args.pairs.split(",")])
     if args.json:
         args.json.write_text(json.dumps(rows, indent=1), encoding="utf-8")
 

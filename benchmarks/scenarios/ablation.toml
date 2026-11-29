@@ -1,0 +1,25 @@
+# What each stage of recording costs the game when the integrated GPU is the
+# limit (ADR-044): the load of cost.toml, without recording (A), with the engine
+# cut after each stage, and recording (D). The cuts are benchmark-only.
+name = "ablation"
+repetitions = 8
+warmup_seconds = 6
+measure_seconds = 30
+replay_seconds = 15
+calibrate_seconds = 10
+seed = 29
+conditions = ["A", "Acquire", "Retain", "Convert", "Prepared", "Still", "D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+[[loads]]
+name = "igpu-sin-limite"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 0
+target_gpu_ms = 8.0

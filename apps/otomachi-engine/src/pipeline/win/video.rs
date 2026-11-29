@@ -1,5 +1,6 @@
 //! The video loop of one pipeline generation: one frame slot per iteration.
 
+use super::cut::CutState;
 use super::encoding::Held;
 use super::*;
 use crate::pipeline::{
@@ -43,6 +44,7 @@ pub(super) struct VideoLoop<'a> {
     pub(super) encode_cost: Duration,
     /// Stage timings, only while benchmarking.
     pub(super) metrics: Option<StageMetrics>,
+    pub(super) cut: CutState,
 }
 
 impl<'a> VideoLoop<'a> {
@@ -82,6 +84,7 @@ impl<'a> VideoLoop<'a> {
             sustained: SustainedRate::new(config.fps),
             encode_cost: Duration::ZERO,
             metrics: StageMetrics::from_environment(stats.snapshot()),
+            cut: CutState::from_environment(),
         }
     }
 
@@ -136,7 +139,7 @@ impl<'a> VideoLoop<'a> {
 
     fn log_stats_when_due(&mut self) {
         if let Some(metrics) = self.metrics.as_mut() {
-            metrics.tick(self.stats.snapshot());
+            metrics.tick(self.stats.snapshot(), self.capture.deliveries());
         }
         if self.last_stats.0.elapsed() < STATS_LOG_INTERVAL {
             return;
@@ -148,7 +151,8 @@ impl<'a> VideoLoop<'a> {
 
     /// Tells the dashboard once when the encoder cannot keep up (ADR-031 §7).
     fn report_slow_encoder(&mut self) -> Flow {
-        let Some(enc) = self.encoder.as_ref() else {
+        // A benchmark cut may open an encoder and feed it nothing.
+        let Some(enc) = self.encoder.as_ref().filter(|_| self.cut.cut.is_none()) else {
             return Flow::Continue;
         };
         let encoded = self.stats.frames_encoded.load(Ordering::Relaxed);

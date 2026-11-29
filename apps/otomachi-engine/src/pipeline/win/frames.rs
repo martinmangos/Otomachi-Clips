@@ -1,6 +1,7 @@
 //! Which frame fills the next slot of the constant-frame-rate grid: a new one,
 //! after backfilling the slots before it, or a repeat of the held one.
 
+use super::cut::Cut;
 use super::encoding::{EncodeError, Held, Which};
 use super::video::{Flow, VideoLoop};
 use super::*;
@@ -65,6 +66,12 @@ impl VideoLoop<'_> {
     /// keyframes. It takes the timestamp of the slot it fills, never the wall
     /// clock, so it cannot move the grid.
     fn repeat_slot(&mut self) -> Result<Slot, OtomachiError> {
+        // Nothing is held, yet the grid goes on as it would.
+        if self.cut.cut == Some(Cut::Acquire)
+            && let Some(due) = self.pacer.next_due_ns()
+        {
+            self.pacer.accept(due);
+        }
         if self.t0.is_none() || self.held.is_none() {
             return Ok(Slot::Skip);
         }
@@ -176,6 +183,10 @@ impl VideoLoop<'_> {
             return Ok(Slot::Skip);
         }
         self.trace(Pacing::Frame, pts, due_before.unwrap_or(pts));
+        if self.cut.cut == Some(Cut::Acquire) {
+            self.capture.release_gpu_frames();
+            return Ok(Slot::Skip);
+        }
         self.hold(frame)?;
         // The frame fills slot `due`: never stamp it later than that.
         Ok(Slot::Encode(due_before.map_or(pts, |due| pts.min(due))))

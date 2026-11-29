@@ -12,6 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
 
 use super::output::{ASYNC_POLL_SLEEP, ASYNC_TIMEOUT, EVT_DRAIN_COMPLETE, NS_PER_HNS};
 use super::session::Session;
+use crate::gpu::{GpuPath, surface_sample};
 use crate::mf::{enc_err, memory_sample, set_sample_times, variant_u32};
 
 fn set_times(sample: &IMFSample, pts_ns: i64, duration: Duration) -> Result<(), OtomachiError> {
@@ -61,6 +62,54 @@ impl Session {
         // On failure `sample` is dropped here, which returns its slot.
         self.submit(&sample, &mut packets)?;
         Ok(packets)
+    }
+
+    /// The conversion of [`Self::encode_texture`] without the encode: the
+    /// sample is released at once, and the work is flushed to the GPU.
+    pub(super) fn convert_only(
+        &mut self,
+        src: &ID3D11Texture2D,
+        crop_w: u32,
+        crop_h: u32,
+    ) -> Result<(), OtomachiError> {
+        let mut packets = Vec::new();
+        let slot = self.free_slot(&mut packets)?;
+        let gpu = self.active_gpu()?;
+        drop(gpu.sample(src, crop_w, crop_h, slot)?);
+        gpu.flush();
+        Ok(())
+    }
+
+    /// The conversion of `src` into a pool texture that stays taken.
+    pub(super) fn prepare(
+        &mut self,
+        src: &ID3D11Texture2D,
+        crop_w: u32,
+        crop_h: u32,
+    ) -> Result<ID3D11Texture2D, OtomachiError> {
+        let mut packets = Vec::new();
+        let slot = self.free_slot(&mut packets)?;
+        self.active_gpu()?.convert(src, crop_w, crop_h, slot)
+    }
+
+    /// Encodes an NV12 texture from [`Self::prepare`].
+    pub(super) fn encode_converted(
+        &mut self,
+        nv12: &ID3D11Texture2D,
+        pts_ns: i64,
+        duration: Duration,
+    ) -> Result<Vec<EncodedPacket>, OtomachiError> {
+        let sample = surface_sample(nv12)?;
+        set_times(&sample, pts_ns, duration)?;
+        let mut packets = Vec::new();
+        self.submit(&sample, &mut packets)?;
+        Ok(packets)
+    }
+
+    fn active_gpu(&mut self) -> Result<&mut GpuPath, OtomachiError> {
+        self.gpu
+            .as_mut()
+            .ok_or_else(|| OtomachiError::Unsupported("GPU path not active".into()))
     }
 
     /// A free NV12 texture, waiting for the MFT to release one if the pool is

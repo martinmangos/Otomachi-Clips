@@ -38,6 +38,9 @@ pub struct GpuStats {
     pub total: BTreeMap<String, f64>,
     pub engine: BTreeMap<String, f64>,
     pub workload: BTreeMap<String, f64>,
+    /// Windows' compositor, `dwm.exe`.
+    #[serde(default)]
+    pub compositor: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,7 +247,7 @@ impl Plan<'_> {
             if let Some(recorder) = recorder {
                 sampling.usage.extend(process::usage_of(recorder.pid));
             }
-            if !tried && started.elapsed() >= save_at && self.condition.records() {
+            if !tried && started.elapsed() >= save_at && self.condition.saves() {
                 tried = true;
                 let saved = match (engine.as_mut(), recorder) {
                     (Some(engine), _) => Some(self.save(engine, "during")),
@@ -267,7 +270,7 @@ impl Plan<'_> {
         let mut workload = self.start_workload(&job, &title)?;
         let mut engine = self.start_engine(&job, &title)?;
         if let Some(engine) = engine.as_mut() {
-            let status = engine.wait_ready(self.condition.records())?;
+            let status = engine.wait_ready(self.condition.encodes())?;
             trial.encoder = status.encoder;
             engine.wait_probe()?;
         }
@@ -310,6 +313,8 @@ impl Plan<'_> {
             total: mean_by_key(&sampling.gpu, None),
             engine: engine_pid.map_or_else(BTreeMap::new, |p| mean_by_key(&sampling.gpu, Some(p))),
             workload: mean_by_key(&sampling.gpu, Some(workload_pid)),
+            compositor: process::pid_of("dwm.exe")
+                .map_or_else(BTreeMap::new, |p| mean_by_key(&sampling.gpu, Some(p))),
         };
         trial.engine = process_stats(&sampling.usage, (sampling.usage.len().max(2) - 1) as f64);
         if let Some(mut engine) = engine {
@@ -317,6 +322,8 @@ impl Plan<'_> {
                 if let Some(error) = engine.status()?.last_error {
                     trial.errors.push(format!("engine: {error}"));
                 }
+            }
+            if self.condition.saves() {
                 match self.save(&mut engine, "after") {
                     Ok(saved) => clips.push(saved),
                     Err(e) => trial.errors.push(format!("save after: {e}")),

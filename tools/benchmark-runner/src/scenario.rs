@@ -19,6 +19,17 @@ pub enum Condition {
     D,
     /// Another recorder (`--external`), for example OBS.
     E,
+    // The engine under test cut after one stage (ADR-044).
+    /// Receives and chooses frames, and gives them back at once.
+    Acquire,
+    /// Also holds them, as when recording.
+    Retain,
+    /// Also converts each slot's frame to NV12.
+    Convert,
+    /// Encodes two pictures converted once, with the capture nearly stopped.
+    Prepared,
+    /// Converts and encodes two frames, with the capture nearly stopped.
+    Still,
 }
 
 impl Condition {
@@ -29,11 +40,53 @@ impl Condition {
             Self::C => "C: motor anterior grabando",
             Self::D => "D: motor nuevo grabando",
             Self::E => "E: otra grabadora",
+            Self::Acquire => "Acquire: recibe y devuelve",
+            Self::Retain => "Retain: recibe y retiene",
+            Self::Convert => "Convert: captura y convierte",
+            Self::Prepared => "Prepared: solo codifica",
+            Self::Still => "Still: convierte y codifica, sin capturar",
         }
     }
 
+    /// Every condition, in the order reports show them.
+    pub const ALL: [Self; 10] = [
+        Self::A,
+        Self::B,
+        Self::Acquire,
+        Self::Retain,
+        Self::Convert,
+        Self::Prepared,
+        Self::Still,
+        Self::C,
+        Self::D,
+        Self::E,
+    ];
+
+    /// The name the engine knows the stage cut by (`OTOMACHI_BENCH_CUT`).
+    pub const fn cut(self) -> Option<&'static str> {
+        match self {
+            Self::Acquire => Some("acquire"),
+            Self::Retain => Some("retain"),
+            Self::Convert => Some("convert"),
+            Self::Prepared => Some("prepared"),
+            Self::Still => Some("still"),
+            Self::A | Self::B | Self::C | Self::D | Self::E => None,
+        }
+    }
+
+    /// Whether the recorder runs with instant replay on.
     pub const fn records(self) -> bool {
+        !matches!(self, Self::A | Self::B)
+    }
+
+    /// Whether its recording gives clips to save and check.
+    pub const fn saves(self) -> bool {
         matches!(self, Self::C | Self::D | Self::E)
+    }
+
+    /// Whether its pipeline gets as far as the encoder's first packet.
+    pub const fn encodes(self) -> bool {
+        matches!(self, Self::C | Self::D | Self::Prepared | Self::Still)
     }
 }
 

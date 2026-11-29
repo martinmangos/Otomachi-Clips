@@ -66,6 +66,7 @@ pub struct StageMetrics {
     out: BufWriter<File>,
     since: Instant,
     previous: StatsSnapshot,
+    previous_deliveries: u64,
     samples: BTreeMap<Stage, Vec<f64>>,
     /// `[kind, now_us, pts_us, due_us]` on the video timeline, only with
     /// `OTOMACHI_METRICS_TRACE=1`.
@@ -88,6 +89,7 @@ impl StageMetrics {
             out: BufWriter::new(file),
             since: Instant::now(),
             previous: now,
+            previous_deliveries: 0,
             samples: BTreeMap::new(),
             trace: std::env::var_os(TRACE_VARIABLE).map(|_| Vec::new()),
         })
@@ -108,13 +110,13 @@ impl StageMetrics {
     }
 
     /// Writes the interval once it is a second old.
-    pub fn tick(&mut self, now: StatsSnapshot) {
+    pub fn tick(&mut self, now: StatsSnapshot, deliveries: u64) {
         if self.since.elapsed() >= INTERVAL {
-            self.flush(now);
+            self.flush(now, deliveries);
         }
     }
 
-    fn flush(&mut self, now: StatsSnapshot) {
+    fn flush(&mut self, now: StatsSnapshot, deliveries: u64) {
         let stages: serde_json::Map<String, serde_json::Value> = self
             .samples
             .iter_mut()
@@ -132,11 +134,15 @@ impl StageMetrics {
             "skipped_slots": now.skipped_slots.saturating_sub(self.previous.skipped_slots),
             "slow_encodes": now.slow_encodes.saturating_sub(self.previous.slow_encodes),
             "frames_encoded": now.frames_encoded.saturating_sub(self.previous.frames_encoded),
+            "frames_captured": now.frames_captured.saturating_sub(self.previous.frames_captured),
+            // What Windows delivered, wanted or not.
+            "deliveries": deliveries.saturating_sub(self.previous_deliveries),
         });
         // A full disk only costs the benchmark its data.
         let _ = writeln!(self.out, "{line}").and_then(|()| self.out.flush());
         self.samples.values_mut().for_each(Vec::clear);
         self.previous = now;
+        self.previous_deliveries = deliveries;
         self.since = Instant::now();
     }
 }
@@ -158,8 +164,8 @@ mod tests {
             skipped_slots: 2,
             ..StatsSnapshot::default()
         };
-        metrics.flush(now);
-        metrics.flush(now);
+        metrics.flush(now, 150);
+        metrics.flush(now, 150);
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<serde_json::Value> = text
             .lines()
@@ -168,6 +174,8 @@ mod tests {
         assert_eq!(lines[0]["stages"]["encode"]["count"], 100);
         assert_eq!(lines[0]["stages"]["encode"]["p99_ms"], 99.0);
         assert_eq!(lines[0]["skipped_slots"], 2);
+        assert_eq!(lines[0]["deliveries"], 150);
+        assert_eq!(lines[1]["deliveries"], 0);
         // Deltas, and no stage without samples.
         assert_eq!(lines[1]["skipped_slots"], 0);
         assert!(lines[1]["stages"].as_object().unwrap().is_empty());

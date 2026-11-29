@@ -201,13 +201,22 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
                 let engine = match condition {
                     Condition::A | Condition::E => None,
                     Condition::C => o.previous.clone(),
-                    Condition::B | Condition::D => Some(o.engine.clone()),
+                    Condition::B
+                    | Condition::D
+                    | Condition::Acquire
+                    | Condition::Retain
+                    | Condition::Convert
+                    | Condition::Prepared
+                    | Condition::Still => Some(o.engine.clone()),
                 };
-                let environment: &[(String, String)] = if condition == Condition::C {
-                    &[]
+                let mut environment = if condition == Condition::C {
+                    Vec::new()
                 } else {
-                    &o.environment
+                    o.environment.clone()
                 };
+                if let Some(cut) = condition.cut() {
+                    environment.push(("OTOMACHI_BENCH_CUT".into(), cut.into()));
+                }
                 let plan = Plan {
                     scenario: &scenario,
                     load,
@@ -220,7 +229,7 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
                         .out
                         .join(format!("{}-{condition:?}-{repetition}", load.name)),
                     keep_clips: o.keep_clips,
-                    environment,
+                    environment: &environment,
                     external: o.external.as_deref(),
                 };
                 println!("rep {repetition} {} {}", load.name, condition.label());

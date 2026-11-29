@@ -67,6 +67,7 @@ pub use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device as D3d11Device, ID3D11Texture2D as D3d11Texture,
 };
 
+mod ablation;
 mod copy;
 mod delivery;
 mod handover;

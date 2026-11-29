@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_STREAM,
     D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
-    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11Texture2D, ID3D11VideoContext1,
-    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
     ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -126,6 +126,14 @@ impl GpuConverter {
     /// Raw `IMFDXGIDeviceManager` for `MFT_MESSAGE_SET_D3D_MANAGER`.
     pub(crate) fn manager_param(&self) -> usize {
         self.manager.as_raw() as usize
+    }
+
+    pub(crate) fn flush(&self) {
+        let context: windows::core::Result<ID3D11DeviceContext> = self.video_ctx.cast();
+        if let Ok(context) = context {
+            // SAFETY: flushing a live immediate context has no preconditions.
+            unsafe { context.Flush() };
+        }
     }
 
     fn ensure_processor(&mut self, in_w: u32, in_h: u32) -> Result<(), OtomachiError> {

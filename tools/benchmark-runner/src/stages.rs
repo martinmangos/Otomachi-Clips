@@ -21,6 +21,10 @@ struct Line {
     skipped_slots: u64,
     slow_encodes: u64,
     frames_encoded: u64,
+    #[serde(default)]
+    frames_captured: u64,
+    #[serde(default)]
+    deliveries: u64,
 }
 
 /// A stage over the whole window.
@@ -39,6 +43,12 @@ pub struct Pipeline {
     pub skipped_slots: u64,
     pub slow_encodes: u64,
     pub frames_encoded: u64,
+    /// Frames the pipeline took from the capture.
+    #[serde(default)]
+    pub frames_captured: u64,
+    /// Frames Windows delivered to the capture, wanted or not.
+    #[serde(default)]
+    pub deliveries: u64,
 }
 
 fn add(total: &mut StageTotal, stage: &Stage) {
@@ -71,6 +81,8 @@ pub fn window(path: &Path, from: u128, to: u128) -> Option<Pipeline> {
         out.skipped_slots += line.skipped_slots;
         out.slow_encodes += line.slow_encodes;
         out.frames_encoded += line.frames_encoded;
+        out.frames_captured += line.frames_captured;
+        out.deliveries += line.deliveries;
         for (name, stage) in &line.stages {
             add(out.stages.entry(name.clone()).or_default(), stage);
         }

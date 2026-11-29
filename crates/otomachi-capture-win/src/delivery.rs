@@ -55,6 +55,10 @@ pub(crate) struct Delivery {
     since: Option<i64>,
     delivered: u32,
     wanted: u32,
+    /// Every delivery since the capture was created.
+    total: u64,
+    /// The interval no longer follows the deliveries (benchmarks only).
+    frozen: bool,
 }
 
 impl Delivery {
@@ -65,6 +69,8 @@ impl Delivery {
         since: None,
         delivered: 0,
         wanted: 0,
+        total: 0,
+        frozen: false,
     };
 
     pub(crate) fn for_fps(fps: u32) -> Self {
@@ -87,12 +93,28 @@ impl Delivery {
 
     /// Forgets the count: a new capture starts as the first one did.
     pub(crate) fn restart(&mut self) {
-        *self = Self::starting_at(self.spaced);
+        *self = Self {
+            total: self.total,
+            ..Self::starting_at(self.spaced)
+        };
+    }
+
+    /// Holds `interval` whatever arrives.
+    pub(crate) fn freeze(&mut self, interval: i64) {
+        (self.interval, self.frozen) = (interval, true);
+    }
+
+    pub(crate) const fn total(&self) -> u64 {
+        self.total
     }
 
     /// Counts a delivered frame stamped `stamp`, `wanted` or surplus. Returns
     /// the new interval when it has to change.
     pub(crate) fn observe(&mut self, stamp: i64, wanted: bool) -> Option<i64> {
+        self.total += 1;
+        if self.frozen {
+            return None;
+        }
         let since = *self.since.get_or_insert(stamp);
         self.delivered += 1;
         self.wanted += u32::from(wanted);

@@ -117,6 +117,20 @@ python -I tools\compare\avsync.py <carpeta>
 
 Con OBS, añade `--desktop-audio` a su orden. Compara tandas entre sí y con la misma referencia de video (`--video present` la fuerza): el valor aislado no es lo que llega al oído.
 
+## Coste por etapas
+
+`scenarios/ablation.toml` compara grabar (D) con el motor cortado después de cada etapa ([ADR-044](../docs/adr/044-cost-by-stage.md)). Los cortes (`OTOMACHI_BENCH_CUT`) solo existen cuando el banco mide (`OTOMACHI_METRICS`) y no producen clips.
+
+| Condición | Qué hace el motor |
+|---|---|
+| `Acquire` | recibe y elige cuadros igual que al grabar y los devuelve al momento |
+| `Retain` | además los retiene |
+| `Convert` | además convierte cada turno a NV12, sin codificar |
+| `Prepared` | casi no captura y codifica dos imágenes convertidas una sola vez |
+| `Still` | casi no captura; convierte y codifica los dos últimos cuadros |
+
+Las etapas no suman necesariamente el total: comparten memoria y energía.
+
 ## PresentMon (pantalla y compositor)
 
 Opcional ([ADR-043](../docs/adr/043-presentmon-and-saturated-cost.md)). Registra lo que llega a la pantalla, el modo de presentación y cuánta GPU gasta cada proceso, incluido el compositor de Windows. Necesita permisos de administrador **solo para PresentMon**: desde una PowerShell normal, Windows pide confirmación (el aviso muestra «Intel Corporation»). Requiere PresentMon 2.6.0 de consola en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`. Graba un tiempo fijo y termina solo, porque un programa sin elevar no puede pararlo antes: pide más segundos de los que dure la tanda.

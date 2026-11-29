@@ -11,7 +11,7 @@ mod tests;
 use otomachi_common::OtomachiError;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFMediaBuffer, IMFSample, MFCreateDXGISurfaceBuffer,
+    IMF2DBuffer, IMFMediaBuffer, IMFSample, MFCreateDXGISurfaceBuffer, MFCreateSample,
 };
 use windows::core::Interface;
 
@@ -49,6 +49,22 @@ impl GpuPath {
         self.converter.manager_param()
     }
 
+    /// Sends the queued conversion to the GPU.
+    pub(crate) fn flush(&self) {
+        self.converter.flush();
+    }
+
+    /// [`GpuPath::sample`]'s conversion alone, into the texture of `slot`.
+    pub(crate) fn convert(
+        &mut self,
+        src: &ID3D11Texture2D,
+        crop_w: u32,
+        crop_h: u32,
+        slot: usize,
+    ) -> Result<ID3D11Texture2D, OtomachiError> {
+        self.converter.convert(src, crop_w, crop_h, slot)
+    }
+
     /// A free texture slot, if any.
     pub(crate) fn take_slot(&self) -> Option<usize> {
         self.pool.take()
@@ -79,6 +95,16 @@ impl GpuPath {
         unsafe { sample.AddBuffer(&buffer) }.map_err(|e| gpu_err("AddBuffer", &e))?;
         Ok(sample)
     }
+}
+
+/// An ordinary sample over an NV12 texture, with no pool slot to give back.
+pub(crate) fn surface_sample(tex: &ID3D11Texture2D) -> Result<IMFSample, OtomachiError> {
+    let buffer = surface_buffer(tex)?;
+    // SAFETY: creating an empty sample has no preconditions.
+    let sample = unsafe { MFCreateSample() }.map_err(|e| gpu_err("MFCreateSample", &e))?;
+    // SAFETY: both objects are valid; the sample keeps the buffer alive.
+    unsafe { sample.AddBuffer(&buffer) }.map_err(|e| gpu_err("AddBuffer", &e))?;
+    Ok(sample)
 }
 
 /// Wraps an NV12 texture as an MF buffer with its length set (an MFT rejects a

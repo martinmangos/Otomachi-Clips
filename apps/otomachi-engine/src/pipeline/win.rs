@@ -23,6 +23,7 @@ use super::{
 
 mod audio_link;
 mod catalog;
+mod cut;
 mod encoding;
 mod frames;
 mod handle;
