@@ -131,6 +131,8 @@ Con OBS, añade `--desktop-audio` a su orden. Compara tandas entre sí y con la 
 
 Las etapas no suman necesariamente el total: comparten memoria y energía.
 
+`scenarios/delivery.toml` graba con un `MinUpdateInterval` fijo, `Wide` (15 ms) o `Dense` (1 ms), en vez del adaptativo (`OTOMACHI_BENCH_DELIVERY_US`, solo mientras el banco mide). Lo que Windows puede entregar depende de a cuántos Hz compone en ese momento; `probe --min-interval-us` lo mide.
+
 ## PresentMon (pantalla y compositor)
 
 Opcional ([ADR-043](../docs/adr/043-presentmon-and-saturated-cost.md)). Registra lo que llega a la pantalla, el modo de presentación y cuánta GPU gasta cada proceso, incluido el compositor de Windows. Necesita permisos de administrador **solo para PresentMon**: desde una PowerShell normal, Windows pide confirmación (el aviso muestra «Intel Corporation»). Requiere PresentMon 2.6.0 de consola en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`. Graba un tiempo fijo y termina solo, porque un programa sin elevar no puede pararlo antes: pide más segundos de los que dure la tanda.

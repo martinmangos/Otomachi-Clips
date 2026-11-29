@@ -31,7 +31,7 @@ pub enum Condition {
     /// Converts and encodes two frames, with the capture nearly stopped.
     Still,
     // D with a fixed MinUpdateInterval (ADR-044).
-    /// 11.5 ms: Windows delivers fewer frames.
+    /// 15 ms: Windows delivers about one frame per recorded frame, or fewer.
     Wide,
     /// 1 ms: every composition.
     Dense,
@@ -50,7 +50,7 @@ impl Condition {
             Self::Convert => "Convert: captura y convierte",
             Self::Prepared => "Prepared: solo codifica",
             Self::Still => "Still: convierte y codifica, sin capturar",
-            Self::Wide => "Wide: graba pidiendo entregas cada 11,5 ms",
+            Self::Wide => "Wide: graba pidiendo entregas cada 15 ms",
             Self::Dense => "Dense: graba pidiendo cada composición",
         }
     }
@@ -81,7 +81,7 @@ impl Condition {
             Self::Convert => Some((CUT, "convert")),
             Self::Prepared => Some((CUT, "prepared")),
             Self::Still => Some((CUT, "still")),
-            Self::Wide => Some((DELIVERY, "11500")),
+            Self::Wide => Some((DELIVERY, "15000")),
             Self::Dense => Some((DELIVERY, "1000")),
             Self::A | Self::B | Self::C | Self::D | Self::E => None,
         }

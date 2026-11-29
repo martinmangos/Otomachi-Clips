@@ -23,7 +23,7 @@
 ## 2026-11-29 — Coste por etapas (ADR-044)
 
 - Cortes del motor solo para el banco. Con la Intel saturada, a 1080p (11,0 % de fps): **capturar ≈ 50–58 %, codificar ≈ 32–36 %, convertir ≈ 15 %**; las etapas suman aproximadamente.
-- La parte de captura es `dwm.exe` en el 3D (≈0,4 ms de GPU por entrega). Windows entrega ≈95–99 cuadros por segundo para usar 62: pedir menos es lo siguiente a probar. Retenerlos sin copia no cuesta.
+- La parte de captura es `dwm.exe` en el 3D (≈0,4 ms de GPU por entrega, proporcional a las entregas). Retenerlos sin copia no cuesta. **Pedir menos entregas se probó y se descartó:** +0,9 % de fps a cambio de peor 1 % low y clips con hasta 5,9 % repetidos. El intervalo adaptativo actual se mantiene (pedir cada composición cuesta 2,9 % más).
 - Codificar no usa el 3D, pero la carga dibuja más lento mientras tanto (corrige ADR-037).
 - El inventario del banco registra qué GPU maneja cada pantalla: en esta laptop, las dos van por la Intel.
 

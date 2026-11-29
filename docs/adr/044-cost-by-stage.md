@@ -50,8 +50,27 @@ Coinciden en 1,5 fps o menos: en esta carga las etapas **suman aproximadamente**
 | Carga en el 3D (ms/s) | 993 | 944 | 949 | 950 | 992 | 992 | 951 |
 
 - **El motor 3D que pierde el juego es de Windows, no de la app.** `dwm.exe` usa unos 0,4 ms de la GPU 3D por cada entrega, solo cuando la app pide cuadros. La app no usa el motor 3D en ninguna etapa.
-- **Un 35–37 % de las entregas se descarta.** Windows entrega unos 95–99 cuadros por segundo para usar 62. Si el coste crece con las entregas, pedir menos lo reduciría. Queda por probar.
+- **Un 35–37 % de las entregas se descarta.** Windows entrega unos 95–99 cuadros por segundo para usar 62. Pedir menos se probó (abajo).
 - `dwm.exe` explica unos 41 de los 49 ms/s que la carga pierde al capturar. El resto no está atribuido (posible: cambios de contexto en la GPU).
+
+## ¿Pedir menos entregas? Probado y descartado
+
+`benchmarks/scenarios/delivery.toml`: grabar como siempre (D), con un `MinUpdateInterval` fijo de 15 ms (`Wide`) o de 1 ms (`Dense`, cada composición). 8 parejas, 48 clips validados sin fallos, GPU NVIDIA a 58 °C como máximo. Con la composición a 165 Hz, Windows solo entrega cada 6,06 ms o sus múltiplos: la sonda midió ≈93 entregas por segundo con 8,3 ms, ≈80 con 11,5–12,5 ms y ≈55 con 15–16 ms.
+
+| | `Wide` | D | `Dense` |
+|---|---|---|---|
+| Entregas por segundo | 61 | 95 | 136 |
+| `dwm.exe` en el 3D (ms/s) | 23,3 | 35,5 | 55,5 |
+| Por entrega (ms) | 0,38 | 0,37 | 0,41 |
+| fps frente a D (IC 95 %) | **+1,2** [+0,6, +1,9] | | **−4,0** [−4,8, −3,1] |
+| 1 % low frente a D | **−4,4** [−6,4, −2,1] | | **−3,5** [−5,9, −0,9] |
+| Cuadros repetidos en clips (media / máximo) | 1,3 % / 5,9 % | 0,00 % / 0,00 % | 0,01 % / 0,12 % |
+
+- **Causa confirmada:** el tiempo de `dwm.exe` crece en proporción a las entregas (≈0,4 ms cada una), y pedir cada composición cuesta un 2,9 % más de fps.
+- **Menos entregas no compensa:** con 34 entregas menos por segundo, `dwm.exe` gasta 12 ms/s menos, pero el juego solo gana un 0,9 % de fps y pierde 1 % low. Dos de las 8 grabaciones recibieron menos de 60 entregas por segundo y sus clips repitieron un 4–6 % de cuadros.
+- **Sin explicar:** en `Wide` la carga tarda más en dibujar cada cuadro (mediana +0,21 ms) y el motor de vídeo marca 17,7 % en vez de 13,7 % codificando lo mismo.
+
+**Se mantiene** el intervalo adaptativo de [ADR-035](035-benchmark-harness-and-frame-pacing.md), que frente a pedir cada composición ahorra ≈4 fps en esta carga. En esta GPU, la copia de cada entrega por Windows es el precio de capturar una ventana con Windows Graphics Capture.
 
 ## Codificación y conversión
 
