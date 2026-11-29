@@ -329,7 +329,7 @@ pub fn markdown(results: &Results) -> String {
     }
     let _ = writeln!(
         out,
-        "\n---\nMediana entre repeticiones (CV = desviación/media). Diferencias pareadas por repetición con intervalo bootstrap del 95 %; \"claro\" si excluye 0 con 3 pares o más. El frame time es el intervalo entre `Present`, no el de pantalla (PresentMon necesita permisos que faltan). 1% low = 1000 / media del 1 % de cuadros más lentos. La CPU del motor es tiempo de CPU del proceso / ventana."
+        "\n---\nMediana entre repeticiones (CV = desviación/media). Diferencias pareadas por repetición con intervalo bootstrap del 95 %; \"claro\" si excluye 0 con 3 pares o más. El frame time es el intervalo entre `Present`, no el de pantalla (para la pantalla, tools/compare/presentmon.py con una traza). 1% low = 1000 / media del 1 % de cuadros más lentos. La CPU del motor es tiempo de CPU del proceso / ventana."
     );
     out
 }

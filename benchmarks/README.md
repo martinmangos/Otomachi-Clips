@@ -117,15 +117,29 @@ python -I tools\compare\avsync.py <carpeta>
 
 Con OBS, añade `--desktop-audio` a su orden. Compara tandas entre sí y con la misma referencia de video (`--video present` la fuerza): el valor aislado no es lo que llega al oído.
 
-## PresentMon y WPR (administrador)
+## PresentMon (pantalla y compositor)
 
-Opcional y **todavía sin probar**. Desde una PowerShell normal; Windows pide confirmación y solo el grabador corre elevado. Requiere PresentMon 2.6.0 en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`.
+Opcional ([ADR-043](../docs/adr/043-presentmon-and-saturated-cost.md)). Registra lo que llega a la pantalla, el modo de presentación y cuánta GPU gasta cada proceso, incluido el compositor de Windows. Necesita permisos de administrador **solo para PresentMon**: desde una PowerShell normal, Windows pide confirmación (el aviso muestra «Intel Corporation»). Requiere PresentMon 2.6.0 de consola en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`. Graba un tiempo fijo y termina solo, porque un programa sin elevar no puede pararlo antes: pide más segundos de los que dure la tanda.
 
 ```powershell
-.\tools\profiling\Start-Trace.ps1 -Out benchmarks\results\traza -Seconds 300 -Wpr
+.\tools\profiling\Start-PresentMon.ps1 -Out benchmarks\results\traza -Seconds 4200
 ```
 
-WPR graba en memoria (búfer circular). Crear `dump.request` en la carpeta guarda lo acumulado; `stop.request` termina antes.
+Se lanza el banco después y, cuando PresentMon termina (hasta entonces mantiene el CSV bloqueado):
+
+```powershell
+python -I -B tools\compare\presentmon.py <carpeta de resultados> benchmarks\results\traza\presentmon.csv --json <salida.json>
+```
+
+El «tiempo de Present a pantalla» es una estimación por software, no la latencia desde el ratón o el teclado.
+
+## Vigilancia térmica
+
+Para tandas largas o de máxima carga. No necesita administrador ni cambia nada: registra la temperatura y los límites de la GPU NVIDIA (`nvidia-smi`) y los limitadores que expone Windows, y detiene el banco si la GPU queda a 3 °C de su propio límite o Windows aplica un límite térmico pasivo, dos lecturas seguidas. La temperatura de zona de Windows se registra pero no sirve en todos los portátiles (en este no cambia) y la del procesador no se lee (necesitaría un controlador).
+
+```powershell
+.\tools\profiling\Watch-Thermals.ps1 -Out <archivo.csv> -Until <archivo que lo termina>
+```
 
 ## Resultados
 

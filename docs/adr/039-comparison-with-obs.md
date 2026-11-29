@@ -116,7 +116,7 @@ La app convierte el color en el procesador de vídeo (≈6–7 %).
 - **Si OBS puede llevarse la grabación a la segunda GPU (NVIDIA) con NVENC ligero, no hay diferencia medible en fps** (el intervalo admite unos ±2 fps de ≈136). Con NVENC por defecto, la app quita unos 4 puntos menos. La ventaja de la app no es general: depende de dónde se ejecute OBS.
 - **Posible causa, sin aislar:** en la Intel, OBS usa un 19–28 % del motor 3D, el que necesita el juego, y la app casi nada.
 - **Regularidad de los clips:** en las cuatro configuraciones OBS repitió de media un 6–12 % de los cuadros; la app, prácticamente ninguno.
-- **Sin límite de fps, el 1 % low fue peor con OBS en las cuatro.** A 60 fps fijos no: ahí OBS quedó igual o hasta unos 2 fps por encima.
+- **Sin límite de fps, el 1 % low fue peor con OBS en las cuatro.** A 60 fps fijos no: ahí OBS quedó igual o hasta unos 2 fps por encima. **Corregido en [ADR-043](043-presentmon-and-saturated-cost.md):** ese 1 % low es entre `Present` de la carga. Medido en pantalla (solo con OBS en la NVIDIA), la ventaja de la app a 1080p es mucho menor y a 720p la tiene OBS.
 - **La calidad de imagen se comparó después**, en [ADR-040](040-picture-quality.md); aquí solo se mide coste y regularidad.
 - Es **una sola laptop** y una carga sintética. No dice qué pasa con juegos reales, con el juego en la NVIDIA, en otras GPU, con OBS 33, con captura de juego ni con OBS ejecutado como administrador (que puede cambiar su prioridad en la GPU).
 

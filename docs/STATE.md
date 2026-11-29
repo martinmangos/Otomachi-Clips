@@ -1,6 +1,6 @@
 # OtomachiClips — Project State
 
-**Última actualización:** 2026-11-28
+**Última actualización:** 2026-11-29
 
 **Plataformas de desarrollo:** Windows 11. Laptop Intel (i5-1335U, Intel UHD, 1920×1200 a 60 Hz, Rust 1.100.0, Visual Studio 2026, SDK 10.0.26100, .NET 10.0.404) y un equipo de escritorio NVIDIA.
 
@@ -19,6 +19,13 @@
 | M8 — Performance Governor | ✅ | Máquina de estados con histéresis. |
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
+
+## 2026-11-29 — PresentMon y coste con la GPU saturada (ADR-043)
+
+- PresentMon integrado en el banco (solo se eleva su ejecutable firmado) y validado contra el registro de la carga. Vigilancia térmica sin administrador; **la temperatura del procesador sigue sin medirse**.
+- Carga sin límite en la Intel, fps perdidos frente a no grabar: **1080p** app 10,8 %, motor anterior a ADR-038 14,8 %, OBS en la NVIDIA 14,7 %; **720p** app 6,4 %, **OBS 4,6 % (gana OBS)**. La app abierta sin grabar no cuesta nada medible.
+- **Corrige ADR-039:** en pantalla, la ventaja de 1 % low de la app a 1080p es mucho menor que la medida entre `Present`, y a 720p la tiene OBS. Los clips de OBS repiten un 7–8 % de cuadros; los de la app, ninguno de mediana.
+- Reparto del coste de la app a 1080p (correlación, no prueba causal): 61 % la carga dibuja más lento; 39 % espera a otro trabajo en el motor 3D. Siguiente: separar etapas.
 
 ## 2026-11-29 — Sincronización de audio y video (ADR-042)
 
@@ -70,7 +77,7 @@
 - Herramientas nuevas: sonda de captura independiente, cursor reproducible, registro por cuadro de la carga y escenarios de cursor y cadencias.
 - Un turno sin imagen nueva se repite tras un intervalo completo: a 60 fps quita los repetidos que quedaban (0,4–0,7 % → 0 %). Elegir el cuadro más cercano a cada turno se simuló y se descartó.
 - Windows compone la captura a 180 o a 165 Hz (la pantalla integrada) y cambia solo.
-- **Sin reproducir:** los cortes de 100–170 ms. **No disponible:** PresentMon y WPR (elevación cancelada).
+- **Sin reproducir:** los cortes de 100–170 ms. **No disponible entonces:** PresentMon y WPR (elevación cancelada; PresentMon desde ADR-043).
 - **Pendiente:** perfiles de estrés y duración, audio y sincronía, comparación con OBS y otros, y otras pantallas y GPUs.
 
 **Verificado:** `scripts/check.ps1` completo en verde (408 pruebas, 4 ignoradas; las 2 de atajos ahora eligen combinaciones libres). `dotnet test` 49 de 49.

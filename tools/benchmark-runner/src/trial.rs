@@ -7,6 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use otomachi_gpu_workload::frame_log::now_ticks;
+
 use crate::clip::{self, ClipReport};
 use crate::counters::{self, GpuCounters};
 use crate::engine::{Engine, Launch};
@@ -44,6 +46,14 @@ pub struct SaveStats {
     pub clip: ClipReport,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Trace {
+    pub window_ticks: Option<(i64, i64)>,
+    pub workload_pid: Option<u32>,
+    /// The engine, or the other recorder.
+    pub recorder_pid: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Trial {
     pub load: String,
@@ -54,6 +64,10 @@ pub struct Trial {
     pub gpu: GpuStats,
     pub pipeline: Option<Pipeline>,
     pub encoder: Option<String>,
+    /// The measured window on the QPC clock (100 ns ticks) and the processes
+    /// in it, to match system traces such as PresentMon's (ADR-043).
+    #[serde(default)]
+    pub trace: Trace,
     /// A clip saved in the middle of the window and one after it.
     pub saves: Vec<SaveStats>,
     /// With a timeline load, what happened in each phase.
@@ -267,10 +281,10 @@ impl Plan<'_> {
             _ => None,
         };
         std::thread::sleep(Duration::from_secs(self.scenario.warmup_seconds).max(SETTLE));
-        let from = unix_ms();
+        let (from, from_ticks) = (unix_ms(), now_ticks());
         let mut sampling =
             self.measure(&mut workload, &mut engine, recorder.as_ref(), gpu, trial)?;
-        let to = unix_ms();
+        let (to, to_ticks) = (unix_ms(), now_ticks());
         let workload_pid = workload.child().id();
         // The figures stop here; the load keeps drawing while the clip after
         // the window is saved, so it ends with the load on screen.
@@ -287,6 +301,11 @@ impl Plan<'_> {
                 Err(e) => trial.errors.push(format!("save after: {e}")),
             }
         }
+        trial.trace = Trace {
+            window_ticks: Some((from_ticks, to_ticks)),
+            workload_pid: Some(workload_pid),
+            recorder_pid: engine_pid,
+        };
         trial.gpu = GpuStats {
             total: mean_by_key(&sampling.gpu, None),
             engine: engine_pid.map_or_else(BTreeMap::new, |p| mean_by_key(&sampling.gpu, Some(p))),
@@ -338,6 +357,7 @@ impl Plan<'_> {
             repetition: self.repetition,
             workload: None,
             engine: None,
+            trace: Trace::default(),
             gpu: GpuStats::default(),
             pipeline: None,
             encoder: None,
