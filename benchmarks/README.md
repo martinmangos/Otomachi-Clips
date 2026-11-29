@@ -85,6 +85,8 @@ Después, un escenario con `conditions = ["A", "D", "E"]`:
 target\release\otomachi-bench.exe run <escenario.toml> --out <carpeta> --external "python -I tools/compare/obs_driver.py --adapter 0 --encoder nvenc"
 ```
 
+Para que OBS trabaje en la GPU integrada de una laptop híbrida hay que elegir «Ahorro de energía» para el `obs64.exe` **de la copia** en Configuración → Pantalla → Gráficos de Windows, y quitarlo al terminar; entonces la integrada es el adaptador 0 y se usa `--encoder qsv`. QSV ligero: `--preset TU7 --set latency=low`.
+
 `--adapter` es el índice de la GPU en OBS (lo dice su log); `--encoder` `nvenc` o `qsv`; `--method` `window` o `game`; `--set clave=valor` (repetible) fija un ajuste del codificador, y el log de OBS (`target/tools/obs-bench/config/obs-studio/logs`) dice los que usó. El esfuerzo del codificador cambia el resultado: mide más de un ajuste. NVENC ligero: `--set preset=p1 --set tune=ull --set multipass=disabled --set lookahead=false --set adaptive_quantization=false`. Cualquier otra grabadora sirve si su orden acepta `start`, `save` y `stop` como describe el ADR. La latencia de guardado de `E` incluye arrancar Python.
 
 ## PresentMon y WPR (administrador)

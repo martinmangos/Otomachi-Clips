@@ -23,10 +23,12 @@
 ## 2026-11-28 — Comparación con OBS (ADR-039)
 
 - El banco mide otra grabadora (condición E) con la misma carga, contadores y validador. OBS se usa desde una copia portátil aislada.
-- Carga en la Intel, OBS 32.1.0 en la NVIDIA con NVENC, 5 parejas por escenario. Coste sin límite de fps: app 11,2 %; OBS 15,0 % con su ajuste por defecto y 11,5 % con el ligero (**frente al ligero no hay diferencia medible**).
-- Con los dos ajustes: los clips de la app no repiten cuadros y los de OBS repiten un 6–8 % de media; sin límite de fps el 1 % low del juego es peor con OBS (56–59 frente a 87–93 fps).
-- **Sin comparar:** OBS con todo en la Intel (su QSV no arranca ahí sin cambiar un ajuste de Windows), OBS 33, captura de juego, juegos reales y calidad de imagen.
-- Corregido en el banco: el segundo clip se guarda antes de cerrar la carga.
+- OBS 32.1.0 en cuatro configuraciones, carga en la Intel, 5 parejas por escenario. Coste sin límite de fps:
+  - **Todo en la Intel** (la GPU de la app): app 11,2–13,5 %; OBS 34,4 % (por defecto) y 25,1 % (ligero).
+  - **OBS en la NVIDIA:** app 11,2 %; OBS 15,0 % (por defecto) y 11,5 % (ligero, **sin diferencia medible**).
+- En las cuatro, OBS repitió de media un 6–12 % de los cuadros de sus clips (la app: 1 cuadro en 80 clips) y el juego tuvo peor 1 % low sin límite de fps. A 60 fps fijos el 1 % low es parecido.
+- **Sin comparar:** calidad de imagen, juegos reales, otras GPU, OBS 33, captura de juego y OBS como administrador.
+- Corregido en el banco: el segundo clip se guarda antes de cerrar la carga, y el controlador ya no impone a QSV la latencia `ultra-low`.
 
 ## 2026-11-28 — Sin copia intermedia (ADR-038)
 
@@ -157,7 +159,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); comparar con OBS en la Intel (ADR-039).
+0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); comparar la calidad de imagen con OBS (ADR-039).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

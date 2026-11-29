@@ -78,10 +78,9 @@ def configure(args, folder):
     settings = {"rate_control": "CBR", "bitrate": args.kbps, "keyint_sec": 1, "profile": "main",
                 "bframes": 0, "bf": 0}
     if args.encoder == "qsv":
+        # OBS's default latency ("normal") is left alone: forcing "ultra-low"
+        # made it leave most frames unencoded with the GPU saturated.
         settings["target_usage"] = args.preset or "TU4"
-        # "normal" turns on a 60-frame lookahead that fails on this Intel
-        # driver (MFX_ERR_NOT_FOUND); OtomachiClips uses none either.
-        settings["latency"] = "ultra-low"
     elif args.preset:
         settings["preset"] = args.preset
     # Any other encoder setting; OBS's log lists the ones it ends up using.
