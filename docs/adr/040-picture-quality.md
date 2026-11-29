@@ -123,5 +123,5 @@ Una laptop, dos contenidos sintéticos y ningún juego real; el color a resoluci
 
 ## Siguientes pasos
 
-1. Mejorar la codificación de contenido difícil (ruido) y a bitrates bajos: ahí está la desventaja que queda frente a OBS.
+1. La desventaja a bitrates bajos y con ruido se investigó en [ADR-041](041-encoder-settings-at-low-bitrate.md): con Media Foundation no hubo un ajuste que la quitara sin empeorar otra cosa.
 2. Probar con un juego real y, si se puede, un visionado a ciegas del texto fino de color.

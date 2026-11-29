@@ -20,6 +20,11 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Ajustes del codificador (ADR-041)
+
+- Probados sobre los mismos fotogramas originales: control de tasa, búfer, referencias, latencia, calidad frente a velocidad, perfil High y claves cada 2 s.
+- **No se cambia nada.** El único salto grande (nivel alto de calidad, con ruido) empeora la escena parecida a un juego a 4 y 6 Mbps; con 16 Mbps no cambia el VMAF. Su coste en el juego no se midió.
+
 ## 2026-11-29 — Calidad de imagen frente a OBS (ADR-040)
 
 - Medidor contra un original sin pérdidas, fotograma a fotograma (`tools/compare/quality.py`), con comprobación propia; escena nueva parecida a un juego.
@@ -167,7 +172,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); mejorar la codificación con ruido y a bitrates bajos (ADR-040).
+0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); probar audio, sincronización y cambios de dispositivo, aún sin medir.
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.
