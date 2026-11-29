@@ -306,6 +306,9 @@ pub fn markdown(results: &Results) -> String {
             (Condition::A, Condition::Prepared),
             (Condition::Prepared, Condition::Still),
             (Condition::Still, Condition::D),
+            // Fewer or more deliveries (ADR-044).
+            (Condition::D, Condition::Wide),
+            (Condition::D, Condition::Dense),
         ];
         let recorders = [(Condition::C, Condition::D), (Condition::D, Condition::E)];
         let _ = writeln!(out, "\n### Efecto en la carga\n");

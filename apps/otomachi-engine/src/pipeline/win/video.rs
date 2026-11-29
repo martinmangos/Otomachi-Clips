@@ -206,6 +206,9 @@ pub(super) fn run_pipeline(
     // failure falls back to the CPU path; OTOMACHI_GPU_PATH=0 forces it.
     capture.set_gpu_frames(std::env::var("OTOMACHI_GPU_PATH").map_or(true, |v| v != "0"));
     rt.block_on(capture.start())?;
+    if let Some(interval) = super::cut::fixed_delivery() {
+        capture.freeze_delivery(interval);
+    }
     info!(source = ?config.source, fps = config.fps, "pipeline started");
 
     let audio = AudioLink::start(config, tx, paused);

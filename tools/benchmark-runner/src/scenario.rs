@@ -30,6 +30,11 @@ pub enum Condition {
     Prepared,
     /// Converts and encodes two frames, with the capture nearly stopped.
     Still,
+    // D with a fixed MinUpdateInterval (ADR-044).
+    /// 11.5 ms: Windows delivers fewer frames.
+    Wide,
+    /// 1 ms: every composition.
+    Dense,
 }
 
 impl Condition {
@@ -45,11 +50,13 @@ impl Condition {
             Self::Convert => "Convert: captura y convierte",
             Self::Prepared => "Prepared: solo codifica",
             Self::Still => "Still: convierte y codifica, sin capturar",
+            Self::Wide => "Wide: graba pidiendo entregas cada 11,5 ms",
+            Self::Dense => "Dense: graba pidiendo cada composición",
         }
     }
 
     /// Every condition, in the order reports show them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::A,
         Self::B,
         Self::Acquire,
@@ -58,18 +65,24 @@ impl Condition {
         Self::Prepared,
         Self::Still,
         Self::C,
+        Self::Wide,
         Self::D,
+        Self::Dense,
         Self::E,
     ];
 
-    /// The name the engine knows the stage cut by (`OTOMACHI_BENCH_CUT`).
-    pub const fn cut(self) -> Option<&'static str> {
+    /// The benchmark-only variable that makes the engine under test run it.
+    pub const fn variable(self) -> Option<(&'static str, &'static str)> {
+        const CUT: &str = "OTOMACHI_BENCH_CUT";
+        const DELIVERY: &str = "OTOMACHI_BENCH_DELIVERY_US";
         match self {
-            Self::Acquire => Some("acquire"),
-            Self::Retain => Some("retain"),
-            Self::Convert => Some("convert"),
-            Self::Prepared => Some("prepared"),
-            Self::Still => Some("still"),
+            Self::Acquire => Some((CUT, "acquire")),
+            Self::Retain => Some((CUT, "retain")),
+            Self::Convert => Some((CUT, "convert")),
+            Self::Prepared => Some((CUT, "prepared")),
+            Self::Still => Some((CUT, "still")),
+            Self::Wide => Some((DELIVERY, "11500")),
+            Self::Dense => Some((DELIVERY, "1000")),
             Self::A | Self::B | Self::C | Self::D | Self::E => None,
         }
     }
@@ -81,12 +94,15 @@ impl Condition {
 
     /// Whether its recording gives clips to save and check.
     pub const fn saves(self) -> bool {
-        matches!(self, Self::C | Self::D | Self::E)
+        matches!(self, Self::C | Self::D | Self::E | Self::Wide | Self::Dense)
     }
 
     /// Whether its pipeline gets as far as the encoder's first packet.
     pub const fn encodes(self) -> bool {
-        matches!(self, Self::C | Self::D | Self::Prepared | Self::Still)
+        matches!(
+            self,
+            Self::C | Self::D | Self::Prepared | Self::Still | Self::Wide | Self::Dense
+        )
     }
 }
 

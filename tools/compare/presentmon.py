@@ -127,10 +127,11 @@ FIGURES = [("presented_fps", "load presented fps"), ("displayed_fps", "load disp
            ("recorder.gpu_ms_per_second", "recorder present GPU ms/s")]
 
 
-ORDER = ["A", "B", "Acquire", "Retain", "Convert", "Prepared", "Still", "C", "D", "E"]
+ORDER = ["A", "B", "Acquire", "Retain", "Convert", "Prepared", "Still", "C", "Wide", "D",
+         "Dense", "E"]
 # Each pair is "base-other"; a pair without trials is skipped.
 PAIRS = ("A-B,A-C,A-D,A-E,C-D,D-E,A-Acquire,Acquire-Retain,Retain-Convert,"
-         "Convert-D,A-Prepared,Prepared-Still,Still-D")
+         "Convert-D,A-Prepared,Prepared-Still,Still-D,D-Wide,D-Dense")
 
 
 def value(row, key):

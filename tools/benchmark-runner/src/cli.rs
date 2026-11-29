@@ -207,15 +207,17 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
                     | Condition::Retain
                     | Condition::Convert
                     | Condition::Prepared
-                    | Condition::Still => Some(o.engine.clone()),
+                    | Condition::Still
+                    | Condition::Wide
+                    | Condition::Dense => Some(o.engine.clone()),
                 };
                 let mut environment = if condition == Condition::C {
                     Vec::new()
                 } else {
                     o.environment.clone()
                 };
-                if let Some(cut) = condition.cut() {
-                    environment.push(("OTOMACHI_BENCH_CUT".into(), cut.into()));
+                if let Some((name, value)) = condition.variable() {
+                    environment.push((name.into(), value.into()));
                 }
                 let plan = Plan {
                     scenario: &scenario,

@@ -13,6 +13,16 @@ const WARM_UP_FRAMES: u64 = 60;
 /// How often Windows delivers once a cut stops the capture.
 const FROZEN: Duration = Duration::from_secs(1);
 
+/// `OTOMACHI_BENCH_DELIVERY_US`: a fixed `MinUpdateInterval` instead of the
+/// one the capture would choose, to measure what each delivery costs.
+pub(super) fn fixed_delivery() -> Option<Duration> {
+    std::env::var_os("OTOMACHI_METRICS")?;
+    let micros = std::env::var("OTOMACHI_BENCH_DELIVERY_US").ok()?;
+    let interval = Duration::from_micros(micros.parse().ok()?);
+    warn!(?interval, "benchmark: fixed capture delivery interval");
+    Some(interval)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cut {
     /// Frames are chosen as usual and given back at once.
