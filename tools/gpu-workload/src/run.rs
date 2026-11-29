@@ -39,6 +39,7 @@ struct Report {
 #[derive(Debug, PartialEq)]
 enum Command {
     Begin,
+    Freeze,
     End,
 }
 
@@ -49,6 +50,7 @@ fn commands() -> mpsc::Receiver<Command> {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             let command = match line.trim() {
                 "begin" => Command::Begin,
+                "freeze" => Command::Freeze,
                 "end" => Command::End,
                 _ => continue,
             };
@@ -212,6 +214,22 @@ impl Loop {
         }
     }
 
+    /// The measured window's figures up to now.
+    fn report(&mut self) -> Report {
+        let video_memory = self.renderer.video_memory_mb();
+        let phases = self
+            .play
+            .as_mut()
+            .map_or_else(Vec::new, |(player, _)| player.report(video_memory));
+        report(
+            &self.args,
+            &self.renderer,
+            self.iterations,
+            &self.window,
+            phases,
+        )
+    }
+
     fn step(&mut self) -> windows::core::Result<()> {
         let load = self.load()?;
         if let Some(limiter) = self.limiter.as_mut() {
@@ -297,8 +315,11 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     write_line(&serde_json::json!({ "ready": state.renderer.adapter }))?;
     let commands = commands();
     let deadline = now + Duration::from_secs(state.args.max_seconds);
+    // The figures of the window, once frozen.
+    let mut frozen = None;
     while window::pump() && Instant::now() < deadline {
         match commands.try_recv() {
+            Ok(Command::Freeze) => frozen = Some(state.report()),
             Ok(Command::Begin) => {
                 state.window.begin(state.frame);
                 if let Some((player, _)) = state.play.as_mut() {
@@ -314,17 +335,10 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(log) = &state.log {
         log.write()?;
     }
-    let video_memory = state.renderer.video_memory_mb();
-    let phases = state
-        .play
-        .as_mut()
-        .map_or_else(Vec::new, |(player, _)| player.report(video_memory));
-    write_line(&report(
-        &state.args,
-        &state.renderer,
-        state.iterations,
-        &state.window,
-        phases,
-    ))?;
+    let figures = match frozen {
+        Some(figures) => figures,
+        None => state.report(),
+    };
+    write_line(&figures)?;
     Ok(())
 }

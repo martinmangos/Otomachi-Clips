@@ -17,6 +17,8 @@ pub enum Condition {
     C,
     /// The engine under test recording.
     D,
+    /// Another recorder (`--external`), for example OBS.
+    E,
 }
 
 impl Condition {
@@ -26,11 +28,12 @@ impl Condition {
             Self::B => "B: motor sin grabar",
             Self::C => "C: motor anterior grabando",
             Self::D => "D: motor nuevo grabando",
+            Self::E => "E: otra grabadora",
         }
     }
 
     pub const fn records(self) -> bool {
-        matches!(self, Self::C | Self::D)
+        matches!(self, Self::C | Self::D | Self::E)
     }
 }
 

@@ -21,8 +21,9 @@ pub const HELP: &str = "gpu-workload [OPTIONS]
                            CPU time replace --fps and --cpu-us, and --iterations
                            is the load a phase's gpu = 1.0 stands for
 
-Lines on standard input: `begin` starts the measured window, `end` (or end of
-input) finishes it: one JSON report line is written and the program exits.";
+Lines on standard input: `begin` starts the measured window. `freeze` closes
+it but keeps drawing, so a recorder can still save while the window shows the
+load. `end` (or end of input) writes one JSON report line and exits.";
 
 /// Most per-pixel iterations: far below the 2 s driver timeout at 4K.
 pub const MAX_ITERATIONS: u32 = 3000;

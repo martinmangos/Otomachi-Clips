@@ -21,6 +21,7 @@ otomachi-bench run <scenario.toml> --out <folder> [options]
     --workload <exe>          default target/release/gpu-workload.exe
     --repetitions <n>         override the scenario
     --env KEY=VALUE           extra environment of the engine under test (repeatable)
+    --external \"<command>\"  recorder of condition E (tools/compare/obs_driver.py)
     --keep-clips
 otomachi-bench validate <clip> --seconds <n> --fps <n>
 otomachi-bench report <results.json>
@@ -45,6 +46,7 @@ struct RunOptions {
     repetitions: Option<u32>,
     environment: Vec<(String, String)>,
     keep_clips: bool,
+    external: Option<Vec<String>>,
 }
 
 fn release_exe(name: &str) -> PathBuf {
@@ -65,6 +67,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         repetitions: None,
         environment: Vec::new(),
         keep_clips: false,
+        external: None,
     };
     let mut rest = args[1..].iter();
     while let Some(name) = rest.next() {
@@ -76,6 +79,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         match name.as_str() {
             "--out" => o.out = value.into(),
             "--engine" => o.engine = value.into(),
+            "--external" => o.external = Some(crate::external::parse_command(value)?),
             "--previous-engine" => o.previous = Some(value.into()),
             "--workload" => o.workload = value.into(),
             "--repetitions" => o.repetitions = Some(value.parse().map_err(|_| "bad repetitions")?),
@@ -164,12 +168,18 @@ fn calibrate(scenario: &Scenario, load: &Load, executable: &Path) -> Result<u32,
 }
 
 /// The conditions of one repetition, shuffled with the scenario seed.
-fn order(scenario: &Scenario, repetition: u32, has_previous: bool) -> Vec<Condition> {
+fn order(
+    scenario: &Scenario,
+    repetition: u32,
+    has_previous: bool,
+    has_external: bool,
+) -> Vec<Condition> {
     let mut conditions: Vec<Condition> = scenario
         .conditions
         .iter()
         .copied()
         .filter(|c| *c != Condition::C || has_previous)
+        .filter(|c| *c != Condition::E || has_external)
         .collect();
     Random::new(scenario.seed + u64::from(repetition)).shuffle(&mut conditions);
     conditions
@@ -186,9 +196,10 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
     let scenario = results.scenario.clone();
     for repetition in 1..=scenario.repetitions {
         for load in &scenario.loads {
-            for condition in order(&scenario, repetition, o.previous.is_some()) {
+            let external = o.external.is_some();
+            for condition in order(&scenario, repetition, o.previous.is_some(), external) {
                 let engine = match condition {
-                    Condition::A => None,
+                    Condition::A | Condition::E => None,
                     Condition::C => o.previous.clone(),
                     Condition::B | Condition::D => Some(o.engine.clone()),
                 };
@@ -210,6 +221,7 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
                         .join(format!("{}-{condition:?}-{repetition}", load.name)),
                     keep_clips: o.keep_clips,
                     environment,
+                    external: o.external.as_deref(),
                 };
                 println!("rep {repetition} {} {}", load.name, condition.label());
                 let trial = plan.run(&gpu);

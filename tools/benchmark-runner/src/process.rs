@@ -16,7 +16,9 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
-use windows::Win32::System::Threading::{GetProcessHandleCount, GetProcessTimes};
+use windows::Win32::System::Threading::{
+    GetProcessHandleCount, GetProcessTimes, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+};
 use windows::core::PCWSTR;
 
 /// Closing it kills every process assigned to it.
@@ -118,7 +120,21 @@ fn threads(pid: u32) -> u32 {
 
 /// The usage of a child that is still running.
 pub fn usage(child: &Child) -> Option<Usage> {
-    let handle = HANDLE(child.as_raw_handle());
+    usage_of_handle(HANDLE(child.as_raw_handle()), child.id())
+}
+
+/// The usage of any running process of this user.
+pub fn usage_of(pid: u32) -> Option<Usage> {
+    let rights = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+    // SAFETY: opens by id; the handle is closed below.
+    let handle = unsafe { OpenProcess(rights, false, pid) }.ok()?;
+    let usage = usage_of_handle(handle, pid);
+    // SAFETY: the handle just opened, closed once.
+    let _ = unsafe { CloseHandle(handle) };
+    usage
+}
+
+fn usage_of_handle(handle: HANDLE, pid: u32) -> Option<Usage> {
     let cpu = cpu_seconds(handle).ok()?;
     let memory = memory(handle)?;
     let mut handles = 0;
@@ -129,6 +145,6 @@ pub fn usage(child: &Child) -> Option<Usage> {
         working_set: memory.WorkingSetSize as u64,
         private_bytes: memory.PrivateUsage as u64,
         handles,
-        threads: threads(child.id()),
+        threads: threads(pid),
     })
 }

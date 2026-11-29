@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::clip::{self, ClipReport};
 use crate::counters::{self, GpuCounters};
 use crate::engine::{Engine, Launch};
+use crate::external::Recorder;
 use crate::phases::{self, PhaseResult, TimedSample};
 use crate::process::{self, Job};
 use crate::scenario::{Condition, Load, Scenario};
@@ -72,6 +73,8 @@ pub struct Plan<'a> {
     pub folder: PathBuf,
     pub keep_clips: bool,
     pub environment: &'a [(String, String)],
+    /// The command of condition E.
+    pub external: Option<&'a [String]>,
 }
 
 fn unix_ms() -> u128 {
@@ -122,6 +125,11 @@ fn process_stats(usage: &[process::Usage], seconds: f64) -> Option<ProcessStats>
     })
 }
 
+fn external_save(recorder: &Recorder) -> Result<Saved, String> {
+    let (path, latency_ms) = recorder.save()?;
+    Ok(Saved { path, latency_ms })
+}
+
 impl Plan<'_> {
     fn start_workload(&self, job: &Job, title: &str) -> Result<Workload, String> {
         let s = self.scenario;
@@ -170,7 +178,9 @@ impl Plan<'_> {
             self.scenario.engine.fps,
         )?;
         // Only the clip this trial just made, inside its own folder.
-        if !self.keep_clips && saved.path.starts_with(&self.folder) {
+        let own = std::path::absolute(&self.folder).is_ok_and(|f| saved.path.starts_with(f))
+            || saved.path.starts_with(&self.folder);
+        if !self.keep_clips && own {
             let _ = std::fs::remove_file(&saved.path);
             let _ = std::fs::remove_file(saved.path.with_extension("jpg"));
             let _ = std::fs::remove_file(saved.path.with_extension("clip"));
@@ -186,6 +196,7 @@ impl Plan<'_> {
         &self,
         workload: &mut Workload,
         engine: &mut Option<Engine>,
+        recorder: Option<&Recorder>,
         gpu: &GpuCounters,
         trial: &mut Trial,
     ) -> Result<Sampling, String> {
@@ -211,13 +222,20 @@ impl Plan<'_> {
             if let Some(engine) = engine.as_ref() {
                 sampling.usage.extend(process::usage(engine.child()));
             }
+            if let Some(recorder) = recorder {
+                sampling.usage.extend(process::usage_of(recorder.pid));
+            }
             if !tried && started.elapsed() >= save_at && self.condition.records() {
                 tried = true;
-                if let Some(engine) = engine.as_mut() {
-                    match self.save(engine, "during") {
-                        Ok(saved) => sampling.saved = Some(saved),
-                        Err(e) => trial.errors.push(format!("save during: {e}")),
-                    }
+                let saved = match (engine.as_mut(), recorder) {
+                    (Some(engine), _) => Some(self.save(engine, "during")),
+                    (None, Some(recorder)) => Some(external_save(recorder)),
+                    (None, None) => None,
+                };
+                match saved {
+                    Some(Ok(saved)) => sampling.saved = Some(saved),
+                    Some(Err(e)) => trial.errors.push(format!("save during: {e}")),
+                    None => {}
                 }
             }
         }
@@ -234,14 +252,36 @@ impl Plan<'_> {
             trial.encoder = status.encoder;
             engine.wait_probe()?;
         }
+        let recorder = match (self.condition, self.external) {
+            (Condition::E, Some(command)) => Some(Recorder::start(
+                command,
+                &self.folder,
+                &title,
+                self.scenario,
+            )?),
+            _ => None,
+        };
         std::thread::sleep(Duration::from_secs(self.scenario.warmup_seconds).max(SETTLE));
         let from = unix_ms();
-        let mut sampling = self.measure(&mut workload, &mut engine, gpu, trial)?;
+        let mut sampling =
+            self.measure(&mut workload, &mut engine, recorder.as_ref(), gpu, trial)?;
         let to = unix_ms();
         let workload_pid = workload.child().id();
-        trial.workload = Some(workload.finish()?);
+        // The figures stop here; the load keeps drawing while the clip after
+        // the window is saved, so it ends with the load on screen.
+        workload.send("freeze")?;
         let mut clips: Vec<Saved> = sampling.saved.take().into_iter().collect();
-        let engine_pid = engine.as_ref().map(|e| e.child().id());
+        // The process whose GPU and CPU use is the recorder's.
+        let engine_pid = engine
+            .as_ref()
+            .map(|e| e.child().id())
+            .or_else(|| recorder.as_ref().map(|r| r.pid));
+        if let Some(recorder) = recorder {
+            match external_save(&recorder) {
+                Ok(saved) => clips.push(saved),
+                Err(e) => trial.errors.push(format!("save after: {e}")),
+            }
+        }
         trial.gpu = GpuStats {
             total: mean_by_key(&sampling.gpu, None),
             engine: engine_pid.map_or_else(BTreeMap::new, |p| mean_by_key(&sampling.gpu, Some(p))),
@@ -264,6 +304,7 @@ impl Plan<'_> {
             let _ = std::fs::copy(&engine.log, self.folder.join("engine.log"));
             engine.shutdown();
         }
+        trial.workload = Some(workload.finish()?);
         for saved in &clips {
             match self.validate(saved) {
                 Ok(stats) => trial.saves.push(stats),

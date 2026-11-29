@@ -158,10 +158,16 @@ fn table(
     pairs: &[(Condition, Condition)],
 ) {
     let conditions: BTreeSet<&str> = trials.iter().map(|t| t.condition.label()).collect();
-    let ordered: Vec<Condition> = [Condition::A, Condition::B, Condition::C, Condition::D]
-        .into_iter()
-        .filter(|c| conditions.contains(c.label()))
-        .collect();
+    let ordered: Vec<Condition> = [
+        Condition::A,
+        Condition::B,
+        Condition::C,
+        Condition::D,
+        Condition::E,
+    ]
+    .into_iter()
+    .filter(|c| conditions.contains(c.label()))
+    .collect();
     let mut header = String::from("| Métrica |");
     for c in &ordered {
         let _ = write!(header, " {c:?} |");
@@ -294,27 +300,24 @@ pub fn markdown(results: &Results) -> String {
             (Condition::A, Condition::B),
             (Condition::A, Condition::D),
             (Condition::C, Condition::D),
+            (Condition::A, Condition::E),
+            (Condition::D, Condition::E),
         ];
+        let recorders = [(Condition::C, Condition::D), (Condition::D, Condition::E)];
         let _ = writeln!(out, "\n### Efecto en la carga\n");
         table(&mut out, results, &trials, &WORKLOAD, &on_the_game);
         let _ = writeln!(out, "\n### Recursos del motor\n");
-        table(
-            &mut out,
-            results,
-            &trials,
-            &ENGINE,
-            &[(Condition::C, Condition::D)],
-        );
+        table(&mut out, results, &trials, &ENGINE, &recorders);
         let _ = writeln!(out, "\n### Captura y clips\n");
-        table(
-            &mut out,
-            results,
-            &trials,
-            &CAPTURE,
-            &[(Condition::C, Condition::D)],
-        );
+        table(&mut out, results, &trials, &CAPTURE, &recorders);
         gpu_table(&mut out, &trials);
-        for condition in [Condition::A, Condition::B, Condition::C, Condition::D] {
+        for condition in [
+            Condition::A,
+            Condition::B,
+            Condition::C,
+            Condition::D,
+            Condition::E,
+        ] {
             let played: Vec<&[PhaseResult]> = trials
                 .iter()
                 .filter(|t| t.condition == condition)

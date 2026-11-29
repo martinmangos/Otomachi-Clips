@@ -20,6 +20,14 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-28 — Comparación con OBS (ADR-039)
+
+- El banco mide otra grabadora (condición E) con la misma carga, contadores y validador. OBS se usa desde una copia portátil aislada.
+- Carga en la Intel, OBS 32.1.0 en la NVIDIA con NVENC, 5 parejas por escenario. Coste sin límite de fps: app 11,2 %; OBS 15,0 % con su ajuste por defecto y 11,5 % con el ligero (**frente al ligero no hay diferencia medible**).
+- Con los dos ajustes: los clips de la app no repiten cuadros y los de OBS repiten un 6–8 % de media; sin límite de fps el 1 % low del juego es peor con OBS (56–59 frente a 87–93 fps).
+- **Sin comparar:** OBS con todo en la Intel (su QSV no arranca ahí sin cambiar un ajuste de Windows), OBS 33, captura de juego, juegos reales y calidad de imagen.
+- Corregido en el banco: el segundo clip se guarda antes de cerrar la carga.
+
 ## 2026-11-28 — Sin copia intermedia (ADR-038)
 
 - La app lee directamente el cuadro de Windows en lugar de copiarlo. Con la gráfica al límite, grabar cuesta un 13,5 % de fps en vez de un 17,1 %; el 1 % low de la carga mejora y las codificaciones lentas con la GPU saturada pasan de decenas por prueba a ninguna. La memoria de video no cambia.
@@ -149,7 +157,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Reducir el resto del coste de grabar con la GPU al límite (≈13 %: conversión de color y captura, ADR-038); medir con un juego real y comparar con OBS.
+0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); comparar con OBS en la Intel (ADR-039).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

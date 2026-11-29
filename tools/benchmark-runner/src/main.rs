@@ -17,6 +17,8 @@ mod cursor;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
+mod external;
+#[cfg(windows)]
 mod inventory;
 #[cfg(windows)]
 mod phases;

@@ -67,6 +67,26 @@ Las fases de `profiles.toml` están en `timelines/`; cada una tiene sus parámet
 
 Se ejecutan con `target\release\otomachi-bench.exe run benchmarks\scenarios\<nombre>.toml --out <carpeta>`. Con `engine.monitor = true` se graba la pantalla; la carga debe cubrirla (`width = 0`, `height = 0`) para que los clips solo contengan la carga. El replay no puede pasar de 60 s (ADR-027). Cada prueba guarda además el `frames.csv` de la carga.
 
+## Comparar con OBS u otra grabadora
+
+La condición `E` mide otra grabadora igual que la app ([ADR-039](../docs/adr/039-comparison-with-obs.md)). Para OBS hace falta una **copia portátil** del OBS instalado (no se toca el tuyo ni su configuración); una sola vez, desde la raíz del repositorio:
+
+```powershell
+robocopy "$env:ProgramFiles\obs-studio" target\tools\obs-bench /E /XF uninstall.exe
+```
+
+```powershell
+Set-Content target\tools\obs-bench\portable_mode.txt ""
+```
+
+Después, un escenario con `conditions = ["A", "D", "E"]`:
+
+```powershell
+target\release\otomachi-bench.exe run <escenario.toml> --out <carpeta> --external "python -I tools/compare/obs_driver.py --adapter 0 --encoder nvenc"
+```
+
+`--adapter` es el índice de la GPU en OBS (lo dice su log); `--encoder` `nvenc` o `qsv`; `--method` `window` o `game`; `--set clave=valor` (repetible) fija un ajuste del codificador, y el log de OBS (`target/tools/obs-bench/config/obs-studio/logs`) dice los que usó. El esfuerzo del codificador cambia el resultado: mide más de un ajuste. NVENC ligero: `--set preset=p1 --set tune=ull --set multipass=disabled --set lookahead=false --set adaptive_quantization=false`. Cualquier otra grabadora sirve si su orden acepta `start`, `save` y `stop` como describe el ADR. La latencia de guardado de `E` incluye arrancar Python.
+
 ## PresentMon y WPR (administrador)
 
 Opcional y **todavía sin probar**. Desde una PowerShell normal; Windows pide confirmación y solo el grabador corre elevado. Requiere PresentMon 2.6.0 en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`.
