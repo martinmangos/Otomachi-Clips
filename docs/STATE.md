@@ -23,9 +23,10 @@
 ## 2026-11-29 — Sincronización de audio y video (ADR-042)
 
 - Herramienta nueva: la carga emite clics fechados y `tools/compare/avsync.py` los sitúa en los clips.
-- **Medida incompleta:** el PC se bloqueó y las 12 grabaciones posteriores a la primera repiten el 93–95 % de sus cuadros. El banco ahora lo marca como error.
-- Válido: el codificador AAC no retrasa el sonido; el MP4 conserva su inicio; en una grabación, +37,0 ms frente al reloj de salida y estable (0,1 ms); tras un silencio, saltos de ≤3,1 ms sin acumularse. **La app no cambia.**
-- **A repetir con el PC desbloqueado:** variación entre grabaciones y comparación con OBS. **Sin determinar:** el desfase de lo que se oye (los relojes de Windows discrepan 27–47 ms). **Sin probar:** micrófono, cambio de dispositivo, grabaciones largas.
+- Repetida con el PC desbloqueado, 8 grabaciones de la app y 8 de OBS con silencios: **sin diferencia medible de desfase** (OBS − app −1,8 ms [−6,7, +3,1]). Sonido por detrás de la imagen, frente al reloj de salida: app +23 ms de media (14 a 30).
+- Entre grabaciones cambia ≈16 ms en la app (≈18 en OBS). Los 2 clips de una grabación difieren 0,2 ms de mediana en la app y 7,5 en OBS. Tras un silencio, saltos de ≤3,1 ms sin acumularse. **La app no cambia.**
+- Una primera tanda se anuló (pantalla bloqueada); el banco ahora lo marca como error. El codificador AAC no retrasa el sonido y el MP4 conserva su inicio.
+- **Sin determinar:** el desfase de lo que se oye (los relojes de Windows discrepan 27–47 ms) y la causa de la variación entre grabaciones. **Sin probar:** micrófono, cambio de dispositivo, grabaciones largas.
 
 ## 2026-11-29 — Ajustes del codificador (ADR-041)
 
@@ -179,7 +180,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); repetir la sincronía y su comparación con OBS con el PC desbloqueado; probar micrófono, cambios de dispositivo y grabaciones largas (ADR-042).
+0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); probar micrófono, cambios de dispositivo de audio y grabaciones largas (ADR-042).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.
