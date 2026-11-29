@@ -71,6 +71,9 @@ pub struct ClipReport {
     pub pts_increasing: bool,
     pub decode_errors: String,
     pub sequence: Sequence,
+    /// Workload frame of every readable clip frame, in clip order.
+    #[serde(default)]
+    pub markers: Vec<u32>,
     /// Why the clip fails; empty when it passes.
     pub failures: Vec<String>,
 }
@@ -225,7 +228,9 @@ pub fn validate(path: &Path, expected_seconds: f64, fps: u32) -> Result<ClipRepo
     };
     probe(path, &mut report)?;
     report.decode_errors = decode_errors(path)?;
-    report.sequence = sequence(&markers(path)?);
+    let numbers = markers(path)?;
+    report.sequence = sequence(&numbers);
+    report.markers = numbers.into_iter().flatten().collect();
     judge(&mut report, expected_seconds, fps);
     Ok(report)
 }

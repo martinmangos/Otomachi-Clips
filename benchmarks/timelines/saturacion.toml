@@ -1,0 +1,70 @@
+# Sudden changes: GPU load from light to saturated and back, spikes, moving
+# between CPU-bound and GPU-bound, and frame-rate changes. 30 s per lap.
+name = "saturacion"
+seed = 144
+
+[[phases]]
+name = "ligero"
+seconds = 4
+fps = 60
+gpu = 0.35
+post_passes = 2
+texture_mb = 256
+
+[[phases]]
+name = "de-golpe-saturado"
+seconds = 4
+fps = 60
+gpu = 1.7
+post_passes = 6
+texture_mb = 256
+
+[[phases]]
+name = "alivio"
+seconds = 4
+fps = 60
+gpu = 0.45
+post_passes = 2
+texture_mb = 256
+
+[[phases]]
+name = "picos"
+seconds = 4
+fps = 60
+gpu = 1.0
+gpu_jitter = 0.9
+post_passes = 4
+texture_mb = 256
+
+[[phases]]
+name = "limitado-por-cpu"
+seconds = 4
+gpu = 0.02
+cpu_us = 9000
+draws = 10000
+texture_mb = 256
+cpu_workers = 24
+cpu_duty = 0.9
+
+[[phases]]
+name = "limitado-por-gpu"
+seconds = 4
+gpu = 1.4
+post_passes = 6
+texture_mb = 256
+
+[[phases]]
+name = "a-144"
+seconds = 3
+fps = 144
+gpu = 0.15
+post_passes = 1
+texture_mb = 256
+
+[[phases]]
+name = "a-45"
+seconds = 3
+fps = 45
+gpu = 0.5
+post_passes = 2
+texture_mb = 256

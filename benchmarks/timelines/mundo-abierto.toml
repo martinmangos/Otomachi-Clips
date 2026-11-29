@@ -1,0 +1,70 @@
+# An open world (the traits, not any game): CPU and GPU together, background
+# threads, areas that load with a memory and upload spike, then calm. Disk
+# reads are not simulated. 30 s per lap.
+name = "mundo-abierto"
+seed = 89
+
+[[phases]]
+name = "campo"
+seconds = 6
+gpu = 0.5
+gpu_jitter = 0.2
+cpu_us = 2000
+draws = 3000
+post_passes = 3
+texture_mb = 256
+upload_mb = 8
+cpu_workers = 8
+cpu_duty = 0.4
+
+[[phases]]
+name = "carga-de-zona"
+seconds = 5
+gpu = 0.4
+cpu_us = 3000
+draws = 3000
+post_passes = 2
+texture_mb = 1280
+upload_mb = 48
+copy_mb = 16
+cpu_workers = 20
+cpu_duty = 0.8
+
+[[phases]]
+name = "ciudad"
+seconds = 9
+gpu = 0.9
+gpu_jitter = 0.3
+cpu_us = 3000
+draws = 6000
+particles = 200000
+post_passes = 4
+texture_mb = 1024
+upload_mb = 16
+cpu_workers = 12
+cpu_duty = 0.6
+
+[[phases]]
+name = "viaje-rapido"
+seconds = 4
+fps = 30
+gpu = 0.2
+cpu_us = 8000
+post_passes = 1
+texture_mb = 256
+upload_mb = 64
+cpu_workers = 24
+cpu_duty = 0.9
+
+[[phases]]
+name = "regreso"
+seconds = 6
+gpu = 0.5
+gpu_jitter = 0.2
+cpu_us = 2000
+draws = 3000
+post_passes = 3
+texture_mb = 256
+upload_mb = 8
+cpu_workers = 8
+cpu_duty = 0.4

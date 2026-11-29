@@ -16,6 +16,9 @@ pub const HELP: &str = "gpu-workload [OPTIONS]
   --title TEXT             window title (default OtomachiBench)
   --max-seconds N          safety limit (default 900)
   --frame-log PATH         CSV of every present (QPC ticks, DXGI statistics)
+  --timeline PATH          phases whose load changes over time; their fps and
+                           CPU time replace --fps and --cpu-us, and --iterations
+                           is the load a phase's gpu = 1.0 stands for
 
 Lines on standard input: `begin` starts the measured window, `end` (or end of
 input) finishes it: one JSON report line is written and the program exits.";
@@ -38,6 +41,7 @@ pub struct Args {
     pub title: String,
     pub max_seconds: u64,
     pub frame_log: Option<std::path::PathBuf>,
+    pub timeline: Option<std::path::PathBuf>,
 }
 
 impl Default for Args {
@@ -56,6 +60,7 @@ impl Default for Args {
             title: "OtomachiBench".into(),
             max_seconds: 900,
             frame_log: None,
+            timeline: None,
         }
     }
 }
@@ -89,6 +94,7 @@ fn set(args: &mut Args, name: &str, value: &str) -> Result<(), String> {
         "--title" => args.title = value.to_string(),
         "--max-seconds" => args.max_seconds = number(name, value)?,
         "--frame-log" => args.frame_log = Some(value.into()),
+        "--timeline" => args.timeline = Some(value.into()),
         other => return Err(format!("unknown option {other}")),
     }
     Ok(())

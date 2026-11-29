@@ -4,6 +4,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use otomachi_gpu_workload::timeline::Timeline;
+
 /// What runs next to the workload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Condition {
@@ -47,6 +49,11 @@ pub struct Load {
     pub target_gpu_ms: f64,
     #[serde(default)]
     pub cpu_us: u64,
+    /// A timeline file, from the repository root: its phases replace `fps` and
+    /// `cpu_us` during the trial. Calibration runs without it, and
+    /// `target_gpu_ms` is what a phase's `gpu = 1.0` stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +70,13 @@ pub struct EngineSettings {
     /// so clips hold nothing but the workload.
     #[serde(default)]
     pub monitor: bool,
+    /// Clip size: `native` (the source's), `1080p` or `720p`.
+    #[serde(default = "native")]
+    pub resolution: String,
+}
+
+fn native() -> String {
+    "native".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +105,17 @@ impl Scenario {
         Ok(scenario)
     }
 
+    /// Reads every timeline the loads name, so a bad one fails before the run.
+    /// Their paths are relative to `root`.
+    pub fn check_timelines(&self, root: &Path) -> Result<(), String> {
+        for path in self.loads.iter().filter_map(|l| l.timeline.as_deref()) {
+            let text = std::fs::read_to_string(root.join(path))
+                .map_err(|e| format!("cannot read timeline {path}: {e}"))?;
+            Timeline::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), String> {
         let checks = [
             (self.repetitions >= 1, "repetitions must be at least 1"),
@@ -104,6 +129,10 @@ impl Scenario {
             ),
             (!self.conditions.is_empty(), "no conditions"),
             (!self.loads.is_empty(), "no loads"),
+            (
+                ["native", "1080p", "720p"].contains(&self.engine.resolution.as_str()),
+                "engine.resolution must be native, 1080p or 720p",
+            ),
             (
                 !self.engine.monitor || self.loads.iter().all(|l| l.width == 0 && l.height == 0),
                 "recording the screen needs loads that cover it (width = 0, height = 0)",
@@ -134,7 +163,12 @@ mod tests {
         let mut found = 0;
         for entry in std::fs::read_dir(root).expect("scenario folder") {
             let path = entry.expect("entry").path();
-            Scenario::load(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let scenario =
+                Scenario::load(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            scenario
+                .check_timelines(&repository)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             found += 1;
         }
         assert!(found >= 2);

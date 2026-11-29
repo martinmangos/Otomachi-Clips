@@ -19,6 +19,8 @@ mod engine;
 #[cfg(windows)]
 mod inventory;
 #[cfg(windows)]
+mod phases;
+#[cfg(windows)]
 mod probe;
 #[cfg(windows)]
 mod probe_cli;

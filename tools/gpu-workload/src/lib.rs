@@ -5,3 +5,4 @@
 pub mod frame_log;
 pub mod marker;
 pub mod metrics;
+pub mod timeline;

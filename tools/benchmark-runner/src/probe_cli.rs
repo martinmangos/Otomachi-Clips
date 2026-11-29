@@ -49,6 +49,7 @@ fn load(text: &str) -> Result<Load, String> {
         fps: number(fps)?,
         target_gpu_ms: 0.0,
         cpu_us: 0,
+        timeline: None,
     })
 }
 
@@ -105,6 +106,7 @@ fn spawn(args: &ProbeArgs, load: &Load, job: &Job, log: &Path) -> Result<Workloa
         calibrate_seconds: 0,
         max_seconds: args.options.seconds + 30,
         frame_log: Some(log),
+        timeline: load.timeline.as_deref(),
     };
     let workload = Workload::start(&executable, &options, job)?;
     workload.ready()?;

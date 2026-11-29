@@ -20,13 +20,17 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
     DXGI_FRAME_STATISTICS, DXGI_GPU_PREFERENCE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_GPU_PREFERENCE_UNSPECIFIED, DXGI_PRESENT,
-    DXGI_PRESENT_ALLOW_TEARING, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIFactory6, IDXGISwapChain1,
+    DXGI_GPU_PREFERENCE_MINIMUM_POWER, DXGI_GPU_PREFERENCE_UNSPECIFIED,
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_PRESENT,
+    DXGI_PRESENT_ALLOW_TEARING, DXGI_QUERY_VIDEO_MEMORY_INFO, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIAdapter3, IDXGIFactory6, IDXGISwapChain1,
 };
-use windows::core::{BOOL, PCSTR, s};
+use windows::core::{BOOL, Interface, PCSTR, s};
 
+use otomachi_gpu_workload::timeline::Phase;
+
+use crate::passes::Passes;
 use crate::timing::GpuTimer;
 use otomachi_gpu_workload::frame_log::{PresentStats, qpc_ticks};
 
@@ -65,6 +69,8 @@ pub struct Constants {
 
 pub struct Renderer {
     pub adapter: String,
+    device: ID3D11Device,
+    memory: Option<IDXGIAdapter3>,
     context: ID3D11DeviceContext,
     swapchain: IDXGISwapChain1,
     target: ID3D11RenderTargetView,
@@ -229,6 +235,7 @@ impl Renderer {
         let (vertex, pixel) = shaders(&device)?;
         Ok(Self {
             adapter: adapter_name(&adapter),
+            memory: adapter.cast().ok(),
             context,
             swapchain,
             target: target.ok_or_else(windows::core::Error::empty)?,
@@ -243,13 +250,44 @@ impl Renderer {
             },
             tearing,
             timer: GpuTimer::new(&device)?,
+            device,
         })
     }
 
-    fn bind(&self) {
+    /// The passes of a timeline, on this device.
+    pub fn passes(
+        &self,
+        timeline: &otomachi_gpu_workload::timeline::Timeline,
+    ) -> windows::core::Result<Passes> {
+        let size = (self.viewport.Width as u32, self.viewport.Height as u32);
+        Passes::new(&self.device, &self.context, size, timeline)
+    }
+
+    /// Video memory this process uses on the adapter, shared memory included.
+    #[must_use]
+    pub fn video_memory_mb(&self) -> u64 {
+        let Some(adapter) = &self.memory else {
+            return 0;
+        };
+        [
+            DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+            DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+        ]
+        .into_iter()
+        .filter_map(|group| {
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            // SAFETY: node 0 and a valid out-pointer.
+            unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }
+                .ok()
+                .map(|()| info.CurrentUsage >> 20)
+        })
+        .sum()
+    }
+
+    fn bind(&self, target: &ID3D11RenderTargetView) {
         let context = &self.context;
         // SAFETY: all bound objects belong to this device and outlive the draw.
-        unsafe { context.OMSetRenderTargets(Some(&[Some(self.target.clone())]), None) };
+        unsafe { context.OMSetRenderTargets(Some(&[Some(target.clone())]), None) };
         // SAFETY: as above.
         unsafe { context.RSSetViewports(Some(&[self.viewport])) };
         // SAFETY: as above.
@@ -287,11 +325,14 @@ impl Renderer {
 
     /// Draws and presents one frame. GPU times that became ready are appended
     /// to `gpu_ms`.
+    /// With `extra`, the scene goes off screen and the phase's passes finish
+    /// the picture.
     pub fn frame(
         &mut self,
         constants: &Constants,
         vsync: bool,
         gpu_ms: &mut VecDeque<f64>,
+        extra: Option<(&mut Passes, &Phase)>,
     ) -> windows::core::Result<()> {
         // SAFETY: the buffer has the size of `Constants`.
         unsafe {
@@ -304,10 +345,16 @@ impl Renderer {
                 0,
             );
         }
-        self.bind();
+        match &extra {
+            Some((passes, _)) => self.bind(passes.scene_target()),
+            None => self.bind(&self.target),
+        }
         self.timer.begin(&self.context);
         // SAFETY: a fullscreen triangle from the vertex id.
         unsafe { self.context.Draw(3, 0) };
+        if let Some((passes, phase)) = extra {
+            passes.run(phase, &self.target)?;
+        }
         self.timer.end(&self.context);
         let (interval, flags) = match (vsync, self.tearing) {
             (true, _) => (1, DXGI_PRESENT(0)),

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::clip::{self, ClipReport};
 use crate::counters::{self, GpuCounters};
 use crate::engine::{Engine, Launch};
+use crate::phases::{self, PhaseResult, TimedSample};
 use crate::process::{self, Job};
 use crate::scenario::{Condition, Load, Scenario};
 use crate::stages::{self, Pipeline};
@@ -54,6 +55,9 @@ pub struct Trial {
     pub encoder: Option<String>,
     /// A clip saved in the middle of the window and one after it.
     pub saves: Vec<SaveStats>,
+    /// With a timeline load, what happened in each phase.
+    #[serde(default)]
+    pub phases: Vec<PhaseResult>,
     pub errors: Vec<String>,
 }
 
@@ -81,7 +85,7 @@ fn unix_ms() -> u128 {
 #[derive(Default)]
 struct Sampling {
     usage: Vec<process::Usage>,
-    gpu: Vec<Vec<counters::Sample>>,
+    gpu: Vec<TimedSample>,
     /// Validated after the window: decoding it would load the PC being measured.
     saved: Option<Saved>,
 }
@@ -92,10 +96,10 @@ struct Saved {
     latency_ms: f64,
 }
 
-fn mean_by_key(samples: &[Vec<counters::Sample>], pid: Option<u32>) -> BTreeMap<String, f64> {
+fn mean_by_key(samples: &[TimedSample], pid: Option<u32>) -> BTreeMap<String, f64> {
     let mut sums: BTreeMap<String, f64> = BTreeMap::new();
     for sample in samples {
-        for (key, value) in counters::by_kind(sample, pid) {
+        for (key, value) in counters::by_kind(&sample.counters, pid) {
             *sums.entry(key).or_default() += value;
         }
     }
@@ -131,6 +135,7 @@ impl Plan<'_> {
             calibrate_seconds: 0,
             max_seconds: s.warmup_seconds + s.measure_seconds + 120,
             frame_log: Some(&frame_log),
+            timeline: self.load.timeline.as_deref(),
         };
         let workload = Workload::start(self.workload, &options, job)?;
         workload.ready()?;
@@ -199,7 +204,10 @@ impl Plan<'_> {
         while started.elapsed() < window {
             tick += Duration::from_secs(1);
             std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-            sampling.gpu.push(gpu.collect());
+            sampling.gpu.push(TimedSample {
+                unix_ms: unix_ms() as u64,
+                counters: gpu.collect(),
+            });
             if let Some(engine) = engine.as_ref() {
                 sampling.usage.extend(process::usage(engine.child()));
             }
@@ -262,6 +270,17 @@ impl Plan<'_> {
                 Err(e) => trial.errors.push(format!("validate clip: {e}")),
             }
         }
+        if let Some(report) = &trial.workload {
+            let clips: Vec<&ClipReport> = trial.saves.iter().map(|s| &s.clip).collect();
+            trial.phases = phases::results(&phases::Inputs {
+                reports: &report.phases,
+                samples: &sampling.gpu,
+                engine_pid,
+                clips: &clips,
+                frame_log: &self.folder.join("frames.csv"),
+                clip_fps: self.scenario.engine.fps,
+            });
+        }
         Ok(())
     }
 
@@ -277,6 +296,7 @@ impl Plan<'_> {
             pipeline: None,
             encoder: None,
             saves: Vec::new(),
+            phases: Vec::new(),
             errors: Vec::new(),
         };
         if let Err(error) = self.execute(gpu, &mut trial) {

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::phases::{self, PhaseResult};
 use crate::scenario::{Condition, Scenario};
 use crate::stats::{self, Paired};
 use crate::trial::Trial;
@@ -313,6 +314,14 @@ pub fn markdown(results: &Results) -> String {
             &[(Condition::C, Condition::D)],
         );
         gpu_table(&mut out, &trials);
+        for condition in [Condition::A, Condition::B, Condition::C, Condition::D] {
+            let played: Vec<&[PhaseResult]> = trials
+                .iter()
+                .filter(|t| t.condition == condition)
+                .map(|t| t.phases.as_slice())
+                .collect();
+            phases::table(&mut out, condition.label(), &played);
+        }
         problems(&mut out, &trials);
     }
     let _ = writeln!(

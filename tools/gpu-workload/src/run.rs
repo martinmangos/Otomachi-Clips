@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 use otomachi_gpu_workload::frame_log::{FrameLog, Row, now_ticks};
 use otomachi_gpu_workload::marker;
 use otomachi_gpu_workload::metrics::{self, Distribution, FrameSummary};
+use otomachi_gpu_workload::timeline::{PhaseReport, Timeline};
 
 use crate::args::{Args, MAX_ITERATIONS};
+use crate::passes::Passes;
+use crate::player::Player;
 use crate::render::{Constants, Renderer};
 use crate::timing::Limiter;
 use crate::window;
@@ -29,6 +32,8 @@ struct Report {
     last_frame: u32,
     frames: FrameSummary,
     gpu_ms: Distribution,
+    /// With a timeline, what each phase used.
+    phases: Vec<PhaseReport>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -107,16 +112,23 @@ impl Window {
         };
     }
 
-    fn presented(&mut self, frame: u32) {
+    /// Returns the time since the previous present, in milliseconds.
+    fn presented(&mut self, frame: u32) -> Option<f64> {
         let now = Instant::now();
-        if let Some(last) = self.last.replace(now) {
-            self.frame_ms.push((now - last).as_secs_f64() * 1000.0);
-        }
         self.last_frame = frame;
+        let ms = (now - self.last.replace(now)?).as_secs_f64() * 1000.0;
+        self.frame_ms.push(ms);
+        Some(ms)
     }
 }
 
-fn report(args: &Args, renderer: &Renderer, iterations: u32, window: &Window) -> Report {
+fn report(
+    args: &Args,
+    renderer: &Renderer,
+    iterations: u32,
+    window: &Window,
+    phases: Vec<PhaseReport>,
+) -> Report {
     Report {
         adapter: renderer.adapter.clone(),
         width: args.width,
@@ -130,6 +142,7 @@ fn report(args: &Args, renderer: &Renderer, iterations: u32, window: &Window) ->
         last_frame: window.last_frame,
         frames: metrics::summarize(&window.frame_ms),
         gpu_ms: metrics::distribution(&window.gpu_ms),
+        phases,
     }
 }
 
@@ -150,14 +163,48 @@ struct Loop {
     recent_gpu: VecDeque<f64>,
     window: Window,
     log: Option<FrameLog>,
+    /// The timeline being played and the passes it needs.
+    play: Option<(Player, Passes)>,
+}
+
+/// The load of the frame about to be drawn.
+struct Load {
+    iterations: u32,
+    cpu_us: u64,
+    /// -1 without a timeline.
+    phase: i32,
 }
 
 impl Loop {
-    fn constants(&self) -> Constants {
+    /// Moves the timeline on: a new phase changes the frame limit and the
+    /// resources before the frame is drawn.
+    fn load(&mut self) -> windows::core::Result<Load> {
+        let Some((player, passes)) = self.play.as_mut() else {
+            return Ok(Load {
+                iterations: self.iterations,
+                cpu_us: self.args.cpu_us,
+                phase: -1,
+            });
+        };
+        let (moment, entered) = player.tick(self.renderer.video_memory_mb());
+        let phase = &player.timeline().phases[moment.phase];
+        if entered {
+            self.limiter = Limiter::new(phase.fps)?;
+            passes.enter(phase)?;
+        }
+        let iterations = (f64::from(self.iterations) * moment.gpu).round() as u32;
+        Ok(Load {
+            iterations: iterations.min(MAX_ITERATIONS),
+            cpu_us: phase.cpu_us,
+            phase: moment.phase as i32,
+        })
+    }
+
+    fn constants(&self, iterations: u32) -> Constants {
         let cells = marker::encode(self.frame);
         Constants {
             frame: self.frame,
-            iterations: self.iterations,
+            iterations,
             seed: self.args.seed,
             marker_height: (f64::from(self.args.height) * marker::HEIGHT_FRACTION) as u32,
             resolution: [self.args.width as f32, self.args.height as f32],
@@ -166,25 +213,34 @@ impl Loop {
     }
 
     fn step(&mut self) -> windows::core::Result<()> {
+        let load = self.load()?;
         if let Some(limiter) = self.limiter.as_mut() {
             limiter.wait();
         }
-        if self.args.cpu_us > 0 {
-            burn(Duration::from_micros(self.args.cpu_us));
+        if load.cpu_us > 0 {
+            burn(Duration::from_micros(load.cpu_us));
         }
-        let constants = self.constants();
+        let constants = self.constants(load.iterations);
         let before = now_ticks();
+        let extra = self
+            .play
+            .as_mut()
+            .map(|(player, passes)| (passes, &player.timeline().phases[load.phase as usize]));
         self.renderer
-            .frame(&constants, self.args.vsync, &mut self.recent_gpu)?;
+            .frame(&constants, self.args.vsync, &mut self.recent_gpu, extra)?;
         if let Some(log) = self.log.as_mut() {
             log.record(Row {
                 frame: self.frame,
                 before,
                 after: now_ticks(),
                 stats: self.renderer.present_stats(),
+                phase: load.phase,
             });
         }
-        self.window.presented(self.frame);
+        let frame_ms = self.window.presented(self.frame);
+        if let Some((player, _)) = self.play.as_mut() {
+            player.frame(frame_ms, self.recent_gpu.iter().copied());
+        }
         self.frame = self.frame.wrapping_add(1);
         if let Some(calibration) = self.calibration.as_mut() {
             calibration.step(&mut self.iterations, &mut self.recent_gpu);
@@ -215,7 +271,18 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
         until: now + Duration::from_secs(args.calibrate_seconds),
         next_step: now + Duration::from_millis(500),
     });
+    let play = args
+        .timeline
+        .as_deref()
+        .map(|path| -> Result<_, Box<dyn std::error::Error>> {
+            let text = std::fs::read_to_string(path)?;
+            let timeline = Timeline::parse(&text)?;
+            let passes = renderer.passes(&timeline)?;
+            Ok((Player::new(timeline), passes))
+        })
+        .transpose()?;
     let mut state = Loop {
+        play,
         limiter: Limiter::new(args.fps)?,
         calibration,
         iterations: args.iterations,
@@ -232,7 +299,12 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let deadline = now + Duration::from_secs(state.args.max_seconds);
     while window::pump() && Instant::now() < deadline {
         match commands.try_recv() {
-            Ok(Command::Begin) => state.window.begin(state.frame),
+            Ok(Command::Begin) => {
+                state.window.begin(state.frame);
+                if let Some((player, _)) = state.play.as_mut() {
+                    player.measure_from_start();
+                }
+            }
             Ok(Command::End) => break,
             Err(_) => {}
         }
@@ -242,11 +314,17 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(log) = &state.log {
         log.write()?;
     }
+    let video_memory = state.renderer.video_memory_mb();
+    let phases = state
+        .play
+        .as_mut()
+        .map_or_else(Vec::new, |(player, _)| player.report(video_memory));
     write_line(&report(
         &state.args,
         &state.renderer,
         state.iterations,
         &state.window,
+        phases,
     ))?;
     Ok(())
 }

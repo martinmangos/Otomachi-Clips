@@ -50,6 +50,8 @@ pub struct Row {
     pub before: i64,
     pub after: i64,
     pub stats: PresentStats,
+    /// Index of the timeline phase, -1 without a timeline.
+    pub phase: i32,
 }
 
 pub struct FrameLog {
@@ -77,13 +79,13 @@ impl FrameLog {
         let mut out = std::io::BufWriter::new(std::fs::File::create(&self.path)?);
         writeln!(
             out,
-            "frame,present_before,present_after,present_id,shown_id,shown_refresh,sync_refresh,sync_qpc"
+            "frame,present_before,present_after,present_id,shown_id,shown_refresh,sync_refresh,sync_qpc,phase"
         )?;
         for r in &self.rows {
             let s = r.stats;
             writeln!(
                 out,
-                "{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{}",
                 r.frame,
                 r.before,
                 r.after,
@@ -91,7 +93,8 @@ impl FrameLog {
                 s.shown_id,
                 s.shown_refresh,
                 s.sync_refresh,
-                s.sync_ticks
+                s.sync_ticks,
+                r.phase
             )?;
         }
         out.flush()

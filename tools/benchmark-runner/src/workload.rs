@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use otomachi_gpu_workload::metrics::{Distribution, FrameSummary};
+use otomachi_gpu_workload::timeline::PhaseReport;
 
 use crate::process::Job;
 use crate::scenario::Load;
@@ -24,6 +25,8 @@ pub struct Report {
     pub last_frame: u32,
     pub frames: FrameSummary,
     pub gpu_ms: Distribution,
+    #[serde(default)]
+    pub phases: Vec<PhaseReport>,
 }
 
 pub struct Workload {
@@ -42,6 +45,8 @@ pub struct Options<'a> {
     pub max_seconds: u64,
     /// CSV of every present, written when the workload ends.
     pub frame_log: Option<&'a Path>,
+    /// Phases to play; none while calibrating.
+    pub timeline: Option<&'a str>,
 }
 
 fn arguments(o: &Options<'_>) -> Vec<String> {
@@ -69,6 +74,9 @@ fn arguments(o: &Options<'_>) -> Vec<String> {
             "--iterations".into(),
             "20".into(),
         ]),
+    }
+    if let Some(path) = o.timeline {
+        args.extend(["--timeline".into(), path.into()]);
     }
     if let Some(path) = o.frame_log {
         args.extend(["--frame-log".into(), path.display().to_string()]);

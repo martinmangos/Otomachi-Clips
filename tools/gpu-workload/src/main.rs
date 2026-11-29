@@ -12,7 +12,13 @@
 #[cfg(windows)]
 mod args;
 #[cfg(windows)]
+mod passes;
+#[cfg(windows)]
+mod player;
+#[cfg(windows)]
 mod render;
+#[cfg(windows)]
+mod resources;
 #[cfg(windows)]
 mod run;
 #[cfg(windows)]

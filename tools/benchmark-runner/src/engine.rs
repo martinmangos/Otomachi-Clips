@@ -36,7 +36,7 @@ fn config(l: &Launch<'_>) -> String {
     format!(
         "target_fps = {}\ntarget_bitrate_kbps = {}\nquality_preset = \"personalizado\"\n\
          video_codec = \"{}\"\nreplay_duration_seconds = {}\nreplay_enabled = {}\n\
-         system_audio_enabled = {}\ncapture_source_id = \"{}\"\n",
+         system_audio_enabled = {}\ncapture_source_id = \"{}\"\noutput_resolution = \"{}\"\n",
         l.settings.fps,
         l.settings.bitrate_kbps,
         l.settings.codec,
@@ -47,7 +47,8 @@ fn config(l: &Launch<'_>) -> String {
             "primary".to_string()
         } else {
             format!("window:{}", l.window_title)
-        }
+        },
+        l.settings.resolution
     )
 }
 

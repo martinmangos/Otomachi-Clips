@@ -1,0 +1,67 @@
+# Competitive play (the traits of a shooter at high frame rates, not any game):
+# limited by the CPU, thousands of small draw calls, uncapped, sudden bursts and
+# scene cuts. 30 s per lap.
+name = "competitivo"
+seed = 21
+
+[[phases]]
+name = "lobby"
+seconds = 4
+fps = 144
+gpu = 0.2
+cpu_us = 1500
+draws = 1500
+post_passes = 1
+texture_mb = 128
+
+[[phases]]
+name = "partida"
+seconds = 8
+gpu = 0.2
+cpu_us = 1500
+draws = 4000
+particles = 20000
+post_passes = 1
+texture_mb = 128
+
+[[phases]]
+name = "tiroteo"
+seconds = 5
+gpu = 0.35
+gpu_jitter = 0.5
+cpu_us = 1500
+draws = 6000
+particles = 120000
+post_passes = 2
+texture_mb = 128
+
+[[phases]]
+name = "limitado-por-cpu"
+seconds = 6
+gpu = 0.02
+cpu_us = 8000
+draws = 9000
+texture_mb = 128
+cpu_workers = 24
+cpu_duty = 0.7
+
+[[phases]]
+name = "explosion"
+seconds = 3
+gpu = 1.0
+gpu_jitter = 0.6
+cpu_us = 1500
+draws = 4000
+particles = 400000
+post_passes = 3
+texture_mb = 128
+
+[[phases]]
+name = "reaparicion"
+seconds = 4
+fps = 180
+gpu = 0.2
+cpu_us = 1000
+draws = 1500
+post_passes = 1
+texture_mb = 128

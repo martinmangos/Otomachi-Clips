@@ -1,0 +1,63 @@
+# The game-like profiles with changing load (ADR-037), without the app (A) and
+# recording (D, or C and D with --previous-engine). Each lap of a timeline lasts
+# 30 s: the measured 60 s hold two. gpu = 1.0 in a timeline is target_gpu_ms of
+# per-pixel work, found by calibration at 1080p60.
+name = "profiles"
+repetitions = 2
+warmup_seconds = 8
+measure_seconds = 60
+replay_seconds = 60
+calibrate_seconds = 8
+seed = 13
+conditions = ["A", "D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+[[loads]]
+name = "competitivo"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 8.0
+timeline = "benchmarks/timelines/competitivo.toml"
+
+[[loads]]
+name = "moderno"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 8.0
+timeline = "benchmarks/timelines/moderno.toml"
+
+[[loads]]
+name = "aaa"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 8.0
+timeline = "benchmarks/timelines/aaa.toml"
+
+[[loads]]
+name = "mundo-abierto"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 8.0
+timeline = "benchmarks/timelines/mundo-abierto.toml"
+
+[[loads]]
+name = "saturacion"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 8.0
+timeline = "benchmarks/timelines/saturacion.toml"

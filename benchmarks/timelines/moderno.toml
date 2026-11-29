@@ -1,0 +1,64 @@
+# A modern engine's mix (the traits, not any game): geometry, compute particles,
+# post-processing, resident textures updated and copied every frame, a varying
+# load and a shader compiled mid-play. 30 s per lap.
+name = "moderno"
+seed = 34
+
+[[phases]]
+name = "exploracion"
+seconds = 8
+fps = 60
+gpu = 0.5
+gpu_jitter = 0.2
+cpu_us = 3000
+draws = 2000
+particles = 100000
+post_passes = 3
+texture_mb = 384
+upload_mb = 4
+
+[[phases]]
+name = "combate"
+seconds = 8
+fps = 60
+gpu = 0.7
+gpu_jitter = 0.35
+cpu_us = 4000
+draws = 3500
+particles = 400000
+post_passes = 4
+texture_mb = 384
+upload_mb = 8
+copy_mb = 4
+
+[[phases]]
+name = "material-nuevo"
+seconds = 3
+fps = 60
+gpu = 0.5
+cpu_us = 3000
+draws = 2000
+particles = 100000
+post_passes = 3
+texture_mb = 384
+compile = true
+
+[[phases]]
+name = "vista-amplia"
+seconds = 7
+gpu = 0.6
+gpu_jitter = 0.2
+cpu_us = 3000
+draws = 2500
+particles = 200000
+post_passes = 4
+texture_mb = 512
+upload_mb = 8
+
+[[phases]]
+name = "menu"
+seconds = 4
+fps = 30
+gpu = 0.2
+post_passes = 1
+texture_mb = 128

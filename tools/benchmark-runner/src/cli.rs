@@ -150,6 +150,7 @@ fn calibrate(scenario: &Scenario, load: &Load, executable: &Path) -> Result<u32,
         calibrate_seconds: scenario.calibrate_seconds,
         max_seconds: scenario.calibrate_seconds + 60,
         frame_log: None,
+        timeline: None,
     };
     let workload = Workload::start(executable, &options, &job)?;
     let timeout = Duration::from_secs(scenario.calibrate_seconds + 30);
@@ -232,6 +233,8 @@ fn run(args: &[String]) -> Result<bool, String> {
         scenario.repetitions = n;
     }
     check_ready(&o)?;
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    scenario.check_timelines(&here)?;
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
