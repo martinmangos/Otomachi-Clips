@@ -44,9 +44,9 @@ pub fn make_dpi_aware() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
-/// A topmost window at the top left of the primary screen that never takes the
-/// keyboard focus.
-pub fn create(title: &str, width: u32, height: u32) -> windows::core::Result<HWND> {
+/// A topmost window that never takes the keyboard focus, with its top left
+/// corner at `at` (desktop pixels; (0, 0) is the primary screen's).
+pub fn create(title: &str, width: u32, height: u32, at: (i32, i32)) -> windows::core::Result<HWND> {
     // SAFETY: module handle of this executable.
     let instance = unsafe { GetModuleHandleW(None) }?;
     let class = WNDCLASSW {
@@ -65,8 +65,8 @@ pub fn create(title: &str, width: u32, height: u32) -> windows::core::Result<HWN
             CLASS,
             &title,
             WS_POPUP,
-            0,
-            0,
+            at.0,
+            at.1,
             i32::try_from(width).unwrap_or(i32::MAX),
             i32::try_from(height).unwrap_or(i32::MAX),
             None,

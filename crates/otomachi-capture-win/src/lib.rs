@@ -33,12 +33,10 @@ use windows::{
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
-                D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+                D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
-                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-                ID3D11Texture2D,
+                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
+                ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
             },
             Dxgi::IDXGIDevice,
             Gdi::{
@@ -86,7 +84,9 @@ pub use sources::{
 };
 
 /// WGC frame pool depth: 2 loses grid slots at 120 fps (ADR-027).
-const FRAME_POOL_SIZE: i32 = 4;
+/// Frames Windows can fill. Up to three are held here (the newest, the one
+/// before and a small change waiting), so it always has three of its own.
+const FRAME_POOL_SIZE: i32 = 6;
 /// Maximum time `next_frame` waits for a new frame before failing.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// Polling interval while waiting for a frame.
@@ -146,11 +146,22 @@ struct Staging {
     height: u32,
 }
 
-/// Newest captured frame kept on the GPU (BGRA, shader-readable).
+/// A captured frame kept on the GPU: Windows' own, held open so its texture
+/// stays as it is until closed. Copying each one into a texture of our own cost
+/// GPU time the game needed (ADR-038).
 struct GpuSlot {
+    frame: Direct3D11CaptureFrame,
+    /// BGRA, the frame's surface.
     texture: ID3D11Texture2D,
     width: u32,
     height: u32,
+}
+
+impl Drop for GpuSlot {
+    fn drop(&mut self) {
+        // Gives the buffer back to Windows.
+        let _ = self.frame.Close();
+    }
 }
 
 /// The latest frame of a capture in GPU mode; see [`WgcCapture::gpu_frame`].
@@ -252,8 +263,8 @@ impl WgcCapture {
         }
     }
 
-    /// Switches GPU mode (ADR-026 step 5). On, `next_frame` copies each frame
-    /// GPU to GPU into a texture read through [`Self::gpu_frame`] and returns
+    /// Switches GPU mode (ADR-026 step 5). On, `next_frame` keeps each frame on
+    /// the GPU, its texture read through [`Self::gpu_frame`], and returns
     /// an empty `data`; off (the default) it returns BGRA pixels in `data`.
     /// May be changed while running.
     pub const fn set_gpu_frames(&mut self, on: bool) {

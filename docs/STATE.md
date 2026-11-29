@@ -20,6 +20,12 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-28 — Sin copia intermedia (ADR-038)
+
+- La app lee directamente el cuadro de Windows en lugar de copiarlo. Con la gráfica al límite, grabar cuesta un 13,5 % de fps en vez de un 17,1 %; el 1 % low de la carga mejora y las codificaciones lentas con la GPU saturada pasan de decenas por prueba a ninguna. La memoria de video no cambia.
+- **Pendiente:** en una tanda (composición a 165 Hz) faltaron cuadros de la carga (0,6 %); no se reprodujo. Probado solo en la Intel; sin AMD ni NVIDIA.
+- **Verificado:** `scripts/check.ps1` completo en verde.
+
 ## 2026-11-28 — Cargas parecidas a juegos y coste de grabar (ADR-037)
 
 - Cinco perfiles con fases que cambian (competitivo, moderno, aaa, mundo-abierto, saturacion). Los repetidos de los clips coinciden con lo que obliga la fuente en 25 de 26 fases (una con unos 2,7 puntos sin explicar).
@@ -143,7 +149,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Reducir el coste de grabar con la GPU al límite, empezando por la copia intermedia (ADR-037); medir con un juego real; localizar los cortes de captura si vuelven (ADR-036).
+0. Reducir el resto del coste de grabar con la GPU al límite (≈13 %: conversión de color y captura, ADR-038); medir con un juego real y comparar con OBS.
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

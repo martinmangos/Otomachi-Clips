@@ -1,4 +1,4 @@
-//! Copying captured frames: GPU to GPU for the encoder, or to CPU memory.
+//! Captured frames: kept on the GPU for the encoder, or copied to CPU memory.
 
 use super::*;
 
@@ -25,50 +25,35 @@ impl WgcCapture {
         unsafe { access.GetInterface() }.map_err(|e| cap_err("GetInterface<ID3D11Texture2D>", e))
     }
 
-    /// GPU mode: copies the frame texture into the session's shader-readable
-    /// slot (no CPU involved, no wait for the GPU).
-    pub(super) fn copy_to_slot(
+    /// GPU mode: keeps `frame` itself, open, as the newest slot; its texture is
+    /// read directly, with no copy. The frame before it becomes the previous
+    /// one, and the one before that goes back to Windows.
+    pub(super) fn keep_in_slot(
         s: &mut Session,
-        frame: &Direct3D11CaptureFrame,
+        frame: Direct3D11CaptureFrame,
     ) -> Result<(u32, u32), OtomachiError> {
-        let texture = Self::frame_texture(frame)?;
+        let texture = match Self::frame_texture(&frame) {
+            Ok(texture) => texture,
+            Err(error) => {
+                let _ = frame.Close();
+                return Err(error);
+            }
+        };
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` is a valid out-pointer.
         unsafe { texture.GetDesc(&mut desc) };
-        let (w, h) = (desc.Width, desc.Height);
-        if w == 0 || h == 0 {
-            return Err(cap_err("frame", format!("empty texture {w}x{h}")));
+        let slot = GpuSlot {
+            frame,
+            texture,
+            width: desc.Width,
+            height: desc.Height,
+        };
+        let (width, height) = (slot.width, slot.height);
+        if width == 0 || height == 0 {
+            return Err(cap_err("frame", format!("empty texture {width}x{height}")));
         }
-        // The texture holding the last frame becomes the previous one; the new
-        // frame is written over the one before that.
-        std::mem::swap(&mut s.gpu_slot, &mut s.gpu_prev);
-        if s.gpu_slot
-            .as_ref()
-            .is_none_or(|g| g.width != w || g.height != h)
-        {
-            let sd = D3D11_TEXTURE2D_DESC {
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-                CPUAccessFlags: 0,
-                MiscFlags: 0,
-                ..desc
-            };
-            let mut tex: Option<ID3D11Texture2D> = None;
-            // SAFETY: valid descriptor and out-pointer.
-            unsafe { s.d3d_device.CreateTexture2D(&sd, None, Some(&mut tex)) }
-                .map_err(|e| cap_err("CreateTexture2D(gpu slot)", e))?;
-            let texture = tex.ok_or_else(|| cap_err("CreateTexture2D", "null texture"))?;
-            s.gpu_slot = Some(GpuSlot {
-                texture,
-                width: w,
-                height: h,
-            });
-        }
-        if let Some(g) = &s.gpu_slot {
-            // SAFETY: both textures are valid and share size/format.
-            unsafe { s.context.CopyResource(&g.texture, &texture) };
-        }
-        Ok((w, h))
+        s.gpu_prev = s.gpu_slot.replace(slot);
+        Ok((width, height))
     }
 
     /// Reads `texture` into a tightly packed BGRA buffer through the staging texture.

@@ -263,7 +263,7 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if args.width == 0 || args.height == 0 {
         (args.width, args.height) = window::primary_screen();
     }
-    let hwnd = window::create(&args.title, args.width, args.height)?;
+    let hwnd = window::create(&args.title, args.width, args.height, args.position)?;
     let renderer = Renderer::new(hwnd, args.width, args.height, args.adapter)?;
     let now = Instant::now();
     let calibration = args.target_gpu_ms.map(|target_ms| Calibration {

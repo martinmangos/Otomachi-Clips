@@ -1,4 +1,4 @@
-//! Handing a captured frame to the caller: the copy and its timestamps.
+//! Handing a captured frame to the caller: its pixels and timestamps.
 
 use super::*;
 
@@ -7,7 +7,7 @@ impl WgcCapture {
     /// if none was handed over since: the mouse cursor moving, a spinner in
     /// another window. `next_frame` holds these back (ADR-036); a caller with
     /// a slot to fill and no new picture takes this one instead of repeating.
-    /// It is only copied here.
+    /// It is only taken up here.
     ///
     /// # Errors
     /// When the copy fails.
@@ -19,7 +19,8 @@ impl WgcCapture {
         self.deliver(frame, sys_time).map(Some)
     }
 
-    /// Copies `frame` out of the pool and stamps it.
+    /// Takes `frame` up (kept on the GPU, or copied to CPU memory and given
+    /// back to Windows) and stamps it.
     pub(super) fn deliver(
         &mut self,
         frame: Direct3D11CaptureFrame,
@@ -28,14 +29,15 @@ impl WgcCapture {
         let Some(s) = self.session.as_mut() else {
             return Err(cap_err("deliver", "capture not started"));
         };
-        let copied = if self.gpu_frames {
-            Self::copy_to_slot(s, &frame).map(|(w, h)| (w, h, Vec::new(), Duration::ZERO))
+        let taken = if self.gpu_frames {
+            Self::keep_in_slot(s, frame).map(|(w, h)| (w, h, Vec::new(), Duration::ZERO))
         } else {
-            Self::copy_frame(s, &frame, self.spare.take())
+            let copied = Self::copy_frame(s, &frame, self.spare.take());
+            // Return the frame to the pool even when the copy failed.
+            let _ = frame.Close();
+            copied
         };
-        // Return the frame to the pool even when the copy failed.
-        let _ = frame.Close();
-        let (w, h, data, copy_time) = copied?;
+        let (w, h, data, copy_time) = taken?;
         self.copy_stats.frames += 1;
         self.copy_stats.total += copy_time;
 

@@ -16,6 +16,7 @@ pub const HELP: &str = "gpu-workload [OPTIONS]
   --title TEXT             window title (default OtomachiBench)
   --max-seconds N          safety limit (default 900)
   --frame-log PATH         CSV of every present (QPC ticks, DXGI statistics)
+  --left N --top N         window position in desktop pixels (default 0 0)
   --timeline PATH          phases whose load changes over time; their fps and
                            CPU time replace --fps and --cpu-us, and --iterations
                            is the load a phase's gpu = 1.0 stands for
@@ -42,6 +43,8 @@ pub struct Args {
     pub max_seconds: u64,
     pub frame_log: Option<std::path::PathBuf>,
     pub timeline: Option<std::path::PathBuf>,
+    /// Top left corner, in desktop pixels.
+    pub position: (i32, i32),
 }
 
 impl Default for Args {
@@ -61,6 +64,7 @@ impl Default for Args {
             max_seconds: 900,
             frame_log: None,
             timeline: None,
+            position: (0, 0),
         }
     }
 }
@@ -95,6 +99,8 @@ fn set(args: &mut Args, name: &str, value: &str) -> Result<(), String> {
         "--max-seconds" => args.max_seconds = number(name, value)?,
         "--frame-log" => args.frame_log = Some(value.into()),
         "--timeline" => args.timeline = Some(value.into()),
+        "--left" => args.position.0 = number(name, value)?,
+        "--top" => args.position.1 = number(name, value)?,
         other => return Err(format!("unknown option {other}")),
     }
     Ok(())

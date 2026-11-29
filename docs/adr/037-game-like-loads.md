@@ -55,6 +55,6 @@ Carga constante sin límite a 1080p (`cost.toml`), 3 parejas por variante; la In
 
 ## Siguiente paso (hipótesis, sin probar)
 
-1. **Quitar la copia intermedia.** Hoy cada cuadro se copia entero a una textura propia y desde ella se convierte a NV12. Convertir directamente desde el cuadro de la captura (y repetir reutilizando el NV12) quitaría parte de los 3,9 puntos de la app. Requiere cambiar cómo se retienen los cuadros.
+1. *(Hecho en [ADR-038](038-keep-captured-frames.md): de 17,1 % a 13,5 %.)* **Quitar la copia intermedia.** Hoy cada cuadro se copia entero a una textura propia y desde ella se convierte a NV12. Convertir directamente desde el cuadro de la captura (y repetir reutilizando el NV12) quitaría parte de los 3,9 puntos de la app. Requiere cambiar cómo se retienen los cuadros.
 2. **Pedir menos entregas** con fuentes muy rápidas (hoy unas 97 por segundo para usar 60), con cuidado de no volver a perder cuadros con fuentes de 60 a 90 fps (ADR-036).
 3. Medir lo mismo con OBS en igualdad de condiciones para saber qué parte del coste es propia de capturar y codificar en esta GPU.
