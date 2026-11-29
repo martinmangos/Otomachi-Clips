@@ -18,6 +18,9 @@ const HELP: &str = "otomachi-bench inventory
 otomachi-bench run <scenario.toml> --out <folder> [options]
     --engine <exe>            engine under test (D, B); default target/release
     --previous-engine <exe>   engine for condition C
+    --high-performance-engine <exe>
+                              engine for HighAll and Split, built with the
+                              bench-high-performance-gpu feature (ADR-045)
     --workload <exe>          default target/release/gpu-workload.exe
     --repetitions <n>         override the scenario
     --env KEY=VALUE           extra environment of the engine under test (repeatable)
@@ -42,6 +45,7 @@ struct RunOptions {
     out: PathBuf,
     engine: PathBuf,
     previous: Option<PathBuf>,
+    high_performance: Option<PathBuf>,
     workload: PathBuf,
     repetitions: Option<u32>,
     environment: Vec<(String, String)>,
@@ -63,6 +67,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
         out: PathBuf::new(),
         engine: release_exe("otomachi-engine.exe"),
         previous: None,
+        high_performance: None,
         workload: release_exe("gpu-workload.exe"),
         repetitions: None,
         environment: Vec::new(),
@@ -81,6 +86,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
             "--engine" => o.engine = value.into(),
             "--external" => o.external = Some(crate::external::parse_command(value)?),
             "--previous-engine" => o.previous = Some(value.into()),
+            "--high-performance-engine" => o.high_performance = Some(value.into()),
             "--workload" => o.workload = value.into(),
             "--repetitions" => o.repetitions = Some(value.parse().map_err(|_| "bad repetitions")?),
             "--env" => {
@@ -97,8 +103,10 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
 }
 
 fn check_ready(o: &RunOptions) -> Result<(), String> {
-    let missing = [Some(&o.engine), Some(&o.workload), o.previous.as_ref()]
+    let optional = [o.previous.as_ref(), o.high_performance.as_ref()];
+    let missing = [Some(&o.engine), Some(&o.workload)]
         .into_iter()
+        .chain(optional)
         .flatten()
         .find(|p| !p.is_file());
     if let Some(path) = missing {
@@ -167,19 +175,22 @@ fn calibrate(scenario: &Scenario, load: &Load, executable: &Path) -> Result<u32,
     Ok(iterations)
 }
 
+/// Whether `condition` has the programs it needs.
+fn runnable(o: &RunOptions, condition: Condition) -> bool {
+    match condition {
+        Condition::C => o.previous.is_some(),
+        Condition::E => o.external.is_some(),
+        c => !c.needs_high_performance_engine() || o.high_performance.is_some(),
+    }
+}
+
 /// The conditions of one repetition, shuffled with the scenario seed.
-fn order(
-    scenario: &Scenario,
-    repetition: u32,
-    has_previous: bool,
-    has_external: bool,
-) -> Vec<Condition> {
+fn order(scenario: &Scenario, repetition: u32, o: &RunOptions) -> Vec<Condition> {
     let mut conditions: Vec<Condition> = scenario
         .conditions
         .iter()
         .copied()
-        .filter(|c| *c != Condition::C || has_previous)
-        .filter(|c| *c != Condition::E || has_external)
+        .filter(|c| runnable(o, *c))
         .collect();
     Random::new(scenario.seed + u64::from(repetition)).shuffle(&mut conditions);
     conditions
@@ -196,8 +207,7 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
     let scenario = results.scenario.clone();
     for repetition in 1..=scenario.repetitions {
         for load in &scenario.loads {
-            let external = o.external.is_some();
-            for condition in order(&scenario, repetition, o.previous.is_some(), external) {
+            for condition in order(&scenario, repetition, o) {
                 let engine = match condition {
                     Condition::A | Condition::E => None,
                     Condition::C => o.previous.clone(),
@@ -210,6 +220,7 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
                     | Condition::Still
                     | Condition::Wide
                     | Condition::Dense => Some(o.engine.clone()),
+                    Condition::HighAll | Condition::Split => o.high_performance.clone(),
                 };
                 let mut environment = if condition == Condition::C {
                     Vec::new()
@@ -264,6 +275,9 @@ fn run(args: &[String]) -> Result<bool, String> {
     let mut engines = BTreeMap::from([("D".to_string(), o.engine.display().to_string())]);
     if let Some(previous) = &o.previous {
         engines.insert("C".into(), previous.display().to_string());
+    }
+    if let Some(high) = &o.high_performance {
+        engines.insert("HighAll, Split".into(), high.display().to_string());
     }
     let repository = std::env::current_dir().map_err(|e| e.to_string())?;
     let mut results = Results {

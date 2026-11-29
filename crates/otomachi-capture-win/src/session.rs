@@ -54,7 +54,7 @@ impl WgcCapture {
 
         let (item, hwnd) = self.create_item()?;
 
-        let (d3d_device, context) = create_device()?;
+        let (d3d_device, context) = create_device(self.chosen_adapter()?.as_ref())?;
         crate::priority::raise(&d3d_device);
 
         let dxgi: IDXGIDevice = d3d_device
@@ -150,15 +150,19 @@ fn watch_closed(item: &GraphicsCaptureItem) -> Arc<AtomicBool> {
     closed
 }
 
-/// The capture's D3D11 device on the default adapter, multithread protected
-/// because the hardware MFT uses it from its own threads.
-fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), OtomachiError> {
+/// The capture's D3D11 device on `adapter` (the default one when `None`),
+/// multithread protected because the hardware MFT uses it from its own threads.
+fn create_device(
+    adapter: Option<&IDXGIAdapter>,
+) -> Result<(ID3D11Device, ID3D11DeviceContext), OtomachiError> {
     // Video support lets the encoder run the video processor on this device;
     // old drivers without it still capture.
-    let (device, context) =
-        create_with(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
-            .or_else(|_| create_with(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
-            .map_err(|e| OtomachiError::Device(format!("D3D11CreateDevice: {e}")))?;
+    let (device, context) = create_with(
+        adapter,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    )
+    .or_else(|_| create_with(adapter, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+    .map_err(|e| OtomachiError::Device(format!("D3D11CreateDevice: {e}")))?;
     let device = device.ok_or_else(|| OtomachiError::Device("no D3D11 device".into()))?;
     let context = context.ok_or_else(|| OtomachiError::Device("no D3D11 context".into()))?;
     if let Ok(mt) = device.cast::<ID3D11Multithread>() {
@@ -170,14 +174,23 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext), OtomachiError>
 
 type DeviceAndContext = (Option<ID3D11Device>, Option<ID3D11DeviceContext>);
 
-fn create_with(flags: D3D11_CREATE_DEVICE_FLAG) -> windows::core::Result<DeviceAndContext> {
+fn create_with(
+    adapter: Option<&IDXGIAdapter>,
+    flags: D3D11_CREATE_DEVICE_FLAG,
+) -> windows::core::Result<DeviceAndContext> {
+    // An explicit adapter requires the "unknown" driver type.
+    let driver = if adapter.is_some() {
+        D3D_DRIVER_TYPE_UNKNOWN
+    } else {
+        D3D_DRIVER_TYPE_HARDWARE
+    };
     let mut device = None;
     let mut context = None;
     // SAFETY: out-pointers reference live locals.
     unsafe {
         D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
+            adapter,
+            driver,
             HMODULE::default(),
             flags,
             None,

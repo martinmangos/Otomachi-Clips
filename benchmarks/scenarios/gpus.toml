@@ -1,0 +1,35 @@
+# Is another GPU a better place to record from (ADR-045)? The load without
+# recording (A), recording as the app does (D), and with the build that runs on
+# the high-performance GPU: everything there (HighAll), or capture and
+# conversion on the power-saving GPU and only the encoding there (Split). The
+# load runs on either GPU. Needs --high-performance-engine.
+name = "gpus"
+repetitions = 6
+warmup_seconds = 6
+measure_seconds = 30
+replay_seconds = 15
+calibrate_seconds = 10
+seed = 29
+conditions = ["A", "D", "HighAll", "Split"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+[[loads]]
+name = "igpu-sin-limite"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 0
+target_gpu_ms = 8.0
+
+[[loads]]
+name = "dgpu-sin-limite"
+adapter = "high-performance"
+width = 1920
+height = 1080
+fps = 0
+target_gpu_ms = 8.0

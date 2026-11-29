@@ -31,14 +31,17 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HMODULE, HWND, LPARAM, RECT, SetLastError, WIN32_ERROR},
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
             Direct3D11::{
                 D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
                 D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice,
                 ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
             },
-            Dxgi::IDXGIDevice,
+            Dxgi::{
+                CreateDXGIFactory1, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter, IDXGIDevice,
+                IDXGIFactory6,
+            },
             Gdi::{
                 DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW,
                 GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
@@ -241,6 +244,8 @@ pub struct WgcCapture {
     /// GPU mode: frames stay in VRAM (see [`WgcCapture::gpu_frame`]) and
     /// `CapturedFrame::data` is empty.
     gpu_frames: bool,
+    /// Benchmark-only, see [`WgcCapture::use_power_saving_gpu`].
+    power_saving_gpu: bool,
 }
 
 impl WgcCapture {
@@ -261,6 +266,7 @@ impl WgcCapture {
             not_before: None,
             delivery: delivery::Delivery::UNPACED,
             gpu_frames: false,
+            power_saving_gpu: false,
         }
     }
 

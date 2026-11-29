@@ -35,6 +35,11 @@ pub enum Condition {
     Wide,
     /// 1 ms: every composition.
     Dense,
+    // The build that runs on the high-performance GPU (ADR-045).
+    /// Captures, converts and encodes there.
+    HighAll,
+    /// Captures and converts on the power-saving GPU, encodes on the other.
+    Split,
 }
 
 impl Condition {
@@ -52,11 +57,13 @@ impl Condition {
             Self::Still => "Still: convierte y codifica, sin capturar",
             Self::Wide => "Wide: graba pidiendo entregas cada 15 ms",
             Self::Dense => "Dense: graba pidiendo cada composición",
+            Self::HighAll => "HighAll: graba todo en la GPU de alto rendimiento",
+            Self::Split => "Split: convierte en la de ahorro, codifica en la otra",
         }
     }
 
     /// Every condition, in the order reports show them.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::A,
         Self::B,
         Self::Acquire,
@@ -68,6 +75,8 @@ impl Condition {
         Self::Wide,
         Self::D,
         Self::Dense,
+        Self::HighAll,
+        Self::Split,
         Self::E,
     ];
 
@@ -83,8 +92,14 @@ impl Condition {
             Self::Still => Some((CUT, "still")),
             Self::Wide => Some((DELIVERY, "15000")),
             Self::Dense => Some((DELIVERY, "1000")),
-            Self::A | Self::B | Self::C | Self::D | Self::E => None,
+            Self::Split => Some(("OTOMACHI_BENCH_ROUTE", "split-gpus")),
+            Self::A | Self::B | Self::C | Self::D | Self::E | Self::HighAll => None,
         }
+    }
+
+    /// Whether it runs the engine built for the high-performance GPU.
+    pub const fn needs_high_performance_engine(self) -> bool {
+        matches!(self, Self::HighAll | Self::Split)
     }
 
     /// Whether the recorder runs with instant replay on.
@@ -94,14 +109,21 @@ impl Condition {
 
     /// Whether its recording gives clips to save and check.
     pub const fn saves(self) -> bool {
-        matches!(self, Self::C | Self::D | Self::E | Self::Wide | Self::Dense)
+        self.encodes() && !matches!(self, Self::Prepared | Self::Still)
     }
 
     /// Whether its pipeline gets as far as the encoder's first packet.
     pub const fn encodes(self) -> bool {
         matches!(
             self,
-            Self::C | Self::D | Self::Prepared | Self::Still | Self::Wide | Self::Dense
+            Self::C
+                | Self::D
+                | Self::Prepared
+                | Self::Still
+                | Self::Wide
+                | Self::Dense
+                | Self::HighAll
+                | Self::Split
         )
     }
 }

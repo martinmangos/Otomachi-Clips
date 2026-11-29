@@ -23,6 +23,14 @@ pub(super) fn fixed_delivery() -> Option<Duration> {
     Some(interval)
 }
 
+/// `OTOMACHI_BENCH_ROUTE=split-gpus` (ADR-045): capture and conversion on the
+/// power-saving GPU, encoding on the process's default one. It needs the
+/// benchmark build that runs on the high-performance GPU.
+pub(super) fn split_gpus() -> bool {
+    std::env::var_os("OTOMACHI_METRICS").is_some()
+        && std::env::var("OTOMACHI_BENCH_ROUTE").is_ok_and(|route| route == "split-gpus")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cut {
     /// Frames are chosen as usual and given back at once.

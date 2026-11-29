@@ -4,6 +4,27 @@
 use super::*;
 
 impl WgcCapture {
+    /// Captures on the GPU Windows prefers for saving power instead of the
+    /// process's default one, from the next `start` (ADR-045). On a hybrid
+    /// PC it is the one that drives the laptop's screen in its usual setup.
+    pub const fn use_power_saving_gpu(&mut self) {
+        self.power_saving_gpu = true;
+    }
+
+    /// The adapter to capture on; `None`: the default one.
+    pub(super) fn chosen_adapter(&self) -> Result<Option<IDXGIAdapter>, OtomachiError> {
+        if !self.power_saving_gpu {
+            return Ok(None);
+        }
+        // SAFETY: creating a factory has no preconditions.
+        let factory: IDXGIFactory6 =
+            unsafe { CreateDXGIFactory1() }.map_err(|e| cap_err("CreateDXGIFactory1", e))?;
+        // SAFETY: plain enumeration on a live factory.
+        unsafe { factory.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER) }
+            .map(Some)
+            .map_err(|e| cap_err("EnumAdapterByGpuPreference", e))
+    }
+
     /// Gives every GPU frame back to Windows now: what a capture costs when
     /// nothing keeps or reads its frames.
     pub fn release_gpu_frames(&mut self) {

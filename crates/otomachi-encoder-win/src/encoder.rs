@@ -6,6 +6,7 @@ mod input;
 mod output;
 mod select;
 mod session;
+mod split;
 #[cfg(test)]
 mod tests;
 mod trial;
@@ -36,6 +37,8 @@ pub struct MfVideoEncoder {
     // Field order matters: the session (COM objects) drops before `_mf`
     // (`MFShutdown`).
     session: Session,
+    /// Benchmark-only (ADR-045): frames converted on another GPU.
+    split: Option<split::Split>,
     active: ActiveRoute,
     _mf: MfRuntime,
 }
@@ -66,6 +69,7 @@ impl MfVideoEncoder {
         let (session, active) = select::open_best(settings, &options)?;
         Ok(Self {
             session,
+            split: None,
             active,
             _mf: mf,
         })
@@ -93,7 +97,7 @@ impl MfVideoEncoder {
     /// [`Self::encode_gpu`] instead of [`Self::encode_scaled_sync`].
     #[must_use]
     pub const fn gpu_active(&self) -> bool {
-        matches!(self.active.route, Route::HardwareTexture)
+        matches!(self.active.route, Route::HardwareTexture) || self.split.is_some()
     }
 
     /// Settings in use.
@@ -170,6 +174,9 @@ impl MfVideoEncoder {
             return Err(OtomachiError::Encoding("injected: encode_gpu".into()));
         }
         let duration = self.duration_or_frame(duration);
+        if let Some(split) = self.split.as_mut() {
+            return split.encode(&mut self.session, src, (crop_w, crop_h), pts_ns, duration);
+        }
         self.session
             .encode_texture(src, crop_w, crop_h, pts_ns, duration)
     }
@@ -188,7 +195,12 @@ impl MfVideoEncoder {
     /// Fails if Media Foundation reports an error or an asynchronous encoder
     /// does not finish draining in time.
     pub fn drain_sync(&mut self) -> Result<Vec<EncodedPacket>, OtomachiError> {
-        self.session.drain()
+        let mut packets = match self.split.as_mut() {
+            Some(split) => split.flush(&mut self.session)?,
+            None => Vec::new(),
+        };
+        packets.extend(self.session.drain()?);
+        Ok(packets)
     }
 }
 

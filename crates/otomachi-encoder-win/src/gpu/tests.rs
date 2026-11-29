@@ -147,6 +147,39 @@ fn video_processor_scales_and_keeps_colours() {
 }
 
 #[test]
+fn a_frame_read_back_comes_a_frame_late_with_its_own_pixels_and_time() {
+    let _serial = crate::serial_media_test();
+    // Not a multiple of 64, so mapped rows are likely to be padded.
+    let size = 100;
+    let Some((dev, _ctx)) = device() else {
+        eprintln!("skipped: no D3D11 device");
+        return;
+    };
+    let colours = quadrants(size);
+    let black = vec![0; colours.len()];
+    let texture = |pixels: &[u8]| {
+        crate::encoder::bgra_texture(&dev, size as u32, size as u32, pixels).expect("texture")
+    };
+    let (first, second) = (texture(&colours), texture(&black));
+    let Ok(mut readback) = Readback::new(&dev, size as u32, size as u32) else {
+        eprintln!("skipped: no D3D11 video processor");
+        return;
+    };
+    let step = std::time::Duration::from_millis(16);
+    let crop = (size as u32, size as u32);
+    readback.push(&first, crop, 1, step).expect("push");
+    assert!(readback.pop_ready().expect("pop").is_none());
+    readback.push(&second, crop, 2, step).expect("push");
+    let frame = readback.pop_ready().expect("pop").expect("first frame");
+    assert_eq!(frame.pts_ns, 1);
+    assert_close(frame.nv12, &bgra_to_nv12(&colours, size, size), size, 4);
+    let frame = readback.pop(0).expect("flush").expect("second frame");
+    assert_eq!(frame.pts_ns, 2);
+    assert_close(frame.nv12, &bgra_to_nv12(&black, size, size), size, 4);
+    assert!(readback.pop(0).expect("flush").is_none());
+}
+
+#[test]
 fn hardware_mft_encodes_gpu_textures_without_cpu_conversion() {
     let _serial = crate::serial_media_test();
     use crate::{EncoderOptions, EncoderSettings, MfVideoEncoder};

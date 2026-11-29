@@ -8,6 +8,10 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+# Benchmark builds only (ADR-045): run on the high-performance GPU.
+bench-high-performance-gpu = []
+
 [dependencies]
 otomachi-common = { path = "../../crates/otomachi-common" }
 otomachi-capture = { path = "../../crates/otomachi-capture" }

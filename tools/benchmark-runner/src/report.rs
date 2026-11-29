@@ -262,6 +262,25 @@ fn problems(out: &mut String, trials: &[&Trial]) {
     }
 }
 
+/// Which encoder each condition used: one line, or one per different one.
+fn encoders(out: &mut String, trials: &[&Trial]) {
+    let mut used: BTreeMap<&str, BTreeSet<Condition>> = BTreeMap::new();
+    for t in trials {
+        if let Some(encoder) = &t.encoder {
+            used.entry(encoder).or_default().insert(t.condition);
+        }
+    }
+    if used.len() <= 1 {
+        let only = used.keys().next().copied().unwrap_or("—");
+        let _ = writeln!(out, "\nEncoder: {only}");
+        return;
+    }
+    let _ = writeln!(out, "\nEncoders:\n");
+    for (encoder, conditions) in used {
+        let _ = writeln!(out, "- {encoder}: {conditions:?}");
+    }
+}
+
 pub fn markdown(results: &Results) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -288,8 +307,7 @@ pub fn markdown(results: &Results) -> String {
             out,
             "\n## Carga `{load}` ({iterations} iteraciones por píxel)"
         );
-        let encoder = trials.iter().find_map(|t| t.encoder.clone());
-        let _ = writeln!(out, "\nEncoder: {}", encoder.unwrap_or_else(|| "—".into()));
+        encoders(&mut out, &trials);
         // C → D too: a change must not cost the game more than the version
         // before it.
         let on_the_game = [
@@ -309,6 +327,10 @@ pub fn markdown(results: &Results) -> String {
             // Fewer or more deliveries (ADR-044).
             (Condition::D, Condition::Wide),
             (Condition::D, Condition::Dense),
+            // Another GPU (ADR-045).
+            (Condition::D, Condition::HighAll),
+            (Condition::D, Condition::Split),
+            (Condition::HighAll, Condition::Split),
         ];
         let recorders = [(Condition::C, Condition::D), (Condition::D, Condition::E)];
         let _ = writeln!(out, "\n### Efecto en la carga\n");

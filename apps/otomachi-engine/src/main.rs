@@ -3,6 +3,10 @@
 //! Runs the capture/replay service and exposes it to the desktop app over a
 //! Windows Named Pipe (`\\.\pipe\otomachi-engine` by default).
 
+#[cfg(all(windows, feature = "bench-high-performance-gpu"))]
+#[allow(unsafe_code, reason = "exported symbols are `no_mangle`")]
+mod high_performance;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

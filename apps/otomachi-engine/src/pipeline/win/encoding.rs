@@ -151,7 +151,12 @@ impl VideoLoop<'_> {
             gop_frames: config.fps,
             codec: config.codec,
         };
-        MfVideoEncoder::open(settings, options)
+        match self.capture.d3d_device() {
+            Some(device) if super::cut::split_gpus() => {
+                MfVideoEncoder::open_split(settings, options, &device)
+            }
+            _ => MfVideoEncoder::open(settings, options),
+        }
     }
 
     /// A small copy of the held frame every 2 s (a GPU readback on the GPU
