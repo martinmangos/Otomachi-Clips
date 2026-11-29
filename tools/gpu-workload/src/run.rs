@@ -6,7 +6,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use otomachi_gpu_workload::frame_log::{FrameLog, Row, now_ticks};
-use otomachi_gpu_workload::marker;
 use otomachi_gpu_workload::metrics::{self, Distribution, FrameSummary};
 use otomachi_gpu_workload::timeline::{PhaseReport, Timeline};
 
@@ -203,15 +202,8 @@ impl Loop {
     }
 
     fn constants(&self, iterations: u32) -> Constants {
-        let cells = marker::encode(self.frame);
-        Constants {
-            frame: self.frame,
-            iterations,
-            seed: self.args.seed,
-            marker_height: (f64::from(self.args.height) * marker::HEIGHT_FRACTION) as u32,
-            resolution: [self.args.width as f32, self.args.height as f32],
-            cells: [cells as u32, (cells >> 32) as u32],
-        }
+        let size = (self.args.width, self.args.height);
+        Constants::new(self.frame, iterations, self.args.seed, size)
     }
 
     /// The measured window's figures up to now.
@@ -282,7 +274,7 @@ pub fn run(mut args: Args) -> Result<(), Box<dyn std::error::Error>> {
         (args.width, args.height) = window::primary_screen();
     }
     let hwnd = window::create(&args.title, args.width, args.height, args.position)?;
-    let renderer = Renderer::new(hwnd, args.width, args.height, args.adapter)?;
+    let renderer = Renderer::new(hwnd, args.width, args.height, args.adapter, args.scene)?;
     let now = Instant::now();
     let calibration = args.target_gpu_ms.map(|target_ms| Calibration {
         target_ms,

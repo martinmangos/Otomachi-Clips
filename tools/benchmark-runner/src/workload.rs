@@ -75,6 +75,9 @@ fn arguments(o: &Options<'_>) -> Vec<String> {
             "20".into(),
         ]),
     }
+    if let Some(scene) = &load.scene {
+        args.extend(["--scene".into(), scene.clone()]);
+    }
     if let Some(path) = o.timeline {
         args.extend(["--timeline".into(), path.into()]);
     }

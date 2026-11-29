@@ -89,6 +89,20 @@ Para que OBS trabaje en la GPU integrada de una laptop híbrida hay que elegir �
 
 `--adapter` es el índice de la GPU en OBS (lo dice su log); `--encoder` `nvenc` o `qsv`; `--method` `window` o `game`; `--set clave=valor` (repetible) fija un ajuste del codificador, y el log de OBS (`target/tools/obs-bench/config/obs-studio/logs`) dice los que usó. El esfuerzo del codificador cambia el resultado: mide más de un ajuste. NVENC ligero: `--set preset=p1 --set tune=ull --set multipass=disabled --set lookahead=false --set adaptive_quantization=false`. Cualquier otra grabadora sirve si su orden acepta `start`, `save` y `stop` como describe el ADR. La latencia de guardado de `E` incluye arrancar Python.
 
+## Calidad de imagen
+
+`scenarios/quality.toml` graba una escena parecida a un juego a 60 fps sin saturar la GPU ([ADR-040](../docs/adr/040-picture-quality.md)). Hay que conservar los clips y después medirlos; necesita un FFmpeg con `libvmaf` y la carga compilada en `release`:
+
+```powershell
+target\release\otomachi-bench.exe run benchmarks\scenarios\quality.toml --out <carpeta> --keep-clips
+```
+
+```powershell
+python -I tools\compare\quality.py measure <carpeta>
+```
+
+Escribe `quality.json` (VMAF, VMAF NEG, PSNR, SSIM, bitrate real, fórmula de color detectada y etiquetas del clip). `quality.py check <carpeta>` comprueba la propia medida. Para comparar grabadoras: misma escena, varios `bitrate_kbps` y comparar al bitrate **real**. Con OBS, `conditions = ["E"]` y `--external`. Medir tarda unos 40 s por clip y usa todo el procesador: hazlo después de grabar.
+
 ## PresentMon y WPR (administrador)
 
 Opcional y **todavía sin probar**. Desde una PowerShell normal; Windows pide confirmación y solo el grabador corre elevado. Requiere PresentMon 2.6.0 en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`.

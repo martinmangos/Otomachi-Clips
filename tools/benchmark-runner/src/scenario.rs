@@ -57,6 +57,9 @@ pub struct Load {
     /// `target_gpu_ms` is what a phase's `gpu = 1.0` stands for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<String>,
+    /// What the workload draws: `bars` (its default) or `world`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

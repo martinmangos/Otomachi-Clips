@@ -117,11 +117,10 @@ La app convierte el color en el procesador de vídeo (≈6–7 %).
 - **Posible causa, sin aislar:** en la Intel, OBS usa un 19–28 % del motor 3D, el que necesita el juego, y la app casi nada.
 - **Regularidad de los clips:** en las cuatro configuraciones OBS repitió de media un 6–12 % de los cuadros; la app, prácticamente ninguno.
 - **Sin límite de fps, el 1 % low fue peor con OBS en las cuatro.** A 60 fps fijos no: ahí OBS quedó igual o hasta unos 2 fps por encima.
-- **No se comparó la calidad de imagen** (haría falta una referencia sin pérdidas alineada): no se sabe qué clips se ven mejor a 16 Mbps, y un ajuste más ligero suele ceder calidad.
+- **La calidad de imagen se comparó después**, en [ADR-040](040-picture-quality.md); aquí solo se mide coste y regularidad.
 - Es **una sola laptop** y una carga sintética. No dice qué pasa con juegos reales, con el juego en la NVIDIA, en otras GPU, con OBS 33, con captura de juego ni con OBS ejecutado como administrador (que puede cambiar su prioridad en la GPU).
 
 ## Siguientes pasos posibles
 
-- Comparar calidad de imagen contra una referencia sin pérdidas.
 - Registrar el reloj de composición en cada prueba.
-- Observado de paso: los clips de la app no declaran espacio de color (`color_space` desconocido en FFprobe).
+- La calidad, el color y las etiquetas de color de los clips: [ADR-040](040-picture-quality.md).

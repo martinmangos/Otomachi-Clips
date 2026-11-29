@@ -50,6 +50,7 @@ fn load(text: &str) -> Result<Load, String> {
         target_gpu_ms: 0.0,
         cpu_us: 0,
         timeline: None,
+        scene: None,
     })
 }
 

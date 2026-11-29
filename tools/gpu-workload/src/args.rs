@@ -1,6 +1,6 @@
 //! Command line of the workload.
 
-use crate::render::Preference;
+use crate::render::{Preference, Scene};
 
 pub const HELP: &str = "gpu-workload [OPTIONS]
   --width N --height N     render size in pixels (default 1920x1080; 0 = primary screen)
@@ -17,6 +17,9 @@ pub const HELP: &str = "gpu-workload [OPTIONS]
   --max-seconds N          safety limit (default 900)
   --frame-log PATH         CSV of every present (QPC ticks, DXGI statistics)
   --left N --top N         window position in desktop pixels (default 0 0)
+  --scene bars|world       what to draw (default bars)
+  --reference FILE         no window: write the pictures of the frame numbers
+                           listed in FILE to standard output as raw BGRA
   --timeline PATH          phases whose load changes over time; their fps and
                            CPU time replace --fps and --cpu-us, and --iterations
                            is the load a phase's gpu = 1.0 stands for
@@ -46,6 +49,9 @@ pub struct Args {
     pub timeline: Option<std::path::PathBuf>,
     /// Top left corner, in desktop pixels.
     pub position: (i32, i32),
+    pub scene: Scene,
+    /// Frame numbers to draw off screen instead of running.
+    pub reference: Option<std::path::PathBuf>,
 }
 
 impl Default for Args {
@@ -66,6 +72,8 @@ impl Default for Args {
             frame_log: None,
             timeline: None,
             position: (0, 0),
+            scene: Scene::Bars,
+            reference: None,
         }
     }
 }
@@ -85,6 +93,14 @@ fn adapter(value: &str) -> Result<Preference, String> {
     }
 }
 
+fn scene(value: &str) -> Result<Scene, String> {
+    match value {
+        "bars" => Ok(Scene::Bars),
+        "world" => Ok(Scene::World),
+        other => Err(format!("--scene: unknown scene {other}")),
+    }
+}
+
 fn set(args: &mut Args, name: &str, value: &str) -> Result<(), String> {
     match name {
         "--width" => args.width = number(name, value)?,
@@ -95,6 +111,8 @@ fn set(args: &mut Args, name: &str, value: &str) -> Result<(), String> {
         "--calibrate-seconds" => args.calibrate_seconds = number(name, value)?,
         "--cpu-us" => args.cpu_us = number(name, value)?,
         "--adapter" => args.adapter = adapter(value)?,
+        "--scene" => args.scene = scene(value)?,
+        "--reference" => args.reference = Some(value.into()),
         "--seed" => args.seed = number(name, value)?,
         "--title" => args.title = value.to_string(),
         "--max-seconds" => args.max_seconds = number(name, value)?,
@@ -141,5 +159,7 @@ mod tests {
         assert_eq!(args.adapter, Preference::MinimumPower);
         assert!(run("--fps").is_err());
         assert!(run("--bogus 1").is_err());
+        assert_eq!(run("--scene world").unwrap().scene, Scene::World);
+        assert!(run("--scene cube").is_err());
     }
 }

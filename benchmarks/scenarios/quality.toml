@@ -1,0 +1,28 @@
+# Clips for measuring picture quality (ADR-040): a steady 60 fps game-like view
+# with the GPU far from its limit, so no recorder drops frames. Run with
+# --keep-clips, then tools/compare/quality.py. For a rate-quality curve, run
+# copies of this file with other bitrate_kbps values.
+name = "quality"
+repetitions = 1
+warmup_seconds = 4
+measure_seconds = 18
+replay_seconds = 15
+calibrate_seconds = 3
+seed = 29
+conditions = ["D"]
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+audio = false
+
+# The calibration keeps the smallest load: the scene itself is what costs.
+[[loads]]
+name = "world"
+adapter = "minimum-power"
+width = 1920
+height = 1080
+fps = 60
+target_gpu_ms = 1.0
+scene = "world"

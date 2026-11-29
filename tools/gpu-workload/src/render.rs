@@ -28,13 +28,32 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::{BOOL, Interface, PCSTR, s};
 
+use otomachi_gpu_workload::marker;
 use otomachi_gpu_workload::timeline::Phase;
 
 use crate::passes::Passes;
 use crate::timing::GpuTimer;
 use otomachi_gpu_workload::frame_log::{PresentStats, qpc_ticks};
 
-const SHADER: &str = include_str!("scene.hlsl");
+const SHADER: &str = concat!(include_str!("scene.hlsl"), include_str!("world.hlsl"));
+
+/// What the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    /// Gradients, scrolling bars, a checkerboard and a block of noise.
+    Bars,
+    /// A game-like view that repeats every 600 frames (`world.hlsl`).
+    World,
+}
+
+impl Scene {
+    const fn entry(self) -> PCSTR {
+        match self {
+            Self::Bars => s!("ps_main"),
+            Self::World => s!("ps_world"),
+        }
+    }
+}
 
 /// Which GPU renders, as Windows ranks them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,17 +86,38 @@ pub struct Constants {
     pub cells: [u32; 2],
 }
 
-pub struct Renderer {
-    pub adapter: String,
-    device: ID3D11Device,
-    memory: Option<IDXGIAdapter3>,
-    context: ID3D11DeviceContext,
-    swapchain: IDXGISwapChain1,
-    target: ID3D11RenderTargetView,
+impl Constants {
+    /// Everything the picture of `frame` depends on.
+    pub fn new(frame: u32, iterations: u32, seed: u32, (width, height): (u32, u32)) -> Self {
+        let cells = marker::encode(frame);
+        Self {
+            frame,
+            iterations,
+            seed,
+            marker_height: (f64::from(height) * marker::HEIGHT_FRACTION) as u32,
+            resolution: [width as f32, height as f32],
+            cells: [cells as u32, (cells >> 32) as u32],
+        }
+    }
+}
+
+/// A device with the scene's shaders: what drawing a frame needs, with or
+/// without a window.
+pub struct Pipeline {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
     constants: ID3D11Buffer,
     viewport: D3D11_VIEWPORT,
+}
+
+pub struct Renderer {
+    pub adapter: String,
+    pipeline: Pipeline,
+    memory: Option<IDXGIAdapter3>,
+    swapchain: IDXGISwapChain1,
+    target: ID3D11RenderTargetView,
     tearing: bool,
     timer: GpuTimer,
 }
@@ -186,9 +226,10 @@ const fn swapchain_desc(width: u32, height: u32, tearing: bool) -> DXGI_SWAP_CHA
 
 fn shaders(
     device: &ID3D11Device,
+    scene: Scene,
 ) -> windows::core::Result<(ID3D11VertexShader, ID3D11PixelShader)> {
     let vs = compile(s!("vs_main"), s!("vs_5_0"))?;
-    let ps = compile(s!("ps_main"), s!("ps_5_0"))?;
+    let ps = compile(scene.entry(), s!("ps_5_0"))?;
     let mut vertex = None;
     // SAFETY: compiled bytecode of the matching stage.
     unsafe { device.CreateVertexShader(&vs, None, Some(&mut vertex)) }?;
@@ -211,12 +252,105 @@ fn constant_buffer(device: &ID3D11Device) -> windows::core::Result<ID3D11Buffer>
     buffer.ok_or_else(windows::core::Error::empty)
 }
 
+fn render_target(
+    device: &ID3D11Device,
+    texture: &ID3D11Texture2D,
+) -> windows::core::Result<ID3D11RenderTargetView> {
+    let mut target = None;
+    // SAFETY: the texture was created as a render target.
+    unsafe { device.CreateRenderTargetView(texture, None, Some(&mut target)) }?;
+    target.ok_or_else(windows::core::Error::empty)
+}
+
+impl Pipeline {
+    fn new(
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        scene: Scene,
+        (width, height): (u32, u32),
+    ) -> windows::core::Result<Self> {
+        let (vertex, pixel) = shaders(&device, scene)?;
+        Ok(Self {
+            constants: constant_buffer(&device)?,
+            device,
+            context,
+            vertex,
+            pixel,
+            viewport: D3D11_VIEWPORT {
+                Width: width as f32,
+                Height: height as f32,
+                MaxDepth: 1.0,
+                ..Default::default()
+            },
+        })
+    }
+
+    /// A pipeline on the adapter `preference` ranks first, with no window.
+    pub fn offscreen(
+        preference: Preference,
+        scene: Scene,
+        size: (u32, u32),
+    ) -> windows::core::Result<Self> {
+        // SAFETY: factory creation has no preconditions.
+        let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }?;
+        let (device, context) = create_device(&pick_adapter(&factory, preference)?)?;
+        Self::new(device, context, scene, size)
+    }
+
+    /// Draws the scene of `constants` into a render-target texture.
+    pub fn draw_into(
+        &self,
+        texture: &ID3D11Texture2D,
+        constants: &Constants,
+    ) -> windows::core::Result<()> {
+        let target = render_target(&self.device, texture)?;
+        self.set(constants);
+        self.bind(&target);
+        // SAFETY: a fullscreen triangle from the vertex id.
+        unsafe { self.context.Draw(3, 0) };
+        Ok(())
+    }
+
+    fn set(&self, constants: &Constants) {
+        // SAFETY: the buffer has the size of `Constants`.
+        unsafe {
+            self.context.UpdateSubresource(
+                &self.constants,
+                0,
+                None,
+                std::ptr::from_ref(constants).cast(),
+                0,
+                0,
+            );
+        }
+    }
+
+    fn bind(&self, target: &ID3D11RenderTargetView) {
+        let context = &self.context;
+        // SAFETY: all bound objects belong to this device and outlive the draw.
+        unsafe { context.OMSetRenderTargets(Some(&[Some(target.clone())]), None) };
+        // SAFETY: as above.
+        unsafe { context.RSSetViewports(Some(&[self.viewport])) };
+        // SAFETY: as above.
+        unsafe { context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) };
+        // SAFETY: as above.
+        unsafe { context.VSSetShader(&self.vertex, None) };
+        // SAFETY: as above.
+        unsafe { context.PSSetShader(&self.pixel, None) };
+        // SAFETY: as above.
+        unsafe { context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())])) };
+        // SAFETY: as above.
+        unsafe { context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())])) };
+    }
+}
+
 impl Renderer {
     pub fn new(
         hwnd: HWND,
         width: u32,
         height: u32,
         preference: Preference,
+        scene: Scene,
     ) -> windows::core::Result<Self> {
         // SAFETY: factory creation has no preconditions.
         let factory: IDXGIFactory6 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }?;
@@ -229,28 +363,16 @@ impl Renderer {
             unsafe { factory.CreateSwapChainForHwnd(&device, hwnd, &desc, None, None) }?;
         // SAFETY: buffer 0 of a swap chain is a 2D texture.
         let back: ID3D11Texture2D = unsafe { swapchain.GetBuffer(0) }?;
-        let mut target = None;
-        // SAFETY: the back buffer was created as a render target.
-        unsafe { device.CreateRenderTargetView(&back, None, Some(&mut target)) }?;
-        let (vertex, pixel) = shaders(&device)?;
+        let target = render_target(&device, &back)?;
+        let timer = GpuTimer::new(&device)?;
         Ok(Self {
             adapter: adapter_name(&adapter),
             memory: adapter.cast().ok(),
-            context,
+            pipeline: Pipeline::new(device, context, scene, (width, height))?,
             swapchain,
-            target: target.ok_or_else(windows::core::Error::empty)?,
-            vertex,
-            pixel,
-            constants: constant_buffer(&device)?,
-            viewport: D3D11_VIEWPORT {
-                Width: width as f32,
-                Height: height as f32,
-                MaxDepth: 1.0,
-                ..Default::default()
-            },
+            target,
             tearing,
-            timer: GpuTimer::new(&device)?,
-            device,
+            timer,
         })
     }
 
@@ -259,8 +381,14 @@ impl Renderer {
         &self,
         timeline: &otomachi_gpu_workload::timeline::Timeline,
     ) -> windows::core::Result<Passes> {
-        let size = (self.viewport.Width as u32, self.viewport.Height as u32);
-        Passes::new(&self.device, &self.context, size, timeline)
+        let viewport = &self.pipeline.viewport;
+        let size = (viewport.Width as u32, viewport.Height as u32);
+        Passes::new(
+            &self.pipeline.device,
+            &self.pipeline.context,
+            size,
+            timeline,
+        )
     }
 
     /// Video memory this process uses on the adapter, shared memory included.
@@ -282,24 +410,6 @@ impl Renderer {
                 .map(|()| info.CurrentUsage >> 20)
         })
         .sum()
-    }
-
-    fn bind(&self, target: &ID3D11RenderTargetView) {
-        let context = &self.context;
-        // SAFETY: all bound objects belong to this device and outlive the draw.
-        unsafe { context.OMSetRenderTargets(Some(&[Some(target.clone())]), None) };
-        // SAFETY: as above.
-        unsafe { context.RSSetViewports(Some(&[self.viewport])) };
-        // SAFETY: as above.
-        unsafe { context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) };
-        // SAFETY: as above.
-        unsafe { context.VSSetShader(&self.vertex, None) };
-        // SAFETY: as above.
-        unsafe { context.PSSetShader(&self.pixel, None) };
-        // SAFETY: as above.
-        unsafe { context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())])) };
-        // SAFETY: as above.
-        unsafe { context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())])) };
     }
 
     #[must_use]
@@ -334,28 +444,19 @@ impl Renderer {
         gpu_ms: &mut VecDeque<f64>,
         extra: Option<(&mut Passes, &Phase)>,
     ) -> windows::core::Result<()> {
-        // SAFETY: the buffer has the size of `Constants`.
-        unsafe {
-            self.context.UpdateSubresource(
-                &self.constants,
-                0,
-                None,
-                std::ptr::from_ref(constants).cast(),
-                0,
-                0,
-            );
-        }
+        let context = &self.pipeline.context;
+        self.pipeline.set(constants);
         match &extra {
-            Some((passes, _)) => self.bind(passes.scene_target()),
-            None => self.bind(&self.target),
+            Some((passes, _)) => self.pipeline.bind(passes.scene_target()),
+            None => self.pipeline.bind(&self.target),
         }
-        self.timer.begin(&self.context);
+        self.timer.begin(context);
         // SAFETY: a fullscreen triangle from the vertex id.
-        unsafe { self.context.Draw(3, 0) };
+        unsafe { context.Draw(3, 0) };
         if let Some((passes, phase)) = extra {
             passes.run(phase, &self.target)?;
         }
-        self.timer.end(&self.context);
+        self.timer.end(context);
         let (interval, flags) = match (vsync, self.tearing) {
             (true, _) => (1, DXGI_PRESENT(0)),
             (false, true) => (0, DXGI_PRESENT_ALLOW_TEARING),
@@ -363,7 +464,7 @@ impl Renderer {
         };
         // SAFETY: valid swap chain; flags match its creation flags.
         unsafe { self.swapchain.Present(interval, flags) }.ok()?;
-        self.timer.collect(&self.context, gpu_ms);
+        self.timer.collect(&self.pipeline.context, gpu_ms);
         Ok(())
     }
 }

@@ -20,6 +20,13 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Calidad de imagen frente a OBS (ADR-040)
+
+- Medidor contra un original sin pérdidas, fotograma a fotograma (`tools/compare/quality.py`), con comprobación propia; escena nueva parecida a un juego.
+- Escena de juego desde 6 Mbps: VMAF muy parecido al de OBS; PSNR de luminancia igual o algo menor. A 4 Mbps OBS queda por delante en VMAF medio (salvo QSV ligero; en el peor 1 % la app supera a tres de sus cuatro ajustes). Con ruido, OBS es mejor en PSNR, y en VMAF a 6 Mbps.
+- **Defecto hallado:** la app pierde color antes de codificar (1,3–4,9 dB por debajo de OBS en la escena de juego; triplicar el bitrate no lo arregla). A simple vista es leve. Sus clips además no declaran el espacio de color.
+- **Sin comparar:** juegos reales, otras GPU, HEVC/AV1 y visionado a ciegas.
+
 ## 2026-11-28 — Comparación con OBS (ADR-039)
 
 - El banco mide otra grabadora (condición E) con la misma carga, contadores y validador. OBS se usa desde una copia portátil aislada.
@@ -159,7 +166,7 @@ Las decisiones y mediciones de cada hito están en `docs/adr/` (007-028) y en el
 
 ## Próxima acción
 
-0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); comparar la calidad de imagen con OBS (ADR-039).
+0. Medir con un juego real; seguir reduciendo el coste con la GPU al límite (conversión de color y captura); corregir la pérdida de color y declarar el espacio de color de los clips (ADR-040).
 1. Reunir informes de `--diagnose-encoders` del grupo (sobre todo AMD) y medir un juego real con `benchmark.ps1` ([ADR-031](adr/031-hardware-encoding-by-adapter.md), matriz de validación).
 2. Repasar `winui-verificacion.md` y publicar el primer release.
 3. Decidir si el `.clip` se sigue escribiendo junto al `.mp4`.

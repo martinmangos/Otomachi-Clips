@@ -16,6 +16,8 @@ mod passes;
 #[cfg(windows)]
 mod player;
 #[cfg(windows)]
+mod reference;
+#[cfg(windows)]
 mod render;
 #[cfg(windows)]
 mod resources;
@@ -33,7 +35,10 @@ fn main() -> std::process::ExitCode {
         println!("{}", args::HELP);
         return std::process::ExitCode::SUCCESS;
     }
-    let result = args::parse(input).and_then(|a| run::run(a).map_err(|e| e.to_string()));
+    let result = args::parse(input).and_then(|a| match a.reference.clone() {
+        Some(list) => reference::write(&a, &list),
+        None => run::run(a).map_err(|e| e.to_string()),
+    });
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {
