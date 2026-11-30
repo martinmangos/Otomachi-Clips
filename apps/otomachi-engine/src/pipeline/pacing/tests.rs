@@ -236,6 +236,30 @@ fn recorded_stamps_from_a_180_hz_screen_lose_few_frames() {
 }
 
 #[test]
+fn a_frame_delivered_late_still_gets_its_slot() {
+    // Measured with a saturated GPU (ADR-047): a frame stamped 2 ms before its
+    // slot reaches the engine 20 to 28 ms after that stamp. Repeating the
+    // previous picture first made it look too old, and it was lost.
+    let interval = 16_666_667;
+    let ms = 1_000_000;
+    for late in [20, 24, 28] {
+        let mut frames = vec![(0, 0)];
+        for k in 1..120 {
+            let pts = k * interval - 2 * ms;
+            let delay = if k % 10 == 0 { late } else { 5 };
+            frames.push((pts, pts + delay * ms));
+        }
+        let (encoded, repeated, skipped) = run_grid(60, 180.0, &frames, 60);
+        assert_eq!(
+            encoded - repeated,
+            frames.len() as u64,
+            "{late} ms late: lost frames, repeated {repeated}"
+        );
+        assert_eq!((repeated, skipped), (0, 0), "{late} ms late");
+    }
+}
+
+#[test]
 fn pacer_holds_120_on_a_143_hz_source_with_lost_refreshes() {
     let (encoded, repeated, skipped) = simulate(120, 143.9, 0.10, 7, 60);
     let rate = encoded as f64 / 60.0;
@@ -293,12 +317,15 @@ fn one_slow_encode_does_not_stop_the_filling() {
 }
 
 #[test]
-fn repeat_slack_is_at_least_one_and_a_half_refreshes() {
-    // 120 fps on 143 Hz: ~10.4 ms (above one interval, 8.3 ms).
-    let s = repeat_slack_ns(8_333_333, 143.0);
-    assert!((10_000_000..=10_600_000).contains(&s), "{s}");
-    // 60 fps on 180 Hz: a whole interval wins.
-    assert_eq!(repeat_slack_ns(16_666_666, 180.0), 16_666_666);
+fn a_repeat_waits_for_late_deliveries_slow_targets_and_slow_screens() {
+    // Fast targets and screens wait for a late delivery all the same.
+    assert_eq!(repeat_slack_ns(16_666_666, 180.0), 33_333_333);
+    assert_eq!(repeat_slack_ns(8_333_333, 143.0), 33_333_333);
+    // A 24 fps target waits a whole interval.
+    assert_eq!(repeat_slack_ns(41_666_666, 180.0), 41_666_666);
+    // A 30 Hz screen waits one and a half of its refreshes.
+    let s = repeat_slack_ns(16_666_666, 30.0);
+    assert!((49_900_000..=50_100_000).contains(&s), "{s}");
 }
 
 #[test]

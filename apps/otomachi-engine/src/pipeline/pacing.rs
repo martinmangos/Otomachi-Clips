@@ -161,15 +161,21 @@ pub fn repeat_timeout(fps: u32) -> Duration {
     (interval * 3 / 2).max(Duration::from_millis(5))
 }
 
+/// Shortest wait before a repeat. With the GPU saturated, Windows handed
+/// frames over 20 to 28 ms after capturing them; a repeat that came first made
+/// the frame look too old, and it was lost (ADR-047).
+const LATE_DELIVERY_NS: i64 = 33_333_333;
+
 /// How long past a slot's due time the thread waits for a real frame before
-/// repeating the last one: a whole interval, and at least 1.5 display refresh
-/// periods (WGC delivers on vblanks, with jitter of about one) (ADR-027).
-/// Waiting costs a replay nothing; after half an interval, a repeat took the
-/// slot of frames that came late, mostly with sources near 75 fps (ADR-036).
+/// repeating the last one: [`LATE_DELIVERY_NS`], a whole interval, or 1.5
+/// display refresh periods (WGC delivers on vblanks, with jitter of about
+/// one, ADR-027), whichever is longest. Waiting costs a replay nothing; after
+/// half an interval, a repeat took the slot of frames that came late, mostly
+/// with sources near 75 fps (ADR-036).
 #[must_use]
 pub fn repeat_slack_ns(interval_ns: i64, refresh_hz: f64) -> i64 {
     let refresh_ns = (1e9 / refresh_hz.max(1.0)) as i64;
-    interval_ns.max(refresh_ns * 3 / 2)
+    interval_ns.max(refresh_ns * 3 / 2).max(LATE_DELIVERY_NS)
 }
 
 #[cfg(test)]
