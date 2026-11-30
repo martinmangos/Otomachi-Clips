@@ -20,12 +20,13 @@ use crate::{EncoderChoice, EncoderSettings, MfVideoEncoder, codec_label, fault, 
 const NVIDIA: u32 = 0x10DE;
 
 /// NVENC preset (`P1`..`P7`) of a `quality_preset` name (ADR-030 section 4).
+/// The tuning follows the preset (`nvenc::encoder::tuning_for`: P1 = `LOW_LATENCY`).
 #[must_use]
 pub fn nvenc_preset_for(quality_preset: &str) -> u8 {
     match quality_preset {
-        "rendimiento" => 3,
+        "rendimiento" => 1,
         "alta" => 6,
-        _ => 5,
+        _ => 4,
     }
 }
 

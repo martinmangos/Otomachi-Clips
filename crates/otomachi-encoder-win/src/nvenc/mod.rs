@@ -12,7 +12,6 @@ pub mod sys;
 
 pub use api::{Api, Caps, CodecCaps, probe};
 pub use encoder::{NvencConfig, NvencEncoder};
-
 /// Frames kept in flight by the synchronous NVENC path (`OTOMACHI_NVENC_DEPTH`).
 pub(crate) fn depth() -> usize {
     std::env::var("OTOMACHI_NVENC_DEPTH")

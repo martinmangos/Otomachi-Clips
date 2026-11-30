@@ -124,7 +124,27 @@ fn config(codec: Codec, w: u32, h: u32, fps: u32) -> NvencConfig {
         bitrate_kbps: 16_000,
         gop_frames: fps,
         codec,
-        preset: 5,
+        // `OTOMACHI_TEST_PRESET` lets the ignored perf tests compare presets.
+        preset: std::env::var("OTOMACHI_TEST_PRESET")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4),
+    }
+}
+
+#[test]
+fn preset_and_tuning_follow_quality_preset() {
+    use super::encoder::tuning_for;
+    use super::sys::{NV_ENC_TUNING_INFO_HIGH_QUALITY, NV_ENC_TUNING_INFO_LOW_LATENCY};
+    for (name, preset, tuning) in [
+        ("rendimiento", 1, NV_ENC_TUNING_INFO_LOW_LATENCY),
+        ("equilibrado", 4, NV_ENC_TUNING_INFO_HIGH_QUALITY),
+        ("personalizado", 4, NV_ENC_TUNING_INFO_HIGH_QUALITY),
+        ("alta", 6, NV_ENC_TUNING_INFO_HIGH_QUALITY),
+    ] {
+        let p = crate::nvenc_preset_for(name);
+        assert_eq!(p, preset, "{name}");
+        assert_eq!(tuning_for(p), tuning, "{name}");
     }
 }
 

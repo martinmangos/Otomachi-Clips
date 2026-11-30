@@ -36,6 +36,17 @@ pub struct NvencConfig {
     pub preset: u8,
 }
 
+/// Tuning paired with a preset: P1 ("rendimiento") is the cheapest encode and
+/// uses `LOW_LATENCY`; every other preset keeps `HIGH_QUALITY` (ADR-030, 2026-11-30).
+#[must_use]
+pub const fn tuning_for(preset: u8) -> sys::NV_ENC_TUNING_INFO {
+    if preset <= 1 {
+        sys::NV_ENC_TUNING_INFO_LOW_LATENCY
+    } else {
+        sys::NV_ENC_TUNING_INFO_HIGH_QUALITY
+    }
+}
+
 /// A registered NV12 texture (kept alive so its pointer stays unique).
 struct Registered {
     texture: ID3D11Texture2D,
@@ -107,7 +118,7 @@ impl NvencEncoder {
         let h = session.h;
         let codec = codec_guid(cfg.codec);
         let preset_guid = sys::NV_ENC_PRESET_P_GUIDS[usize::from(cfg.preset.clamp(1, 7)) - 1];
-        let tuning = sys::NV_ENC_TUNING_INFO_HIGH_QUALITY;
+        let tuning = tuning_for(cfg.preset);
 
         // SAFETY: all-zero is valid for these plain C structs; every call below
         // gets a valid session and parameter blocks that outlive it.

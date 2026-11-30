@@ -94,6 +94,16 @@
   P5, `alta` P6, `personalizado` P5. Tuning `HIGH_QUALITY` (lo que hace OBS
   para grabar); `LOW_LATENCY` no aporta en replay. Multipass apagado al
   principio.
+  - **Nota 2026-11-30:** para reducir el impacto y los slots saltados a
+    1080p120, `rendimiento` pasa a P1 con tuning `LOW_LATENCY`;
+    `equilibrado`/`personalizado` a P4 (`HIGH_QUALITY`); `alta` sigue en P6
+    `HIGH_QUALITY`. El tuning sale del preset (`nvenc::encoder::tuning_for`) y
+    es el mismo en `nvEncGetEncodePresetConfigEx` y en
+    `NV_ENC_INITIALIZE_PARAMS`. CBR, sin B-frames ni lookahead, multipass
+    apagado y GOP = fps no cambian (el SDK los acepta con `LOW_LATENCY`).
+    Medido en RTX 3060 sin carga (`perf_latency_and_bitrate`, `OTOMACHI_TEST_PRESET`):
+    el tiempo de envío p50 es 0,2-0,35 ms en P5, P4 y P1 (dentro del ruido);
+    la diferencia solo se ve bajo carga de GPU.
 - Códecs por adaptador con `nvEncGetEncodeGUIDs` + `nvEncGetEncodeCaps`
   (ancho/alto máximos, `NV_ENC_CAPS_NUM_MAX_BFRAMES` irrelevante). AV1 solo si
   el GUID está.
