@@ -237,7 +237,9 @@ impl ReplayBuffer {
         self.head = (self.head + 1) % self.capacity;
 
         if let Some(prev) = old {
+            // Slot still held a packet (e.g. Age evicted nothing): it is replaced.
             self.total_bytes -= prev.data.len();
+            self.count -= 1;
         }
 
         // Track start time on first append
@@ -259,6 +261,7 @@ impl ReplayBuffer {
                 // oldest packet; `head - 1` is the newest and must be kept.
                 if let Some(packet) = self.buffer[self.head].take() {
                     self.total_bytes -= packet.data.len();
+                    self.count -= 1;
                 }
             }
             EvictionPolicy::Age(threshold) => {
@@ -270,6 +273,7 @@ impl ReplayBuffer {
                         if let Some(packet) = &self.buffer[i] {
                             if packet.timestamp < cutoff_ts {
                                 self.total_bytes -= packet.data.len();
+                                self.count -= 1;
                                 self.buffer[i] = None;
                             }
                         }
@@ -277,9 +281,6 @@ impl ReplayBuffer {
                 }
             }
         }
-
-        // Recount after eviction
-        self.count = self.buffer.iter().filter(|p| p.is_some()).count();
     }
 
     /// Get a packet by index (0-based, oldest first).
@@ -391,6 +392,31 @@ mod tests {
             vec![0x00; 100], // dummy data
             is_keyframe,
         )
+    }
+
+    #[test]
+    fn fifo_multiple_wraps_keeps_len_and_snapshot_coherent() {
+        let cap = 8;
+        let mut buf = ReplayBuffer::new(cap, EvictionPolicy::Fifo).unwrap();
+        assert!(buf.is_empty());
+        let total = cap as i64 * 5 + 3;
+        for pts in 0..total {
+            buf.append(make_packet(pts, 10, pts % 4 == 0)).unwrap();
+            assert_eq!(buf.len(), (pts as usize + 1).min(cap));
+            assert!(!buf.is_empty());
+            assert_eq!(buf.total_bytes(), buf.len() * 100);
+        }
+        assert_eq!(buf.get(0).unwrap().pts, total - cap as i64);
+        assert_eq!(buf.get(cap - 1).unwrap().pts, total - 1);
+        assert!(buf.get(cap).is_none());
+        let snap = buf
+            .snapshot(Timestamp::from_nanos(0), Timestamp::from_nanos(u64::MAX))
+            .unwrap();
+        assert_eq!(snap.packet_count, cap);
+        assert_eq!(snap.start_pts, total - cap as i64);
+        buf.clear();
+        assert!(buf.is_empty());
+        assert_eq!(buf.total_bytes(), 0);
     }
 
     #[test]
