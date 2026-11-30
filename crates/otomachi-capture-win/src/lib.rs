@@ -40,12 +40,15 @@ use windows::{
             Direct3D11::{
                 D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
-                D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-                ID3D11Texture2D,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
+                D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
+                ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
             },
-            Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1},
+            Dxgi::{
+                CreateDXGIFactory1, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIAdapter, IDXGIDevice,
+                IDXGIFactory1,
+            },
             Gdi::{
                 DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW,
                 GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
@@ -537,6 +540,10 @@ struct Session {
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
     staging: Option<Staging>,
+    /// Staging texture of the non-blocking readback (`request_gpu_readback`).
+    readback: Option<Staging>,
+    /// A `CopyResource` into `readback` is waiting to be collected.
+    readback_pending: bool,
     gpu_slot: Option<GpuSlot>,
     /// Set by `GraphicsCaptureItem.Closed` (the captured window went away).
     closed: Arc<AtomicBool>,
@@ -689,6 +696,94 @@ impl WgcCapture {
             .ok_or_else(|| cap_err("read_gpu_frame", "no GPU frame yet"))?;
         let (w, h, data, _) = Self::copy_texture(s, &texture, None)?;
         Ok((data, w, h))
+    }
+
+    /// Starts a non-blocking readback of the newest GPU frame: queues a GPU copy
+    /// into a staging texture and returns at once. Fetch it later with
+    /// [`Self::try_collect_gpu_readback`]. A request made while the previous one
+    /// is still uncollected is ignored.
+    ///
+    /// # Errors
+    /// When there is no GPU frame or the staging texture cannot be created.
+    pub fn request_gpu_readback(&mut self) -> Result<(), OtomachiError> {
+        let s = self
+            .session
+            .as_mut()
+            .ok_or_else(|| cap_err("request_gpu_readback", "capture not started"))?;
+        if s.readback_pending {
+            return Ok(());
+        }
+        let texture = s
+            .gpu_slot
+            .as_ref()
+            .map(|g| g.texture.clone())
+            .ok_or_else(|| cap_err("request_gpu_readback", "no GPU frame yet"))?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `desc` is a valid out-pointer.
+        unsafe { texture.GetDesc(&mut desc) };
+        Self::ensure_staging(&s.d3d_device, &mut s.readback, &desc)?;
+        if let Some(st) = &s.readback {
+            // SAFETY: both textures are valid and share size/format.
+            unsafe { s.context.CopyResource(&st.texture, &texture) };
+            s.readback_pending = true;
+        }
+        Ok(())
+    }
+
+    /// Collects the readback queued by [`Self::request_gpu_readback`] as tightly
+    /// packed BGRA, or `Ok(None)` when none is queued or the GPU has not
+    /// finished the copy yet (never waits; try again later).
+    ///
+    /// # Errors
+    /// When mapping fails for a reason other than the GPU still being busy; the
+    /// request is dropped.
+    pub fn try_collect_gpu_readback(
+        &mut self,
+    ) -> Result<Option<(Vec<u8>, u32, u32)>, OtomachiError> {
+        let Some(s) = self.session.as_mut() else {
+            return Ok(None);
+        };
+        if !s.readback_pending {
+            return Ok(None);
+        }
+        let Some(st) = s.readback.as_ref() else {
+            s.readback_pending = false;
+            return Ok(None);
+        };
+        let (w, h) = (st.width, st.height);
+        let (row, rows) = (w as usize * 4, h as usize);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: valid staging texture and out-pointer; DO_NOT_WAIT makes Map
+        // return DXGI_ERROR_WAS_STILL_DRAWING instead of blocking.
+        let mapped_ok = unsafe {
+            s.context.Map(
+                &st.texture,
+                0,
+                D3D11_MAP_READ,
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                Some(&mut mapped),
+            )
+        };
+        if let Err(e) = mapped_ok {
+            if e.code() == DXGI_ERROR_WAS_STILL_DRAWING {
+                return Ok(None);
+            }
+            s.readback_pending = false;
+            return Err(cap_err("Map(readback)", e));
+        }
+        s.readback_pending = false;
+        let mut data = vec![0u8; row * rows];
+        let pitch = mapped.RowPitch as usize;
+        // SAFETY: the mapped memory holds at least RowPitch * Height bytes; it is
+        // unmapped right after the copy.
+        let copied = unsafe {
+            let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * rows);
+            let r = copy_pitched_rows(src, pitch, row, rows, &mut data);
+            s.context.Unmap(&st.texture, 0);
+            r
+        };
+        copied?;
+        Ok(Some((data, w, h)))
     }
 
     /// Asks for about `fps` frames per second: frames that arrive sooner than
@@ -902,6 +997,8 @@ impl WgcCapture {
             session,
             pool_size,
             staging: None,
+            readback: None,
+            readback_pending: false,
             gpu_slot: None,
             closed,
             hwnd,
@@ -971,6 +1068,48 @@ impl WgcCapture {
         Ok((w, h))
     }
 
+    /// Makes `slot` a CPU-readable staging texture of `like`'s size and format;
+    /// it is only recreated when the size changes.
+    fn ensure_staging(
+        device: &ID3D11Device,
+        slot: &mut Option<Staging>,
+        like: &D3D11_TEXTURE2D_DESC,
+    ) -> Result<(), OtomachiError> {
+        let (w, h) = (like.Width, like.Height);
+        if slot
+            .as_ref()
+            .is_some_and(|st| st.width == w && st.height == h)
+        {
+            return Ok(());
+        }
+        let sd = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: like.Format,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut tex: Option<ID3D11Texture2D> = None;
+        // SAFETY: valid descriptor and out-pointer.
+        unsafe { device.CreateTexture2D(&sd, None, Some(&mut tex)) }
+            .map_err(|e| cap_err("CreateTexture2D(staging)", e))?;
+        let texture = tex.ok_or_else(|| cap_err("CreateTexture2D", "null texture"))?;
+        *slot = Some(Staging {
+            texture,
+            width: w,
+            height: h,
+        });
+        Ok(())
+    }
+
     /// Reads `texture` into a tightly packed BGRA buffer through the staging texture.
     fn copy_texture(
         s: &mut Session,
@@ -985,38 +1124,7 @@ impl WgcCapture {
             return Err(cap_err("frame", format!("empty texture {w}x{h}")));
         }
 
-        // The staging texture is only recreated when the size changes.
-        let recreate = s
-            .staging
-            .as_ref()
-            .is_none_or(|st| st.width != w || st.height != h);
-        if recreate {
-            let sd = D3D11_TEXTURE2D_DESC {
-                Width: w,
-                Height: h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: desc.Format,
-                SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut tex: Option<ID3D11Texture2D> = None;
-            // SAFETY: valid descriptor and out-pointer.
-            unsafe { s.d3d_device.CreateTexture2D(&sd, None, Some(&mut tex)) }
-                .map_err(|e| cap_err("CreateTexture2D(staging)", e))?;
-            let texture = tex.ok_or_else(|| cap_err("CreateTexture2D", "null texture"))?;
-            s.staging = Some(Staging {
-                texture,
-                width: w,
-                height: h,
-            });
-        }
+        Self::ensure_staging(&s.d3d_device, &mut s.staging, &desc)?;
         let staging = s
             .staging
             .as_ref()
@@ -1522,6 +1630,45 @@ mod tests {
                 unique as f64 / secs,
             );
         }
+        cap.stop().await.expect("stop");
+    }
+
+    #[tokio::test]
+    async fn gpu_readback_is_collected_without_blocking() {
+        if !WgcCapture::is_supported() {
+            eprintln!("SKIP: Windows Graphics Capture not supported");
+            return;
+        }
+        let monitors = enumerate_monitors().unwrap_or_default();
+        let Some(m) = monitors.first() else {
+            eprintln!("SKIP: no monitor (headless session)");
+            return;
+        };
+        let mut cap = WgcCapture::new(CaptureSource::Monitor {
+            id: m.id,
+            name: m.name.clone(),
+        });
+        cap.set_gpu_frames(true);
+        if let Err(e) = cap.start().await {
+            eprintln!("SKIP: capture could not start: {e}");
+            return;
+        }
+        if !matches!(cap.next_frame().await, Ok(Some(_))) {
+            eprintln!("SKIP: no frame delivered");
+            return;
+        }
+        assert!(cap.try_collect_gpu_readback().expect("idle").is_none());
+        cap.request_gpu_readback().expect("request");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (data, w, h) = loop {
+            if let Some(r) = cap.try_collect_gpu_readback().expect("collect") {
+                break r;
+            }
+            assert!(Instant::now() < deadline, "readback never completed");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(data.len(), w as usize * h as usize * 4);
+        assert!(cap.try_collect_gpu_readback().expect("drained").is_none());
         cap.stop().await.expect("stop");
     }
 

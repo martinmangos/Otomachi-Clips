@@ -1907,22 +1907,29 @@ mod win {
                     continue;
                 };
 
-                // Thumbnail source: one frame every 2 s (a GPU readback on the GPU path).
-                if last_thumb.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-                    last_thumb = Some(Instant::now());
-                    let thumb = if capture.gpu_frames() {
-                        capture
-                            .read_gpu_frame()
-                            .ok()
-                            .and_then(|(d, w, h)| crate::thumbnail::downscale_bgra(&d, w, h))
-                    } else {
-                        crate::thumbnail::downscale_bgra(&h.frame.data, h.width, h.height)
-                    };
-                    if let Some(t) = thumb
-                        && !send(tx, PipelineEvent::Thumbnail(t), stop)
-                    {
-                        return Ok(());
+                // Thumbnail source: one frame every 2 s. On the GPU path the
+                // readback is queued here and collected without waiting on a
+                // later iteration, so the GPU never stalls this thread.
+                let thumb_due = last_thumb.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                let mut thumb = None;
+                if capture.gpu_frames() {
+                    thumb = capture
+                        .try_collect_gpu_readback()
+                        .ok()
+                        .flatten()
+                        .and_then(|(d, w, h)| crate::thumbnail::downscale_bgra(&d, w, h));
+                    if thumb_due {
+                        last_thumb = Some(Instant::now());
+                        let _ = capture.request_gpu_readback();
                     }
+                } else if thumb_due {
+                    last_thumb = Some(Instant::now());
+                    thumb = crate::thumbnail::downscale_bgra(&h.frame.data, h.width, h.height);
+                }
+                if let Some(t) = thumb
+                    && !send(tx, PipelineEvent::Thumbnail(t), stop)
+                {
+                    return Ok(());
                 }
 
                 let started = Instant::now();
