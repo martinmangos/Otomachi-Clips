@@ -20,6 +20,14 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Intervalo de entrega de 13,9 ms (ADR-048)
+
+- Se probó pedir cuadros a Windows cada 13,9 ms para repartirlos mejor con juegos rápidos. **Descartado; la app no cambia.**
+- Con un juego a 60 fps o menos perdía cuadros: con la Intel saturada, las 12 grabaciones (0,4–23 %); la app perdió 1 cuadro en las otras 12. Sin saturar, hasta un 12 %.
+- Con juegos rápidos mejoraba en unos casos y empeoraba en otros, según el reloj de composición.
+- La simulación sobre capturas de la sonda no predijo la pérdida: sirve para proponer, no para aprobar.
+- **Pendiente:** la regularidad con fuentes rápidas.
+
 ## 2026-11-29 — Cuadros que llegan tarde (ADR-047)
 
 - Los 165 Hz de composición se pueden provocar (pantalla principal por debajo de 180 Hz) y **no causaban** las pérdidas: 0 de 8.704.

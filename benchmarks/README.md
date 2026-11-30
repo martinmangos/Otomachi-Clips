@@ -144,7 +144,7 @@ Con OBS, añade `--desktop-audio` a su orden. Compara tandas entre sí y con la 
 
 Las etapas no suman necesariamente el total: comparten memoria y energía.
 
-`scenarios/delivery.toml` graba con un `MinUpdateInterval` fijo, `Wide` (15 ms) o `Dense` (1 ms), en vez del adaptativo (`OTOMACHI_BENCH_DELIVERY_US`, solo mientras el banco mide). Lo que Windows puede entregar depende de a cuántos Hz compone en ese momento; `probe --min-interval-us` lo mide.
+`scenarios/delivery.toml` graba con un `MinUpdateInterval` fijo, `Wide` (15 ms), `Mid` (13,9 ms; descartado en [ADR-048](../docs/adr/048-delivery-interval-and-regularity.md)) o `Dense` (1 ms), en vez del adaptativo (`OTOMACHI_BENCH_DELIVERY_US`, solo mientras el banco mide). Lo que Windows puede entregar depende de a cuántos Hz compone en ese momento; `probe --min-interval-us` lo mide.
 
 ## Grabar con otra GPU
 
