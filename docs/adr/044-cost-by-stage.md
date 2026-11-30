@@ -2,7 +2,7 @@
 
 - **Fecha:** 2026-11-29
 - **Estado:** Medido en una laptop (Intel UHD, la GPU de la carga y de la app).
-- **Relación:** explica el coste que quedó en [ADR-038](038-no-copy-of-captured-frames.md) y [ADR-043](043-presentmon-and-saturated-cost.md).
+- **Relación:** explica el coste que quedó en [ADR-038](038-keep-captured-frames.md) y [ADR-043](043-presentmon-and-saturated-cost.md).
 
 ## Método
 

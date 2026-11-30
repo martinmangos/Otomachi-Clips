@@ -45,7 +45,13 @@ La sonda captura **sin el motor** y dice qué cuadro de la carga trae cada entre
 target\release\otomachi-bench.exe probe OtomachiProbe --spawn 1280x720@60 --seconds 30 --out benchmarks\results\sonda
 ```
 
-Añade `--monitor` para capturar la pantalla (la carga debe estar arriba a la izquierda de la principal) y `--no-cursor` para no capturar el cursor. Escribe `<out>.csv`, `<out>.json` (repetidos, perdidos, huecos de más de 50 ms) y `<out>.frames.csv` (cada `Present` de la carga).
+Añade `--monitor` para capturar la pantalla (la carga debe estar arriba a la izquierda de la principal) y `--no-cursor` para no capturar el cursor. Escribe `<out>.csv`, `<out>.json` (repetidos, perdidos, huecos de más de 50 ms) y `<out>.frames.csv` (cada `Present` de la carga). `--stall-ms n` deja de recoger entregas `n` ms cada 2 s, y `--adapter high-performance` dibuja la carga en la otra GPU.
+
+`hazard` comprueba que Windows no reescriba un cuadro devuelto mientras la GPU aún tiene que leerlo, algo de lo que depende la ruta sin copia ([ADR-046](../docs/adr/046-a-clip-with-a-frame-out-of-order.md)). Abre una ventana unos 20 s y sale con código 1 si alguna lectura vio otra imagen. Conviene repetirlo en cada equipo o controlador distinto. `--via convert|copy|unsent` elige cómo lee; también admite `--adapter`, `--pool n` y `--trials n`:
+
+```powershell
+target\release\otomachi-bench.exe hazard --trials 60
+```
 
 El cursor de las pruebas se mueve solo y **mueve tu ratón de verdad**; al acabar lo devuelve a su sitio. Patrones `still`, `circle` y `sweep`; centro, radio y segundos:
 
@@ -173,7 +179,7 @@ Para tandas largas o de máxima carga. No necesita administrador ni cambia nada:
 
 ## Resultados
 
-Cada ejecución escribe en su carpeta (`target\bench\<fecha>-<perfil>` con `bench.ps1`) `results.json` (datos completos: equipo, commit, escenario, cada prueba) y `report.md` (tablas), y los actualiza tras cada prueba. Los clips se borran tras validarlos; `--keep-clips` los conserva. No se versionan resultados ni clips: `benchmarks/results/` está en `.gitignore` (los resultados llevan rutas locales).
+Cada ejecución escribe en su carpeta (`target\bench\<fecha>-<perfil>` con `bench.ps1`) `results.json` (datos completos: equipo, commit, escenario, cada prueba) y `report.md` (tablas), y los actualiza tras cada prueba. Los clips que pasan la validación se borran; los que fallan se quedan, como evidencia, y `--keep-clips` los conserva todos. No se versionan resultados ni clips: `benchmarks/results/` está en `.gitignore` (los resultados llevan rutas locales).
 
 Código de salida: 0 correcto; 1 falló alguna prueba o clip; 2 no se pudo ejecutar.
 

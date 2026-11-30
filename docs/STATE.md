@@ -20,6 +20,12 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Un clip con un cuadro fuera de orden (ADR-046)
+
+- 1 clip de 1.183 (en una ruta de prueba, no en la de la app). **No se reprodujo; causa sin establecer.**
+- En este equipo no se observó que Windows reescriba un cuadro devuelto antes de que la GPU lo lea (275 lecturas forzadas) ni que entregue imágenes desordenadas (43.163 entregas con parones). `otomachi-bench hazard` repite lo primero en otros equipos.
+- El banco conserva ahora los clips que fallan la validación.
+
 ## 2026-11-29 — Grabar con la otra GPU (ADR-045)
 
 - Con la carga en la Intel saturada, las dos rutas hacia la NVIDIA rinden peor que la de la app (136,5 fps): todo en la NVIDIA 128,1 fps y 1 % low de 111 a 65; solo codificar allí 128,1 fps y 1 % low 102. Codificar fuera quita el frenazo de la carga, pero mover los cuadros cuesta más. **La app no cambia.**

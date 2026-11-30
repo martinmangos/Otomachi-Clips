@@ -60,7 +60,7 @@ Repetirla necesita refrigerar mejor el equipo o esperar entre pruebas a que la G
 
 Uno de los 10 clips de la tanda incompleta (`Split`, repetición 1, el guardado al final) mostró cuatro veces el cuadro 2619, luego el 2626 y después el 2625. **La causa no está establecida.** Los otros 9 y los 36 de la carga en la Intel salieron en orden.
 
-Hipótesis por comprobar: con la ruta sin copia de [ADR-038](038-no-copy-of-captured-frames.md), el cuadro vuelve a Windows cuando llegan dos más nuevos, aunque su conversión pueda seguir en cola; tras un parón, una conversión tardía leería una imagen posterior. La cola de lectura de `Split` entrega en el orden en que recibe. Si la hipótesis es cierta, también afectaría a la app, así que entra en la investigación de parones.
+Se investigó en [ADR-046](046-a-clip-with-a-frame-out-of-order.md): no se reprodujo, y la hipótesis principal (que el cuadro se devolviera a Windows antes de que la GPU lo leyera) no se observó.
 
 ## Decisión
 

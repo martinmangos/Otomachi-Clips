@@ -2,7 +2,7 @@
 
 - **Fecha:** 2026-11-29
 - **Estado:** Aplicado (herramientas). Medido en una laptop.
-- **Relación:** amplía el banco de [ADR-035](035-benchmark-harness-and-frame-pacing.md); mide de nuevo [ADR-038](038-no-copy-of-captured-frames.md) y corrige una conclusión de [ADR-039](039-comparison-with-obs.md).
+- **Relación:** amplía el banco de [ADR-035](035-benchmark-harness-and-frame-pacing.md); mide de nuevo [ADR-038](038-keep-captured-frames.md) y corrige una conclusión de [ADR-039](039-comparison-with-obs.md).
 
 ## Contexto
 
