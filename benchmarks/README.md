@@ -66,12 +66,19 @@ target\release\otomachi-bench.exe cursor circle 640 400 200 330
 | `smoke.toml`, `quick.toml` | Coste sobre la carga (perfiles de `bench.ps1`). |
 | `cursor-window.toml`, `cursor-screen.toml` | Cuadros repetidos con el cursor sobre la captura: ventana y pantalla completa. Lanza a la vez `cursor circle` (centro 640 400 radio 200, o 1280 720 radio 300). |
 | `cadences.toml` | Fuentes de 30 a 180 fps y sin límite, grabadas a 60. |
+| `late-frames.toml` | Carga a 60 fps que satura la GPU integrada: sus cuadros llegan tarde a la captura ([ADR-047](../docs/adr/047-late-frames.md)). Con `--env OTOMACHI_METRICS_TRACE=1` guarda cada decisión del ritmo. |
 | `profiles.toml` | Cargas parecidas a juegos con fases que cambian, sin y con la app ([ADR-037](../docs/adr/037-game-like-loads.md)). Unos 30 min; carga mucho la GPU y la CPU. |
 | `cost.toml` | Cuánto le quita grabar a la carga con la GPU integrada al límite. Para atribuirlo, cambia una cosa cada vez en una copia (`engine.fps`, `engine.resolution`) o con `--env`. |
 
 Las fases de `profiles.toml` están en `timelines/`; cada una tiene sus parámetros comentados al principio del archivo. El informe añade por fase fps, p99, GPU, CPU, memoria de video, uso de cada motor de GPU y los cuadros repetidos del clip frente a 1 − fps/60. Ese valor es una cota baja: con fps que oscilan alrededor de 60 la obligada es mayor.
 
 Se ejecutan con `target\release\otomachi-bench.exe run benchmarks\scenarios\<nombre>.toml --out <carpeta>`. Con `engine.monitor = true` se graba la pantalla; la carga debe cubrirla (`width = 0`, `height = 0`) para que los clips solo contengan la carga. El replay no puede pasar de 60 s (ADR-027). Cada prueba guarda además el `frames.csv` de la carga.
+
+El ritmo con que Windows compone la captura depende de las pantallas ([ADR-047](../docs/adr/047-late-frames.md)). `tools/profiling/Invoke-AtRefreshRate.ps1` ejecuta algo con la pantalla principal a otra frecuencia: solo modos que admite, sin guardarlos en Windows, y restaura la original aunque el proceso se corte. La pantalla se apaga un instante en cada cambio.
+
+```powershell
+.\tools\profiling\Invoke-AtRefreshRate.ps1 -Hz 165 -Command { target\release\otomachi-bench.exe run benchmarks\scenarios\late-frames.toml --out <carpeta> }
+```
 
 ## Comparar con OBS u otra grabadora
 

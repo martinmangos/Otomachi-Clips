@@ -20,6 +20,13 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Cuadros que llegan tarde (ADR-047)
+
+- Los 165 Hz de composición se pueden provocar (pantalla principal por debajo de 180 Hz) y **no causaban** las pérdidas: 0 de 8.704.
+- Con la GPU saturada, un cuadro podía llegar tras repetir el turno y descartarse. Ahora no se repite antes de 33 ms. En grabaciones, 3 pérdidas antes y 0 después: **muy pocas para demostrarlo**; sin coste observado.
+- Cadencias a 60 fps y grabación a 120: sin diferencias atribuibles al cambio.
+- **Pendiente:** regularidad con fuentes rápidas y, grabando a 120 con una fuente de 180, 8–10 % de repetidos cuando quedan ≈120 entregas por segundo (ya ocurría antes).
+
 ## 2026-11-29 — Un clip con un cuadro fuera de orden (ADR-046)
 
 - 1 clip de 1.183 (en una ruta de prueba, no en la de la app). **No se reprodujo; causa sin establecer.**

@@ -40,6 +40,8 @@ Anterior = `86750b2`. Todos los clips se decodificaron; ninguno tuvo cuadros ile
 
 ## Pendiente: cuadros que faltaron en una tanda
 
+*Seguimiento en [ADR-047](047-late-frames.md): los 165 Hz se lograron provocar y no eran la causa; se encontró otra forma de perder cuadros con la misma huella.*
+
 En la primera tanda saturada, en 3 de 5 parejas la versión nueva dejó fuera hasta 15 cuadros de la carga por clip (0,6 % en total; la anterior 0,05 %). El clip repetía **el cuadro anterior**: esos cuadros no llegaron a codificarse, no se corrompieron. Aun así, en esa tanda la nueva repitió menos en total (12,9 % frente a 15,6 %) porque la carga iba más rápida.
 
 Esa tanda se midió con la composición de Windows a 165 Hz (ADR-036). Repetida a 180 Hz, no faltó ningún cuadro en 10 clips, tampoco con una reserva de 8. No se logró provocar los 165 Hz (animación en la pantalla integrada, ventana Direct3D allí o el cursor allí), así que la causa sigue sin confirmar. Si reaparece: comparar reservas de 6 y 8 en esa misma situación.
