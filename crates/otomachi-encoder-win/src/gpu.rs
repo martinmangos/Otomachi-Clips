@@ -50,9 +50,16 @@ struct Processor {
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     views: Vec<ID3D11VideoProcessorOutputView>,
+    /// Input views by source texture. The texture clone keeps its pointer
+    /// from being reused by another resource while cached. Dropped with the
+    /// processor (views belong to its enumerator).
+    in_views: Vec<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
     in_w: u32,
     in_h: u32,
 }
+
+/// Capture rings are a handful of textures; beyond this the oldest goes.
+const MAX_INPUT_VIEWS: usize = 8;
 
 pub(crate) struct GpuConverter {
     video_device: ID3D11VideoDevice,
@@ -252,6 +259,7 @@ impl GpuConverter {
                 enumerator,
                 processor,
                 views,
+                in_views: Vec::new(),
                 in_w,
                 in_h,
             });
@@ -286,7 +294,7 @@ impl GpuConverter {
         self.ensure_processor(desc.Width, desc.Height)?;
         let slot = self.next;
         self.next = (self.next + 1) % self.textures.len();
-        let Some(p) = self.proc.as_ref() else {
+        let Some(p) = self.proc.as_mut() else {
             return Err(OtomachiError::Encoding("GPU path: no processor".into()));
         };
         let crop = RECT {
@@ -309,10 +317,24 @@ impl GpuConverter {
         // SAFETY: valid COM objects and descriptors; the stream's view is
         // released exactly once below (ManuallyDrop in the FFI struct).
         unsafe {
-            let mut view: Option<ID3D11VideoProcessorInputView> = None;
-            self.video_device
-                .CreateVideoProcessorInputView(src, &p.enumerator, &in_desc, Some(&mut view))
-                .map_err(|e| gpu_err("CreateVideoProcessorInputView", &e))?;
+            let view = match p.in_views.iter().find(|(t, _)| t.as_raw() == src.as_raw()) {
+                Some((_, v)) => v.clone(),
+                None => {
+                    let mut v: Option<ID3D11VideoProcessorInputView> = None;
+                    self.video_device
+                        .CreateVideoProcessorInputView(src, &p.enumerator, &in_desc, Some(&mut v))
+                        .map_err(|e| gpu_err("CreateVideoProcessorInputView", &e))?;
+                    let v = v.ok_or_else(|| {
+                        OtomachiError::Encoding("GPU path: null input view".into())
+                    })?;
+                    if p.in_views.len() >= MAX_INPUT_VIEWS {
+                        p.in_views.remove(0);
+                    }
+                    p.in_views.push((src.clone(), v.clone()));
+                    v
+                }
+            };
+            let view = Some(view);
             self.video_ctx.VideoProcessorSetStreamSourceRect(
                 &p.processor,
                 0,
@@ -794,6 +816,33 @@ mod tests {
             };
             assert_close(&packed, &expected, size, 4);
         }
+    }
+
+    #[test]
+    fn input_views_are_cached_per_texture() {
+        let size = 64;
+        let Some((dev, _ctx)) = device() else {
+            eprintln!("SKIP: no D3D11 device");
+            return;
+        };
+        let bgra = quadrants(size);
+        let (Some(a), Some(b)) = (
+            bgra_texture(&dev, &bgra, size, size),
+            bgra_texture(&dev, &bgra, size, size),
+        ) else {
+            eprintln!("SKIP: cannot upload the BGRA texture");
+            return;
+        };
+        let Ok(mut conv) = GpuConverter::new(&dev, size as u32, size as u32, POOL_SIZE) else {
+            eprintln!("SKIP: no D3D11 video processor");
+            return;
+        };
+        let cached = |c: &GpuConverter| c.proc.as_ref().map_or(0, |p| p.in_views.len());
+        for i in 0..10 {
+            let t = if i % 2 == 0 { &a } else { &b };
+            conv.convert(t, size as u32, size as u32).expect("convert");
+        }
+        assert_eq!(cached(&conv), 2);
     }
 
     #[test]
