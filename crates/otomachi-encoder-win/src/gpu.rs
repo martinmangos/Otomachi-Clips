@@ -18,7 +18,7 @@ use windows::core::Interface;
 
 use converter::GpuConverter;
 use pool::SlotPool;
-pub(crate) use readback::Readback;
+pub use readback::{ReadFrame, Readback};
 
 /// NV12 textures in the pool. Must exceed the samples an asynchronous MFT can
 /// hold at once; when none is free the encoder waits for one to come back.

@@ -66,11 +66,13 @@ fn parse_probe(args: &[String]) -> Result<ProbeArgs, String> {
             cursor: true,
             min_interval: 10_000,
             monitor: false,
+            stall: Duration::ZERO,
         },
         spawn: None,
         iterations: 100,
         frame_log: None,
     };
+    let mut adapter = None;
     let mut rest = args[1..].iter();
     while let Some(name) = rest.next() {
         match name.as_str() {
@@ -85,6 +87,10 @@ fn parse_probe(args: &[String]) -> Result<ProbeArgs, String> {
                     "--out" => parsed.options.out = value.into(),
                     "--frame-log" => parsed.frame_log = Some(value.into()),
                     "--spawn" => parsed.spawn = Some(load(value)?),
+                    "--adapter" => adapter = Some(value.clone()),
+                    "--stall-ms" => {
+                        parsed.options.stall = Duration::from_millis(number()?.unsigned_abs());
+                    }
                     "--iterations" => {
                         parsed.iterations = u32::try_from(number()?).map_err(|e| e.to_string())?;
                     }
@@ -92,6 +98,9 @@ fn parse_probe(args: &[String]) -> Result<ProbeArgs, String> {
                 }
             }
         }
+    }
+    if let (Some(spawned), Some(adapter)) = (parsed.spawn.as_mut(), adapter) {
+        spawned.adapter = adapter;
     }
     Ok(parsed)
 }
@@ -150,6 +159,81 @@ pub fn probe(args: &[String]) -> Result<bool, String> {
     std::fs::write(options.out.with_extension("json"), &json).map_err(|e| e.to_string())?;
     println!("{json}");
     Ok(!deliveries.is_empty())
+}
+
+/// `hazard [--trials n] [--pool n] [--via copy|convert|unsent]
+/// [--spawn WIDTHxHEIGHT@FPS] [--adapter minimum-power|high-performance]`:
+/// whether Windows waits
+/// for queued GPU work before reusing a frame it got back (ADR-046). `false`
+/// when some read saw a later picture than the one handed over.
+pub fn hazard(args: &[String]) -> Result<bool, String> {
+    let title = format!("OtomachiHazard-{}", std::process::id());
+    let mut parsed = parse_probe(std::slice::from_ref(&title))?;
+    let (mut trials, mut pool) = (40, crate::hazard::ENGINE_POOL_SIZE);
+    let mut via = crate::hazard::Via::Convert;
+    let mut wanted = load("1280x720@120")?;
+    let mut rest = args.iter();
+    while let Some(name) = rest.next() {
+        let value = rest.next().ok_or_else(|| format!("{name} needs a value"))?;
+        match name.as_str() {
+            "--trials" => trials = value.parse().map_err(|_| "bad --trials")?,
+            "--spawn" => wanted = load(value)?,
+            "--adapter" => wanted.adapter.clone_from(value),
+            "--via" => {
+                via = match value.as_str() {
+                    "copy" => crate::hazard::Via::Copy,
+                    "convert" => crate::hazard::Via::Convert,
+                    "unsent" => crate::hazard::Via::Unsent,
+                    _ => return Err("--via takes copy, convert or unsent".into()),
+                };
+            }
+            "--pool" => pool = value.parse().map_err(|_| "bad --pool")?,
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    parsed.options.seconds = 60;
+    parsed.iterations = 20;
+    let job = Job::new().map_err(|e| e.to_string())?;
+    let log = std::env::temp_dir().join(format!("{title}.frames.csv"));
+    let workload = spawn(&parsed, &wanted, &job, &log)?;
+    let readings = crate::hazard::run(&title, trials, pool, via);
+    workload.finish()?;
+    let _ = std::fs::remove_file(&log);
+    let readings = readings?;
+    let mut changed_after_give_back = 0;
+    for give_back in [true, false] {
+        let of: Vec<_> = readings.iter().filter(|(g, _)| *g == give_back).collect();
+        let later: Vec<i64> = of
+            .iter()
+            .map(|(_, r)| i64::from(r.read) - i64::from(r.handed_over))
+            .filter(|d| *d != 0)
+            .collect();
+        let seen: Vec<_> = of.iter().map(|(_, r)| r.deliveries).collect();
+        let held: u32 = seen.iter().map(|d| d.held).sum();
+        let last = seen.iter().map(|d| d.last_held_ms).max().unwrap_or(0);
+        let reused = seen.iter().filter(|d| d.reused_while_held).count();
+        let out_of_order: u32 = seen.iter().map(|d| d.out_of_order).sum();
+        let own = seen.iter().filter(|d| d.reused_out_of_order).count();
+        println!(
+            "{}: {} reads, {} saw another picture (frames later: {:?}); \
+             {:.1} deliveries while each read was held back (latest at {last} ms); \
+             its buffer was delivered again during {reused}; {out_of_order} deliveries \
+             stamped older than an earlier one ({own} on that buffer)",
+            if give_back {
+                "frame given back before the read ran"
+            } else {
+                "frame held until the read ran (control)"
+            },
+            of.len(),
+            later.len(),
+            later,
+            f64::from(held) / of.len().max(1) as f64,
+        );
+        if give_back {
+            changed_after_give_back = later.len();
+        }
+    }
+    Ok(!readings.is_empty() && changed_after_give_back == 0)
 }
 
 /// `cursor <still|circle|sweep> <x> <y> <radius> <seconds>`

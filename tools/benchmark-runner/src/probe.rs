@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use otomachi_gpu_workload::frame_log::now_ticks;
 use otomachi_gpu_workload::marker;
@@ -47,7 +47,13 @@ pub struct Options {
     pub min_interval: i64,
     /// Capture the whole monitor; the window must be at its top left corner.
     pub monitor: bool,
+    /// Every [`STALL_EVERY`], take no delivery for this long, as a busy
+    /// consumer would: the pool fills up. Zero: never.
+    pub stall: Duration,
 }
+
+/// How often [`Options::stall`] happens.
+const STALL_EVERY: Duration = Duration::from_secs(2);
 
 /// One delivery of Windows.
 #[derive(Debug, Clone, Copy)]
@@ -64,19 +70,15 @@ pub struct Delivery {
 
 /// What the frame handler reads with.
 struct Reader {
-    context: ID3D11DeviceContext,
-    /// One row of the picture, through the middle of the marker strip.
-    row: ID3D11Texture2D,
-    width: u32,
-    row_y: u32,
+    row: MarkerRow,
     deliveries: Vec<Delivery>,
 }
 
-fn text(context: &str, e: impl std::fmt::Display) -> String {
+pub fn text(context: &str, e: impl std::fmt::Display) -> String {
     format!("{context}: {e}")
 }
 
-fn find_window(title: &str) -> Result<(HWND, u32, u32), String> {
+pub fn find_window(title: &str) -> Result<(HWND, u32, u32), String> {
     let title = HSTRING::from(title);
     // SAFETY: a NUL-terminated title; no class filter.
     let hwnd =
@@ -88,7 +90,7 @@ fn find_window(title: &str) -> Result<(HWND, u32, u32), String> {
     Ok((hwnd, size.0, size.1))
 }
 
-fn create_item(hwnd: HWND, monitor: bool) -> Result<GraphicsCaptureItem, String> {
+pub fn create_item(hwnd: HWND, monitor: bool) -> Result<GraphicsCaptureItem, String> {
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
         .map_err(|e| text("capture item factory", e))?;
     if monitor {
@@ -102,7 +104,7 @@ fn create_item(hwnd: HWND, monitor: bool) -> Result<GraphicsCaptureItem, String>
     }
 }
 
-fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice), String> {
+pub fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice), String> {
     let (mut device, mut context) = (None, None);
     // SAFETY: default adapter and valid out-pointers.
     unsafe {
@@ -124,12 +126,17 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice
     let threads: ID3D11Multithread = context.cast().map_err(|e| text("multithread", e))?;
     // SAFETY: plain setting on a live context.
     let _ = unsafe { threads.SetMultithreadProtected(true) };
+    let winrt = winrt_device(&device)?;
+    Ok((device, context, winrt))
+}
+
+/// `device` as the capture's frame pool takes it.
+pub fn winrt_device(device: &ID3D11Device) -> Result<IDirect3DDevice, String> {
     let dxgi: IDXGIDevice = device.cast().map_err(|e| text("IDXGIDevice", e))?;
     // SAFETY: a live DXGI device.
-    let winrt = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
+    unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
         .and_then(|i| i.cast())
-        .map_err(|e| text("WinRT device", e))?;
-    Ok((device, context, winrt))
+        .map_err(|e| text("WinRT device", e))
 }
 
 fn row_texture(device: &ID3D11Device, width: u32) -> Result<ID3D11Texture2D, String> {
@@ -155,12 +162,33 @@ fn row_texture(device: &ID3D11Device, width: u32) -> Result<ID3D11Texture2D, Str
     texture.ok_or_else(|| "no staging row".into())
 }
 
-impl Reader {
-    /// Copies the marker row of `frame` and reads the frame number in it.
-    fn read_marker(&self, frame: &Direct3D11CaptureFrame) -> windows::core::Result<Option<u32>> {
-        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-        // SAFETY: a capture surface is a 2D texture.
-        let source: ID3D11Texture2D = unsafe { access.GetInterface() }?;
+/// One row of the picture, through the middle of the marker strip, copied
+/// where the CPU can read the frame number in it.
+pub struct MarkerRow {
+    context: ID3D11DeviceContext,
+    staging: ID3D11Texture2D,
+    width: u32,
+    row_y: u32,
+}
+
+impl MarkerRow {
+    pub fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            context: context.clone(),
+            staging: row_texture(device, width)?,
+            width,
+            row_y: (f64::from(height) * marker::HEIGHT_FRACTION / 2.0) as u32,
+        })
+    }
+
+    /// Queues the copy of `frame`'s marker row on the GPU.
+    pub fn queue(&self, frame: &Direct3D11CaptureFrame) -> Result<(), String> {
+        let source = surface_texture(frame).map_err(|e| text("frame surface", e))?;
         let area = D3D11_BOX {
             left: 0,
             top: self.row_y,
@@ -172,14 +200,26 @@ impl Reader {
         // SAFETY: the box is inside both textures, of the same format.
         unsafe {
             self.context
-                .CopySubresourceRegion(&self.row, 0, 0, 0, 0, &source, 0, Some(&area));
+                .CopySubresourceRegion(&self.staging, 0, 0, 0, 0, &source, 0, Some(&area));
         }
+        Ok(())
+    }
+
+    /// Sends the queued work to the GPU.
+    pub fn flush(&self) {
+        // SAFETY: flushing a live context has no preconditions.
+        unsafe { self.context.Flush() };
+    }
+
+    /// The frame number in the copied row, waiting for the GPU to copy it.
+    pub fn read(&self) -> Result<Option<u32>, String> {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: a staging texture with CPU read access.
         unsafe {
             self.context
-                .Map(&self.row, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-        }?;
+                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|e| text("map marker row", e))?;
         let luma = std::array::from_fn(|cell| {
             let x = marker::cell_centre(cell, self.width as usize);
             // SAFETY: `x` is inside the mapped row of `width` BGRA pixels.
@@ -189,14 +229,28 @@ impl Reader {
             ((u32::from(r) * 54 + u32::from(g) * 183 + u32::from(b) * 19) >> 8) as u8
         });
         // SAFETY: mapped above.
-        unsafe { self.context.Unmap(&self.row, 0) };
+        unsafe { self.context.Unmap(&self.staging, 0) };
         Ok(marker::decode(&luma))
+    }
+}
+
+pub fn surface_texture(frame: &Direct3D11CaptureFrame) -> windows::core::Result<ID3D11Texture2D> {
+    let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+    // SAFETY: a capture surface is a 2D texture.
+    unsafe { access.GetInterface() }
+}
+
+impl Reader {
+    /// Copies the marker row of `frame` and reads the frame number in it.
+    fn read_marker(&self, frame: &Direct3D11CaptureFrame) -> Option<u32> {
+        self.row.queue(frame).ok()?;
+        self.row.read().ok().flatten()
     }
 
     fn take(&mut self, frame: &Direct3D11CaptureFrame) {
         let arrival = now_ticks();
         let stamp = frame.SystemRelativeTime().map_or(0, |t| t.Duration);
-        let number = self.read_marker(frame).ok().flatten();
+        let number = self.read_marker(frame);
         self.deliveries.push(Delivery {
             stamp,
             arrival,
@@ -266,13 +320,11 @@ pub fn capture(options: &Options) -> Result<Vec<Delivery>, String> {
         .map_err(|e| text("capture session", e))?;
     configure(&session, options)?;
     let reader = Arc::new(Mutex::new(Reader {
-        context,
-        row: row_texture(&device, width)?,
-        width,
-        row_y: (f64::from(height) * marker::HEIGHT_FRACTION / 2.0) as u32,
+        row: MarkerRow::new(&device, &context, width, height)?,
         deliveries: Vec::with_capacity(1 << 16),
     }));
     let shared = Arc::clone(&reader);
+    let (stall, next_stall) = (options.stall, Mutex::new(Instant::now() + STALL_EVERY));
     let handler =
         TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pool, _| {
             let Some(pool) = pool.as_ref() else {
@@ -281,6 +333,13 @@ pub fn capture(options: &Options) -> Result<Vec<Delivery>, String> {
             let Ok(mut reader) = shared.lock() else {
                 return Ok(());
             };
+            if !stall.is_zero()
+                && let Ok(mut due) = next_stall.lock()
+                && Instant::now() >= *due
+            {
+                std::thread::sleep(stall);
+                *due = Instant::now() + STALL_EVERY;
+            }
             while let Ok(frame) = pool.TryGetNextFrame() {
                 reader.take(&frame);
                 let _ = frame.Close();

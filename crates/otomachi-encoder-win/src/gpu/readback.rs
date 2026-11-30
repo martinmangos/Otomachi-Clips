@@ -27,7 +27,9 @@ struct Queued {
     duration: Duration,
 }
 
-pub(crate) struct Readback {
+/// Frames converted as the encoder converts them, read back to the CPU. The
+/// benchmark also uses it to see what a conversion read.
+pub struct Readback {
     converter: GpuConverter,
     context: ID3D11DeviceContext,
     staging: Vec<ID3D11Texture2D>,
@@ -40,10 +42,13 @@ pub(crate) struct Readback {
 }
 
 /// A packed NV12 frame ready to encode.
-pub(crate) struct ReadFrame<'a> {
-    pub(crate) nv12: &'a [u8],
-    pub(crate) pts_ns: i64,
-    pub(crate) duration: Duration,
+pub struct ReadFrame<'a> {
+    /// Luma rows, then interleaved chroma rows, without padding.
+    pub nv12: &'a [u8],
+    /// The time given with the frame.
+    pub pts_ns: i64,
+    /// The duration given with the frame.
+    pub duration: Duration,
 }
 
 fn staging_texture(
@@ -84,11 +89,10 @@ fn pack_nv12(mapped: &[u8], pitch: usize, width: usize, height: usize, out: &mut
 
 impl Readback {
     /// A converter and staging ring on `device` for `width`x`height` frames.
-    pub(crate) fn new(
-        device: &ID3D11Device,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, OtomachiError> {
+    ///
+    /// # Errors
+    /// When the device cannot convert or the staging textures cannot be made.
+    pub fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self, OtomachiError> {
         // SAFETY: plain query of the immediate context of a valid device.
         let context = unsafe { device.GetImmediateContext() }
             .map_err(|e| gpu_err("GetImmediateContext", &e))?;
@@ -108,7 +112,10 @@ impl Readback {
 
     /// Converts the `crop_w`x`crop_h` region of `src` and queues its copy to
     /// system memory.
-    pub(crate) fn push(
+    ///
+    /// # Errors
+    /// When the conversion cannot be queued.
+    pub fn push(
         &mut self,
         src: &ID3D11Texture2D,
         (crop_w, crop_h): (u32, u32),
@@ -131,7 +138,10 @@ impl Readback {
     }
 
     /// The oldest queued frame once `keep` newer ones are queued after it.
-    pub(crate) fn pop(&mut self, keep: usize) -> Result<Option<ReadFrame<'_>>, OtomachiError> {
+    ///
+    /// # Errors
+    /// When the staging texture cannot be read.
+    pub fn pop(&mut self, keep: usize) -> Result<Option<ReadFrame<'_>>, OtomachiError> {
         if self.queued.len() <= keep {
             return Ok(None);
         }

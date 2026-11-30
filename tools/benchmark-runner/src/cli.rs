@@ -31,7 +31,12 @@ otomachi-bench report <results.json>
 otomachi-bench probe <window title> [--seconds n] [--out path] [--monitor]
     [--no-cursor] [--min-interval-us n] [--frame-log csv]
     [--spawn WIDTHxHEIGHT@FPS] [--iterations n]
+    [--adapter minimum-power|high-performance] [--stall-ms n]
     what Windows delivers: frame numbers, repeats, holes (no engine involved)
+otomachi-bench hazard [--trials n] [--pool n] [--via copy|convert|unsent]
+    [--spawn WIDTHxHEIGHT@FPS] [--adapter minimum-power|high-performance]
+    whether Windows reuses a frame it got back while queued GPU work still
+    has to read it (ADR-046)
 otomachi-bench cursor <still|circle|sweep> <x> <y> <radius> <seconds>
     moves the real cursor, then puts it back
 
@@ -340,6 +345,7 @@ pub fn main() -> ExitCode {
         Some("validate") => validate(&args[1..]),
         Some("report") => regenerate(&args[1..]),
         Some("probe") => crate::probe_cli::probe(&args[1..]),
+        Some("hazard") => crate::probe_cli::hazard(&args[1..]),
         Some("cursor") => crate::probe_cli::move_cursor(&args[1..]),
         _ => {
             println!("{HELP}");

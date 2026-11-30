@@ -202,7 +202,8 @@ impl Plan<'_> {
         // Only the clip this trial just made, inside its own folder.
         let own = std::path::absolute(&self.folder).is_ok_and(|f| saved.path.starts_with(f))
             || saved.path.starts_with(&self.folder);
-        if !self.keep_clips && own {
+        // A clip that failed is the evidence of why: it stays.
+        if !self.keep_clips && own && clip.failures.is_empty() {
             let _ = std::fs::remove_file(&saved.path);
             let _ = std::fs::remove_file(saved.path.with_extension("jpg"));
             let _ = std::fs::remove_file(saved.path.with_extension("clip"));

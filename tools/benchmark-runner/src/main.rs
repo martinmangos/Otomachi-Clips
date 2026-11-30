@@ -19,6 +19,8 @@ mod engine;
 #[cfg(windows)]
 mod external;
 #[cfg(windows)]
+mod hazard;
+#[cfg(windows)]
 mod inventory;
 #[cfg(windows)]
 mod phases;
