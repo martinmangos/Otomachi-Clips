@@ -8,6 +8,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use otomachi_common::{
@@ -165,6 +166,8 @@ pub struct EngineService {
     last_save_error: Option<String>,
     /// Non-fatal pipeline warning (`PipelineEvent::Warning`); never enters recovery.
     last_warning: Option<String>,
+    /// Serializes saves: one runs its write phase at a time (see [`save_shared`]).
+    save_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl EngineService {
@@ -228,6 +231,7 @@ impl EngineService {
             last_clip: None,
             last_save_error: None,
             last_warning: None,
+            save_gate: Arc::default(),
         })
     }
 
@@ -982,6 +986,11 @@ impl EngineService {
         self.save_replay_from(name, duration_seconds, "ui").await
     }
 
+    /// Configured replay duration: what a quick save asks for.
+    pub fn save_seconds(&self) -> u32 {
+        self.config.replay_duration_seconds
+    }
+
     /// Hotkey / tray / UI quick save: the full configured replay duration.
     pub async fn save_quick(&mut self, source: &str) -> Result<SavedClip, OtomachiError> {
         let seconds = self.config.replay_duration_seconds;
@@ -990,15 +999,64 @@ impl EngineService {
 
     /// [`Self::save_replay`] that also updates `clips_saved`, `last_clip` and
     /// `last_save_error` for the status. `source` is `"hotkey"`, `"tray"` or
-    /// `"ui"`; anything else counts as `"ui"`.
+    /// `"ui"`; anything else counts as `"ui"`. Holds `&mut self` for the whole
+    /// save; shared callers use [`save_shared`] so capture keeps appending.
     pub async fn save_replay_from(
         &mut self,
         name: &str,
         duration_seconds: u32,
         source: &str,
     ) -> Result<SavedClip, OtomachiError> {
-        let result = self.save_replay_tracked(name, duration_seconds).await;
-        match &result {
+        let job = self.prepare_save(name, duration_seconds, source)?;
+        let outcome = job.write().await;
+        self.finish_save(outcome)
+    }
+
+    /// Phase 1 of a save (needs the service): validates, snapshots the buffers
+    /// and copies everything the write needs, so [`SaveJob::write`] runs
+    /// without the service. Enters `Saving`; on error the state is already
+    /// restored and the failure recorded.
+    pub fn prepare_save(
+        &mut self,
+        name: &str,
+        duration_seconds: u32,
+        source: &str,
+    ) -> Result<SaveJob, OtomachiError> {
+        let was_capturing = self.is_recording();
+        if was_capturing {
+            self.transition(EngineState::Saving)?;
+        }
+        match self.build_save_job(name, duration_seconds, was_capturing, source) {
+            Ok(job) => Ok(job),
+            Err(err) => {
+                self.settle_save(was_capturing, source, Err(&err));
+                Err(err)
+            }
+        }
+    }
+
+    /// Phase 3 of a save (needs the service): leaves `Saving` and records the
+    /// result for the status.
+    pub fn finish_save(&mut self, outcome: SaveOutcome) -> Result<SavedClip, OtomachiError> {
+        self.settle_save(
+            outcome.was_capturing,
+            &outcome.source,
+            outcome.result.as_ref(),
+        );
+        outcome.result
+    }
+
+    fn settle_save(
+        &mut self,
+        was_capturing: bool,
+        source: &str,
+        result: Result<&SavedClip, &OtomachiError>,
+    ) {
+        // A stop/start during the write already moved the state out of `Saving`.
+        if was_capturing && self.state == EngineState::Saving {
+            let _ = self.transition(EngineState::Capturing);
+        }
+        match result {
             Ok(saved) => {
                 let source = match source {
                     "hotkey" | "tray" => source,
@@ -1018,33 +1076,15 @@ impl EngineService {
                 self.last_save_error = Some(err.to_string());
             }
         }
-        result
     }
 
-    async fn save_replay_tracked(
-        &mut self,
+    fn build_save_job(
+        &self,
         name: &str,
         duration_seconds: u32,
-    ) -> Result<SavedClip, OtomachiError> {
-        let was_capturing = self.is_recording();
-        if was_capturing {
-            self.transition(EngineState::Saving)?;
-        }
-
-        let result = self.save_replay_inner(name, duration_seconds).await;
-
-        if was_capturing {
-            self.transition(EngineState::Capturing)?;
-        }
-
-        result
-    }
-
-    async fn save_replay_inner(
-        &mut self,
-        name: &str,
-        duration_seconds: u32,
-    ) -> Result<SavedClip, OtomachiError> {
+        was_capturing: bool,
+        source: &str,
+    ) -> Result<SaveJob, OtomachiError> {
         if self.replay.is_empty() {
             return Err(OtomachiError::Replay(
                 "replay buffer is empty; start a capture session first".to_string(),
@@ -1084,7 +1124,7 @@ impl EngineService {
             ));
         }
 
-        let codec_config = self.codec_config.as_deref().unwrap_or(&[]);
+        let codec_config = self.codec_config.clone().unwrap_or_default();
         // Fail before writing anything when the volume cannot hold the clip:
         // the `.clip` and the `.mp4` are written back to back.
         let video_bytes: u64 = packets
@@ -1093,20 +1133,17 @@ impl EngineService {
             .sum();
         let copies = if self.real_pipeline { 2 } else { 1 };
         ensure_clip_space(&self.output_dir, required_clip_bytes(video_bytes, copies))?;
-        write_clip_file(&file_path, &packets, codec_config)?;
 
         // The playable export is MP4 (same stem). Simulated packets are not
         // decodable H.264, so that mode has no MP4 and keeps the `.clip`.
         let mut kept = packets.len();
         let mut preroll_ns = 0i64;
-        let media_path = if self.real_pipeline {
+        let mp4 = if self.real_pipeline {
             let Some((width, height)) = self.stream_resolution else {
-                remove_quiet(&file_path);
                 return Err(OtomachiError::Media(
                     "stream resolution unknown; cannot write MP4".into(),
                 ));
             };
-            let mp4_path = file_path.with_extension("mp4");
             let (mp4_video, audio) = self.av_window(&packets);
             kept = mp4_video.len();
             preroll_ns = clip_preroll_ns(
@@ -1115,83 +1152,42 @@ impl EngineService {
                 i64::from(requested) * 1_000_000_000,
             );
             // Video-only clip when audio is absent or produced no frames in the window.
-            let track = self.audio_config.as_ref().filter(|_| !audio.is_empty());
+            let track = self.audio_config.clone().filter(|_| !audio.is_empty());
             if track.is_none() && self.audio_config.is_some() {
                 warn!("no audio frames in the clip window; writing a video-only MP4");
             }
-            if let Err(err) = write_mp4_file(
-                &mp4_path,
+            Some(Mp4Plan {
                 width,
                 height,
-                self.stream_codec,
-                codec_config,
-                mp4_video,
-                preroll_ns,
-                track.map(|config| (config, audio.as_slice())),
-            ) {
-                remove_quiet(&file_path); // no orphaned `.clip` without an MP4
-                return Err(err);
-            }
-            mp4_path
+                codec: self.stream_codec,
+                audio: track.map(|config| (config, audio)),
+            })
         } else {
-            file_path.clone()
+            None
         };
-
-        // Best effort: a missing thumbnail never fails the save (the UI shows a glyph).
-        if let Some(thumb) = &self.last_thumbnail
-            && let Err(e) = crate::thumbnail::write_thumbnail(
-                &crate::thumbnail::thumbnail_path(&media_path),
-                thumb,
-            )
-        {
-            warn!("cannot write the clip thumbnail: {e}");
-        }
 
         let resolution = self.stream_resolution.map_or_else(
             || self.config.encoding_resolution.clone(),
             |(w, h)| format!("{w}x{h}"),
         );
 
-        let metadata = ClipMetadata {
-            id: format!("{created_ns:x}"),
-            // The presented clip: the lead-in before `start` is not part of it.
-            start_timestamp: packets
-                .get(lead.min(kept - 1))
-                .map_or(0, |p| p.timestamp.as_nanos()),
-            end_timestamp: packets[..kept].last().map_or(0, |p| p.timestamp.as_nanos()),
-            file_path: media_path.to_string_lossy().into_owned(),
+        Ok(SaveJob {
+            was_capturing,
+            source: source.to_string(),
+            created_ns,
+            file_path,
+            packets,
+            lead,
+            kept,
+            preroll_ns,
+            codec_config,
+            mp4,
+            thumbnail: self.last_thumbnail.clone(),
             resolution,
             fps: self.config.target_fps,
             bitrate_kbps: self.config.target_bitrate_kbps,
             quality_preset: self.config.quality_preset.clone(),
-            created_at: created_ns,
-        };
-
-        if let Err(err) = self.storage.save_clip(metadata.clone()).await {
-            remove_quiet(&file_path);
-            remove_quiet(&media_path);
-            remove_quiet(&crate::thumbnail::thumbnail_path(&media_path));
-            return Err(err);
-        }
-        info!(
-            clip = %metadata.id,
-            packets = packets.len(),
-            path = %media_path.display(),
-            "replay saved"
-        );
-
-        let span_ns = packets[..kept].last().map_or(0, |last| {
-            last.pts
-                .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX))
-                .saturating_sub(packets[0].pts)
-                .saturating_sub(preroll_ns)
-        });
-
-        Ok(SavedClip {
-            id: metadata.id,
-            path: media_path,
-            packet_count: packets.len(),
-            duration_seconds: span_ns.max(0) as f64 / 1e9,
+            storage: self.storage.clone(),
         })
     }
 
@@ -1566,6 +1562,170 @@ impl EngineService {
         self.state = target;
         Ok(())
     }
+}
+
+/// MP4 half of a [`SaveJob`] (real pipeline only).
+struct Mp4Plan {
+    width: u32,
+    height: u32,
+    codec: Codec,
+    /// AAC track and its frames; `None` writes a video-only MP4.
+    audio: Option<(AudioTrackConfig, Vec<CompressedPacket>)>,
+}
+
+/// A save detached from the service: owns copies of everything the disk and
+/// SQLite work needs, so it runs without the service lock (see [`save_shared`]).
+pub struct SaveJob {
+    was_capturing: bool,
+    source: String,
+    created_ns: u64,
+    file_path: PathBuf,
+    packets: Vec<CompressedPacket>,
+    lead: usize,
+    /// Video packets that go into the clip (the audio-aligned prefix of `packets`).
+    kept: usize,
+    preroll_ns: i64,
+    codec_config: Vec<u8>,
+    mp4: Option<Mp4Plan>,
+    thumbnail: Option<crate::thumbnail::Thumbnail>,
+    resolution: String,
+    fps: u32,
+    bitrate_kbps: u32,
+    quality_preset: String,
+    storage: StorageManager,
+}
+
+/// Result of [`SaveJob::write`], handed back to [`EngineService::finish_save`].
+pub struct SaveOutcome {
+    was_capturing: bool,
+    source: String,
+    result: Result<SavedClip, OtomachiError>,
+}
+
+impl SaveJob {
+    /// Phase 2: writes `.clip`, `.mp4`, thumbnail and the SQLite row. Needs no
+    /// service. On error nothing is left on disk.
+    pub async fn write(self) -> SaveOutcome {
+        let (was_capturing, source) = (self.was_capturing, self.source.clone());
+        let result = self.write_all().await;
+        SaveOutcome {
+            was_capturing,
+            source,
+            result,
+        }
+    }
+
+    async fn write_all(self) -> Result<SavedClip, OtomachiError> {
+        let job = Arc::new(self);
+        let worker = Arc::clone(&job);
+        let media_path = tokio::task::spawn_blocking(move || worker.write_files())
+            .await
+            .map_err(|e| OtomachiError::Storage(format!("save task failed: {e}")))??;
+
+        let kept = job.kept;
+        let packets = &job.packets;
+        let metadata = ClipMetadata {
+            id: format!("{:x}", job.created_ns),
+            // The presented clip: the lead-in before `start` is not part of it.
+            start_timestamp: packets
+                .get(job.lead.min(kept - 1))
+                .map_or(0, |p| p.timestamp.as_nanos()),
+            end_timestamp: packets[..kept].last().map_or(0, |p| p.timestamp.as_nanos()),
+            file_path: media_path.to_string_lossy().into_owned(),
+            resolution: job.resolution.clone(),
+            fps: job.fps,
+            bitrate_kbps: job.bitrate_kbps,
+            quality_preset: job.quality_preset.clone(),
+            created_at: job.created_ns,
+        };
+
+        if let Err(err) = job.storage.save_clip(metadata.clone()).await {
+            remove_quiet(&job.file_path);
+            remove_quiet(&media_path);
+            remove_quiet(&crate::thumbnail::thumbnail_path(&media_path));
+            return Err(err);
+        }
+        info!(
+            clip = %metadata.id,
+            packets = packets.len(),
+            path = %media_path.display(),
+            "replay saved"
+        );
+
+        let span_ns = packets[..kept].last().map_or(0, |last| {
+            last.pts
+                .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX))
+                .saturating_sub(packets[0].pts)
+                .saturating_sub(job.preroll_ns)
+        });
+
+        Ok(SavedClip {
+            id: metadata.id,
+            path: media_path,
+            packet_count: packets.len(),
+            duration_seconds: span_ns.max(0) as f64 / 1e9,
+        })
+    }
+
+    /// Blocking disk work; returns the media path (`.mp4`, or the `.clip` when
+    /// simulated).
+    fn write_files(&self) -> Result<PathBuf, OtomachiError> {
+        write_clip_file(&self.file_path, &self.packets, &self.codec_config)?;
+
+        let media_path = match &self.mp4 {
+            Some(plan) => {
+                let mp4_path = self.file_path.with_extension("mp4");
+                if let Err(err) = write_mp4_file(
+                    &mp4_path,
+                    plan.width,
+                    plan.height,
+                    plan.codec,
+                    &self.codec_config,
+                    &self.packets[..self.kept],
+                    self.preroll_ns,
+                    plan.audio
+                        .as_ref()
+                        .map(|(config, frames)| (config, frames.as_slice())),
+                ) {
+                    remove_quiet(&self.file_path); // no orphaned `.clip` without an MP4
+                    return Err(err);
+                }
+                mp4_path
+            }
+            None => self.file_path.clone(),
+        };
+
+        // Best effort: a missing thumbnail never fails the save (the UI shows a glyph).
+        if let Some(thumb) = &self.thumbnail
+            && let Err(e) = crate::thumbnail::write_thumbnail(
+                &crate::thumbnail::thumbnail_path(&media_path),
+                thumb,
+            )
+        {
+            warn!("cannot write the clip thumbnail: {e}");
+        }
+        Ok(media_path)
+    }
+}
+
+/// Save without holding the service lock while writing: the lock is taken for
+/// [`EngineService::prepare_save`] and [`EngineService::finish_save`] only, so
+/// the pipeline keeps appending packets during the disk and SQLite work.
+/// Concurrent saves run one after another (as when the lock covered it all).
+pub async fn save_shared(
+    service: &tokio::sync::Mutex<EngineService>,
+    name: &str,
+    duration_seconds: u32,
+    source: &str,
+) -> Result<SavedClip, OtomachiError> {
+    let gate = service.lock().await.save_gate.clone();
+    let _turn = gate.lock_owned().await;
+    let job = service
+        .lock()
+        .await
+        .prepare_save(name, duration_seconds, source)?;
+    let outcome = job.write().await;
+    service.lock().await.finish_save(outcome)
 }
 
 /// Every video encoder MFT on this PC, for all codecs. A codec whose
@@ -3844,5 +4004,75 @@ mod tests {
         config.capture_source_id = "window:desktop".to_string();
         let service = EngineService::new(config, dir.path()).unwrap();
         assert_eq!(service.active_source().source_id, "window:desktop");
+    }
+
+    fn shared_service(dir: &Path) -> Arc<tokio::sync::Mutex<EngineService>> {
+        let mut service = EngineService::new(small_config(), dir).unwrap();
+        service.start_replay().unwrap();
+        for _ in 0..10 {
+            service.record_tick();
+        }
+        Arc::new(tokio::sync::Mutex::new(service))
+    }
+
+    #[tokio::test]
+    async fn shared_saves_keep_the_lock_free_and_run_one_by_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = shared_service(dir.path());
+        let saves: Vec<_> = (0..2)
+            .map(|i| {
+                let service = Arc::clone(&service);
+                tokio::spawn(async move { save_shared(&service, &format!("s{i}"), 5, "ui").await })
+            })
+            .collect();
+        // The pipeline forwarder keeps appending while the saves write.
+        let appender = {
+            let service = Arc::clone(&service);
+            tokio::spawn(async move {
+                for _ in 0..20 {
+                    service.lock().await.record_tick();
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        appender.await.unwrap();
+        for save in saves {
+            save.await.unwrap().unwrap();
+        }
+        let guard = service.lock().await;
+        let status = guard.status();
+        assert_eq!(status.clips_saved, 2);
+        assert_eq!(guard.state, EngineState::Capturing);
+        assert!(part_files(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn job_write_needs_no_lock_and_survives_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = shared_service(dir.path());
+        let job = service.lock().await.prepare_save("x", 5, "ui").unwrap();
+        // Lock is free during the write phase.
+        let writer = tokio::spawn(job.write());
+        {
+            let mut guard = service.try_lock().expect("lock must be free while writing");
+            assert_eq!(guard.state, EngineState::Saving);
+            guard.record_tick();
+            guard.stop_capture().unwrap();
+        }
+        let outcome = writer.await.unwrap();
+        let saved = service.lock().await.finish_save(outcome).unwrap();
+        assert!(saved.path.exists());
+        // Stopped mid-save: finishing must not force the state back to Capturing.
+        assert_eq!(service.lock().await.state, EngineState::Ready);
+    }
+
+    #[tokio::test]
+    async fn failed_prepare_restores_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+        service.start_replay().unwrap(); // empty buffer
+        assert!(service.prepare_save("x", 5, "ui").is_err());
+        assert_eq!(service.state, EngineState::Capturing);
+        assert!(service.status().last_save_error.is_some());
     }
 }

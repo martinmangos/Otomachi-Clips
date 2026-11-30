@@ -369,8 +369,8 @@ mod platform {
     }
 
     async fn save_from_hotkey(service: &Mutex<EngineService>) {
-        let mut guard = service.lock().await;
-        match guard.save_quick("hotkey").await {
+        let seconds = service.lock().await.save_seconds();
+        match crate::service::save_shared(service, "hotkey", seconds, "hotkey").await {
             Ok(saved) => {
                 info!(clip_id = %saved.id, path = %saved.path.display(), "hotkey: replay saved");
             }

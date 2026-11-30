@@ -11,7 +11,7 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::{Mutex, Notify};
 use tracing::{error, info, warn};
 
-use crate::service::EngineService;
+use crate::service::{EngineService, SavedClip, save_shared};
 
 /// Handle a single request and build its response.
 pub async fn handle_message(service: &mut EngineService, request: IpcMessage) -> IpcMessage {
@@ -46,18 +46,11 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
             name,
             duration_seconds,
             source,
-        } => match service
-            .save_replay_from(&name, duration_seconds, &source)
-            .await
-        {
-            Ok(saved) => MessageType::ReplaySaved {
-                clip_id: saved.id,
-                path: saved.path.to_string_lossy().into_owned(),
-            },
-            Err(err) => MessageType::ErrorResponse {
-                message: err.to_string(),
-            },
-        },
+        } => save_response(
+            service
+                .save_replay_from(&name, duration_seconds, &source)
+                .await,
+        ),
 
         // The caller (`serve_connection`) triggers the shutdown after the reply is sent.
         MessageType::ShutdownEngine => MessageType::EngineStatusResponse(service.status()),
@@ -122,6 +115,18 @@ pub async fn handle_message(service: &mut EngineService, request: IpcMessage) ->
     IpcMessage::response(sequence_id, response_type, String::new())
 }
 
+fn save_response(result: Result<SavedClip, OtomachiError>) -> MessageType {
+    match result {
+        Ok(saved) => MessageType::ReplaySaved {
+            clip_id: saved.id,
+            path: saved.path.to_string_lossy().into_owned(),
+        },
+        Err(err) => MessageType::ErrorResponse {
+            message: err.to_string(),
+        },
+    }
+}
+
 /// User-facing text of a rejected settings change: the field error without the
 /// "configuration error:" prefix (the UI shows it as is).
 fn settings_error_message(err: &OtomachiError) -> String {
@@ -147,7 +152,16 @@ async fn serve_connection(
         };
 
         let is_shutdown = request.message_type == MessageType::ShutdownEngine;
-        let response = {
+        let response = if let MessageType::SaveReplay {
+            name,
+            duration_seconds,
+            source,
+        } = &request.message_type
+        {
+            // Writes without the service lock so capture keeps appending.
+            let result = save_shared(&service, name, *duration_seconds, source).await;
+            IpcMessage::response(request.sequence_id, save_response(result), String::new())
+        } else {
             let mut guard = service.lock().await;
             handle_message(&mut guard, request).await
         };

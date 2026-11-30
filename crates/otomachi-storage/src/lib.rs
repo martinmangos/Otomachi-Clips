@@ -143,6 +143,7 @@ pub struct RemovedClipFiles {
 }
 
 /// Manages persistence of clip metadata using SQLite.
+#[derive(Clone)]
 pub struct StorageManager {
     db_path: String,
     /// Clip folders besides the database folder (the user-chosen output folder).
