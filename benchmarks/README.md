@@ -194,7 +194,7 @@ Una sola grabación larga: recursos del motor en el tiempo, un clip cada cierto 
 target\release\otomachi-bench.exe soak benchmarks\scenarios\soak.toml --out <carpeta> --minutes 30 --save-every 120
 ```
 
-Escribe `report.md`, `soak.json` y `samples.csv`. La pantalla se queda encendida mientras graba y la carga la cubre entera.
+Escribe `report.md`, `soak.json`, `samples.csv` (incluye cuánta CPU y GPU 3D usa todo lo demás, sin nombres de programas) y `frames.csv` (cada cuadro de la carga). La pantalla se queda encendida mientras graba y la carga la cubre entera.
 
 ## Resultados
 

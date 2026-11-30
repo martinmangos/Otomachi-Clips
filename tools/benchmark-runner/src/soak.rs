@@ -3,6 +3,7 @@
 //! validated after the recording, so decoding them does not load the PC being
 //! watched. What is already measured is on disk if the run is stopped.
 
+mod others;
 mod report;
 
 use std::io::Write;
@@ -40,6 +41,10 @@ pub struct Sample {
     pub private_mb: f64,
     pub handles: u32,
     pub threads: u32,
+    /// CPU of everything but the engine and the load, % of one core.
+    pub other_cpu_percent_of_core: f64,
+    /// GPU 3D use of everything but them and the compositor, %.
+    pub other_gpu_3d_percent: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -128,6 +133,7 @@ struct Watch<'a> {
     log: std::fs::File,
     previous_cpu: (Instant, f64),
     silent_checks: u32,
+    others: others::Others,
 }
 
 impl Watch<'_> {
@@ -136,13 +142,19 @@ impl Watch<'_> {
     }
 
     /// Samples the engine; the reason to end the run, if there is one.
-    fn sample(&mut self, engine: &Engine, soak: &mut Soak) -> Result<Option<String>, String> {
+    fn sample(
+        &mut self,
+        engine: &Engine,
+        load: &Workload,
+        soak: &mut Soak,
+    ) -> Result<Option<String>, String> {
         let Some(usage) = process::usage(engine.child()) else {
             return Ok(Some("the engine process cannot be read".into()));
         };
         let (when, cpu) = self.previous_cpu;
         let now = Instant::now();
         let megabytes = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+        let (other_cpu, other_gpu) = self.others.measure(engine.child(), load.child());
         let sample = Sample {
             at_s: self.seconds(),
             cpu_percent_of_core: (usage.cpu_seconds - cpu) / (now - when).as_secs_f64().max(0.001)
@@ -151,18 +163,22 @@ impl Watch<'_> {
             private_mb: megabytes(usage.private_bytes),
             handles: usage.handles,
             threads: usage.threads,
+            other_cpu_percent_of_core: other_cpu.unwrap_or(0.0),
+            other_gpu_3d_percent: other_gpu,
         };
         self.previous_cpu = (now, usage.cpu_seconds);
         soak.samples.push(sample);
         writeln!(
             self.log,
-            "{:.0},{:.1},{:.1},{:.1},{},{}",
+            "{:.0},{:.1},{:.1},{:.1},{},{},{:.1},{:.1}",
             sample.at_s,
             sample.cpu_percent_of_core,
             sample.working_set_mb,
             sample.private_mb,
             sample.handles,
-            sample.threads
+            sample.threads,
+            sample.other_cpu_percent_of_core,
+            sample.other_gpu_3d_percent
         )
         .map_err(|e| e.to_string())?;
         if sample.private_mb > MAX_ENGINE_PRIVATE_MB {
@@ -213,11 +229,11 @@ impl Watch<'_> {
 }
 
 /// Records until the planned time or a reason to stop.
-fn record(engine: &mut Engine, soak: &mut Soak, out: &Path) -> Result<(), String> {
+fn record(engine: &mut Engine, load: &Workload, soak: &mut Soak, out: &Path) -> Result<(), String> {
     let mut log = std::fs::File::create(out.join("samples.csv")).map_err(|e| e.to_string())?;
     writeln!(
         log,
-        "at_s,cpu_percent_of_core,working_set_mb,private_mb,handles,threads"
+        "at_s,cpu_percent_of_core,working_set_mb,private_mb,handles,threads,other_cpu_percent_of_core,other_gpu_3d_percent"
     )
     .map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -228,14 +244,17 @@ fn record(engine: &mut Engine, soak: &mut Soak, out: &Path) -> Result<(), String
         log,
         previous_cpu: (started, cpu),
         silent_checks: 0,
+        others: others::Others::new()?,
     };
+    // The first reading only sets where the next one starts.
+    watch.others.measure(engine.child(), load.child());
     let planned = Duration::from_secs(soak.planned_seconds);
     let every = Duration::from_secs(soak.save_every_seconds);
     let (mut tick, mut next_save) = (started, every);
     while started.elapsed() < planned {
         tick += SAMPLE_EVERY;
         std::thread::sleep(tick.saturating_duration_since(Instant::now()));
-        if let Some(reason) = watch.sample(engine, soak)? {
+        if let Some(reason) = watch.sample(engine, load, soak)? {
             soak.ended = reason;
             break;
         }
@@ -284,7 +303,6 @@ fn validate_clips(soak: &mut Soak, out: &Path, load: &Load, keep: bool) {
             let _ = std::fs::remove_file(save.path.with_extension("jpg"));
             let _ = std::fs::remove_file(save.path.with_extension("clip"));
         }
-        report.markers = Vec::new();
         save.clip = Some(report);
     }
 }
@@ -303,8 +321,8 @@ fn execute(plan: &Plan, soak: &mut Soak) -> Result<(), String> {
             iterations: Some(soak.iterations),
             calibrate_seconds: 0,
             max_seconds: soak.planned_seconds + soak.scenario.warmup_seconds + 300,
-            // Hours of presents are not kept: the clips carry frame numbers.
-            frame_log: None,
+            // About 4 MB for half an hour at 60 fps.
+            frame_log: Some(&o.out.join("frames.csv")),
             timeline: None,
         },
         &job,
@@ -328,7 +346,7 @@ fn execute(plan: &Plan, soak: &mut Soak) -> Result<(), String> {
     std::thread::sleep(Duration::from_secs(soak.scenario.warmup_seconds));
     soak.started_unix_ms = unix_ms();
     load_process.send("begin")?;
-    record(&mut engine, soak, &o.out)?;
+    record(&mut engine, &load_process, soak, &o.out)?;
     let ended_unix_ms = unix_ms();
     load_process.send("freeze")?;
     match engine.status() {

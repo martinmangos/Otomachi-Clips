@@ -82,14 +82,18 @@ pub fn stalled(interval: &Interval) -> bool {
 
 fn resources(out: &mut String, soak: &Soak) {
     type Value = fn(&Sample) -> f64;
-    let rows: [(&str, Value); 5] = [
+    let rows: [(&str, Value); 7] = [
         ("Memoria privada (MB)", |s| s.private_mb),
         ("Memoria en uso (MB)", |s| s.working_set_mb),
         ("Handles", |s| f64::from(s.handles)),
         ("Hilos", |s| f64::from(s.threads)),
         ("CPU (% de un núcleo)", |s| s.cpu_percent_of_core),
+        ("CPU de todo lo demás (% de un núcleo)", |s| {
+            s.other_cpu_percent_of_core
+        }),
+        ("GPU 3D de todo lo demás (%)", |s| s.other_gpu_3d_percent),
     ];
-    out.push_str("## Recursos del motor\n\n");
+    out.push_str("## Recursos\n\n");
     out.push_str(
         "| | Al principio | Al final | Máximo | Cambio por hora |\n|---|---|---|---|---|\n",
     );
@@ -135,6 +139,51 @@ fn saves(out: &mut String, saves: &[Save]) {
             latency(&saves[..third]),
             latency(&saves[saves.len() - third..]),
             saves.iter().map(|s| s.latency_ms).fold(0.0, f64::max)
+        );
+    }
+}
+
+/// The most everything else used while the frames of a clip were recorded: the
+/// samples of its seconds, and the one that ends after them.
+pub fn others_during(samples: &[Sample], saved_at_s: f64, replay_s: f64) -> (f64, f64) {
+    let from = saved_at_s - replay_s;
+    samples
+        .iter()
+        .filter(|s| s.at_s > from && s.at_s <= saved_at_s + 5.0)
+        .fold((0.0, 0.0), |(cpu, gpu), s| {
+            (
+                f64::max(cpu, s.other_cpu_percent_of_core),
+                f64::max(gpu, s.other_gpu_3d_percent),
+            )
+        })
+}
+
+/// Clips that lost frames of the load, next to what else ran then.
+fn losses(out: &mut String, soak: &Soak) {
+    let lost: Vec<_> = soak
+        .saves
+        .iter()
+        .filter_map(|s| s.clip.as_ref().map(|c| (s.at_s, &c.sequence)))
+        .filter(|(_, sequence)| sequence.missed > 0)
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let usual = |value: fn(&Sample) -> f64| median(soak.samples.iter().map(value).collect());
+    let _ = write!(
+        out,
+        "\nClips con cuadros sin grabar. Todo lo demás usa normalmente {:.0} % de un núcleo y \
+         {:.1} % de la GPU (medianas); las columnas son el máximo mientras se grababa cada clip.\n\n\
+         | Guardado en (s) | Sin grabar | Repetidos | CPU de lo demás | GPU 3D de lo demás |\n|---|---|---|---|---|\n",
+        usual(|s| s.other_cpu_percent_of_core),
+        usual(|s| s.other_gpu_3d_percent)
+    );
+    for (at, sequence) in lost {
+        let (cpu, gpu) = others_during(&soak.samples, at, f64::from(soak.scenario.replay_seconds));
+        let _ = writeln!(
+            out,
+            "| {at:.0} | {} | {} | {cpu:.0} | {gpu:.1} |",
+            sequence.missed, sequence.repeated
         );
     }
 }
@@ -195,6 +244,7 @@ pub fn markdown(soak: &Soak) -> String {
     );
     resources(&mut out, soak);
     saves(&mut out, &soak.saves);
+    losses(&mut out, soak);
     recording(&mut out, soak);
     if let Some(load) = &soak.workload {
         let _ = write!(

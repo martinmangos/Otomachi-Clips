@@ -1,7 +1,7 @@
 # ADR-049: pruebas de resistencia y temperatura del procesador
 
 - **Fecha:** 2026-11-29
-- **Estado:** Herramienta lista y probada en 3 minutos. La temperatura del procesador se lee por el controlador de ASUS (aprobado por quien usa la laptop, solo lectura) y la vigilancia la usa. Falta compararla con G-Helper en pantalla. Medido en una laptop.
+- **Estado:** Una tanda moderada de 30 minutos completa, sin fugas visibles ni parones; 0,18 % de cuadros perdidos en dos momentos, sin causa identificada. La temperatura del procesador se lee por el controlador de ASUS (aprobado por quien usa la laptop, solo lectura) y la vigilancia la usa. Falta compararla con G-Helper en pantalla. Medido en una laptop.
 - **Relación:** responde en parte al pendiente de la vigilancia térmica de [ADR-043](043-presentmon-and-saturated-cost.md).
 
 ## Temperatura del procesador
@@ -69,7 +69,39 @@ Con `-RequireCpu`, no poder leer la temperatura también detiene el banco. Proba
 
 3 minutos, 4 clips validados sin fallos, 0 parones en 179 intervalos, 0 huecos y 0 codificaciones lentas. De 3.489 cuadros, ninguno repetido y 1 de la carga sin grabar. Memoria privada 302 → 304 MB. NVIDIA a 53 °C como máximo; procesador 34 W de media y 83 W de máximo (la serie incluye la validación final). **Solo demuestra que la herramienta funciona:** tres minutos no dicen nada sobre fugas ni estabilidad.
 
+### Primera tanda de 30 minutos
+
+Carga moderada, vigilancia con `-RequireCpu`. Completa, sin errores ni avisos.
+
+| | Resultado |
+|---|---|
+| Memoria privada del motor | 303 → 306 MB (máximo 317; +2,3 MB/h) |
+| Handles / hilos | 542 → 534 / 44 → 41 |
+| CPU del motor | ≈15 % de un núcleo (máximo 25 %) |
+| Guardar | mediana 91 → 97 ms; máximo 400 ms (el último) |
+| Parones, huecos, codificaciones lentas | 0 en 1.780 intervalos |
+| Clips | 15 de 15 válidos; 13 sin un solo repetido ni pérdida |
+| Temperaturas grabando | procesador: mediana 69, p95 84, máximo 95 °C; NVIDIA 60 °C |
+| Lecturas del procesador | 307 de 307 |
+
+Media hora no descarta una fuga lenta. Al validar los clips, después de grabar, el procesador llegó a 95 °C.
+
+**Se perdieron 24 cuadros de ≈13.060 (0,18 %)**, todos en dos clips:
+
+| Clip guardado en | Sin grabar | Repetidos | |
+|---|---|---|---|
+| 840 s | 5 | 5 | |
+| 1.200 s | 19 | 151 | la carga avanzó ≈51 fps en esos 15 s: ≈132 repetidos eran obligados |
+
+- En toda la tanda, el motor tomó 88 cuadros más de 33,3 ms después de capturados, la espera de [ADR-047](047-late-frames.md). Todos en los minutos 13, 14 y 19, los de las pérdidas.
+- En esos dos momentos el consumo del procesador pasó de ≈18 W a 46–57 W sin que subiera el del motor: **algo más cargó el PC** (inferencia). No se registró qué.
+- Es compatible con el mecanismo de ADR-047, con retrasos mayores que la espera (inferencia: el descarte en la captura no se anota).
+- Una subida parecida, de los segundos 971 a 1.111 (88–95 °C), no perdió ningún cuadro: más carga no basta para que ocurra.
+- Los parones de 100–170 ms de ADR-036 no aparecieron.
+
+**La herramienta no bastaba para explicarlo** y borraba la lista de cuadros de cada clip. Ahora la conserva, guarda cuándo presentó cada cuadro la carga y anota cada 5 s cuánta CPU y GPU 3D usa todo lo demás (sin el motor, la carga ni el compositor; solo totales, sin nombres de programas). El informe lo pone junto a cada clip con pérdidas. Compila y pasa sus pruebas; **falta usarlo en una grabación real.**
+
 ## Pendiente
 
 - Comparar la lectura con la de G-Helper. En un equipo que no sea ASUS sigue sin haber temperatura del procesador.
-- Las tandas largas (30–60 min; 2 y 4 h), las sesiones largas con audio y atribuir los parones de 100–170 ms de [ADR-036](036-small-changes-do-not-take-slots.md).
+- Las tandas más largas (60 min; 2 y 4 h), las sesiones largas con audio y atribuir los parones de 100–170 ms de [ADR-036](036-small-changes-do-not-take-slots.md).

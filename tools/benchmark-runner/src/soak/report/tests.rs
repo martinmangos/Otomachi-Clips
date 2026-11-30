@@ -41,6 +41,19 @@ fn no_samples_and_one_sample_do_not_divide_by_zero() {
 }
 
 #[test]
+fn what_else_ran_is_taken_from_the_seconds_of_the_clip() {
+    let mut run = samples(100, |_| 0.0);
+    for sample in &mut run {
+        // Busy only at 40 s and at 90 s.
+        if sample.at_s == 40.0 || sample.at_s == 90.0 {
+            sample.other_cpu_percent_of_core = 300.0;
+        }
+    }
+    assert!((others_during(&run, 50.0, 15.0).0 - 300.0).abs() < 1e-9);
+    assert!(others_during(&run, 70.0, 15.0).0.abs() < 1e-9);
+}
+
+#[test]
 fn a_long_stage_or_a_silent_interval_is_a_stall() {
     let interval = |worst_ms, deliveries| Interval {
         worst_ms,
