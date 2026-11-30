@@ -20,6 +20,12 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-29 — Grabar con la otra GPU (ADR-045)
+
+- Con la carga en la Intel saturada, las dos rutas hacia la NVIDIA rinden peor que la de la app (136,5 fps): todo en la NVIDIA 128,1 fps y 1 % low de 111 a 65; solo codificar allí 128,1 fps y 1 % low 102. Codificar fuera quita el frenazo de la carga, pero mover los cuadros cuesta más. **La app no cambia.**
+- Los MFT de NVIDIA solo se activan si el proceso corre en la GPU de alto rendimiento; para medirlo hay una compilación solo del banco.
+- **Pendiente:** con la carga en la NVIDIA la tanda quedó incompleta (la vigilancia térmica la detuvo dos veces). Un clip de `Split` salió con un cuadro fuera de orden; causa no establecida, posiblemente compartida con la ruta sin copia de la app.
+
 ## 2026-11-29 — Coste por etapas (ADR-044)
 
 - Cortes del motor solo para el banco. Con la Intel saturada, a 1080p (11,0 % de fps): **capturar ≈ 50–58 %, codificar ≈ 32–36 %, convertir ≈ 15 %**; las etapas suman aproximadamente.

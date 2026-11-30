@@ -133,6 +133,20 @@ Las etapas no suman necesariamente el total: comparten memoria y energía.
 
 `scenarios/delivery.toml` graba con un `MinUpdateInterval` fijo, `Wide` (15 ms) o `Dense` (1 ms), en vez del adaptativo (`OTOMACHI_BENCH_DELIVERY_US`, solo mientras el banco mide). Lo que Windows puede entregar depende de a cuántos Hz compone en ese momento; `probe --min-interval-us` lo mide.
 
+## Grabar con otra GPU
+
+`scenarios/gpus-igpu.toml` y `gpus-dgpu.toml` comparan la app con grabar todo en la GPU de alto rendimiento (`HighAll`) o solo codificar allí (`Split`), con la carga en cada GPU ([ADR-045](../docs/adr/045-recording-on-another-gpu.md)). Solo tienen sentido en un PC con dos GPU. Necesitan una compilación aparte del motor, que pide al driver la GPU de alto rendimiento; no la distribuyas como la app:
+
+```powershell
+cargo build --release -p otomachi-engine --features bench-high-performance-gpu --target-dir target\hybrid
+```
+
+```powershell
+target\release\otomachi-bench.exe run benchmarks\scenarios\gpus-igpu.toml --out <carpeta> --high-performance-engine target\hybrid\release\otomachi-engine.exe
+```
+
+La tanda de `gpus-dgpu.toml` calienta mucho la GPU: ejecútala siempre con la vigilancia térmica.
+
 ## PresentMon (pantalla y compositor)
 
 Opcional ([ADR-043](../docs/adr/043-presentmon-and-saturated-cost.md)). Registra lo que llega a la pantalla, el modo de presentación y cuánta GPU gasta cada proceso, incluido el compositor de Windows. Necesita permisos de administrador **solo para PresentMon**: desde una PowerShell normal, Windows pide confirmación (el aviso muestra «Intel Corporation»). Requiere PresentMon 2.6.0 de consola en `target\tools\` (el script comprueba hash y firma) y escribe dentro de `benchmarks\results`. Graba un tiempo fijo y termina solo, porque un programa sin elevar no puede pararlo antes: pide más segundos de los que dure la tanda.
