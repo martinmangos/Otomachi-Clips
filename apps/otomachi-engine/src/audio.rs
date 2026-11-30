@@ -299,6 +299,7 @@ pub fn spawn_worker(
     std::thread::Builder::new()
         .name("otomachi-audio-enc".to_owned())
         .spawn(move || {
+            let _priority = otomachi_audio::AudioThreadPriority::acquire();
             let mut send = send;
             run_worker(&origin_ns, &stop, &paused, &options, &mut send);
         })

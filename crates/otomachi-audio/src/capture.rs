@@ -114,6 +114,7 @@ fn capture_thread(
     stop: &AtomicBool,
     ready: &SyncSender<Result<AudioFormat, OtomachiError>>,
 ) -> Result<(), OtomachiError> {
+    let _priority = crate::AudioThreadPriority::acquire();
     let mut session = match Session::open(source) {
         Ok(session) => session,
         Err(e) => {

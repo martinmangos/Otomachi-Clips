@@ -35,10 +35,12 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 mod capture;
 mod com;
 mod devices;
+mod priority;
 mod wave;
 
 pub use capture::AudioCapture;
 pub use devices::list_devices;
+pub use priority::AudioThreadPriority;
 
 /// Current `QueryPerformanceCounter` time in nanoseconds.
 ///
