@@ -37,6 +37,8 @@ mod report;
 #[cfg(windows)]
 mod scenario;
 #[cfg(windows)]
+mod soak;
+#[cfg(windows)]
 mod stages;
 #[cfg(windows)]
 mod stats;

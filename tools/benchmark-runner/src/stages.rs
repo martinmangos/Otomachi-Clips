@@ -37,6 +37,44 @@ pub struct StageTotal {
     pub max_ms: f64,
 }
 
+/// One metrics interval of the engine and its slowest stage, to find stalls.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Interval {
+    pub unix_ms: u64,
+    pub deliveries: u64,
+    pub frames_encoded: u64,
+    pub skipped_slots: u64,
+    pub slow_encodes: u64,
+    pub worst_stage: String,
+    pub worst_ms: f64,
+}
+
+/// The intervals written between `from` and `to`, in order.
+pub fn intervals(path: &Path, from: u64, to: u64) -> Vec<Interval> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Line>(line).ok())
+        .filter(|line| (u128::from(from)..=u128::from(to)).contains(&line.unix_ms))
+        .map(|line| {
+            let worst = line
+                .stages
+                .iter()
+                .max_by(|a, b| a.1.max_ms.total_cmp(&b.1.max_ms));
+            Interval {
+                unix_ms: u64::try_from(line.unix_ms).unwrap_or(u64::MAX),
+                deliveries: line.deliveries,
+                frames_encoded: line.frames_encoded,
+                skipped_slots: line.skipped_slots,
+                slow_encodes: line.slow_encodes,
+                worst_stage: worst.map_or_else(String::new, |(name, _)| name.clone()),
+                worst_ms: worst.map_or(0.0, |(_, stage)| stage.max_ms),
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Pipeline {
     pub stages: BTreeMap<String, StageTotal>,

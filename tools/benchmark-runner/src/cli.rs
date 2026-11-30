@@ -1,4 +1,4 @@
-//! Commands: `inventory`, `run`, `validate` and `report`.
+//! Commands: `inventory`, `run`, `soak`, `validate` and `report`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,9 @@ otomachi-bench run <scenario.toml> --out <folder> [options]
     --env KEY=VALUE           extra environment of the engine under test (repeatable)
     --external \"<command>\"  recorder of condition E (tools/compare/obs_driver.py)
     --keep-clips
+otomachi-bench soak <scenario.toml> --out <folder> --minutes n [--save-every seconds]
+    one long recording: resources over time, periodic clips, stalls; takes
+    --engine, --workload, --env and --keep-clips
 otomachi-bench validate <clip> --seconds <n> --fps <n>
 otomachi-bench report <results.json>
 otomachi-bench probe <window title> [--seconds n] [--out path] [--monitor]
@@ -43,18 +46,18 @@ otomachi-bench cursor <still|circle|sweep> <x> <y> <radius> <seconds>
 Set OTOMACHI_FFMPEG_DIR if ffmpeg and ffprobe are not on the PATH.";
 
 /// Free space a run needs at most (clips are deleted after validation).
-const MIN_FREE_BYTES: u64 = 2 << 30;
+pub const MIN_FREE_BYTES: u64 = 2 << 30;
 
-struct RunOptions {
-    scenario: PathBuf,
-    out: PathBuf,
-    engine: PathBuf,
+pub struct RunOptions {
+    pub scenario: PathBuf,
+    pub out: PathBuf,
+    pub engine: PathBuf,
     previous: Option<PathBuf>,
     high_performance: Option<PathBuf>,
-    workload: PathBuf,
+    pub workload: PathBuf,
     repetitions: Option<u32>,
-    environment: Vec<(String, String)>,
-    keep_clips: bool,
+    pub environment: Vec<(String, String)>,
+    pub keep_clips: bool,
     external: Option<Vec<String>>,
 }
 
@@ -65,7 +68,7 @@ fn release_exe(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-fn parse_run(args: &[String]) -> Result<RunOptions, String> {
+pub fn parse_run(args: &[String]) -> Result<RunOptions, String> {
     let scenario = args.first().ok_or("run needs a scenario file")?;
     let mut o = RunOptions {
         scenario: scenario.into(),
@@ -107,7 +110,7 @@ fn parse_run(args: &[String]) -> Result<RunOptions, String> {
     Ok(o)
 }
 
-fn check_ready(o: &RunOptions) -> Result<(), String> {
+pub fn check_ready(o: &RunOptions) -> Result<(), String> {
     let optional = [o.previous.as_ref(), o.high_performance.as_ref()];
     let missing = [Some(&o.engine), Some(&o.workload)]
         .into_iter()
@@ -135,7 +138,7 @@ fn check_ready(o: &RunOptions) -> Result<(), String> {
     }
 }
 
-fn free_space(folder: &Path) -> Option<u64> {
+pub fn free_space(folder: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0u64;
@@ -156,7 +159,7 @@ fn free_space(folder: &Path) -> Option<u64> {
 }
 
 /// The GPU load of each scenario load, found once and reused by every trial.
-fn calibrate(scenario: &Scenario, load: &Load, executable: &Path) -> Result<u32, String> {
+pub fn calibrate(scenario: &Scenario, load: &Load, executable: &Path) -> Result<u32, String> {
     let job = Job::new().map_err(|e| e.to_string())?;
     let title = format!("OtomachiBench-{}", std::process::id());
     let options = workload::Options {
@@ -343,6 +346,7 @@ pub fn main() -> ExitCode {
             Ok(true)
         }
         Some("run") => run(&args[1..]),
+        Some("soak") => crate::soak::run(&args[1..]),
         Some("validate") => validate(&args[1..]),
         Some("report") => regenerate(&args[1..]),
         Some("probe") => crate::probe_cli::probe(&args[1..]),

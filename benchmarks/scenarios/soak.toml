@@ -1,0 +1,28 @@
+# `otomachi-bench soak`: one long recording of a game-like load held at 60 fps
+# that leaves the GPU with room (not a maximum stress). `repetitions` and
+# `measure_seconds` are not used; --minutes sets the length.
+name = "soak"
+repetitions = 1
+warmup_seconds = 6
+measure_seconds = 30
+replay_seconds = 15
+calibrate_seconds = 10
+seed = 31
+conditions = ["D"]
+
+[[loads]]
+name = "soak-060"
+width = 0
+height = 0
+fps = 60
+adapter = "minimum-power"
+target_gpu_ms = 8.0
+
+[engine]
+fps = 60
+bitrate_kbps = 16000
+codec = "h264"
+# Off: system audio would record whatever the PC plays, calls included.
+audio = false
+monitor = false
+resolution = "native"

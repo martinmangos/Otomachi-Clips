@@ -5,9 +5,10 @@
 #
 # NVIDIA: nvidia-smi, whose "T.Limit" is the margin to the GPU's own limit.
 # Windows: the thermal zone's passive limit and throttle reasons, and the
-# processor's performance limit. The thermal zone temperature is logged but not
-# trusted: on some laptops it never moves. CPU core temperatures need
-# administrator rights and a driver, and are not read.
+# processor's performance limit and package power (Energy Meter). The thermal
+# zone temperature is logged but not trusted: on the test laptop it stayed at
+# 27.9 C with the processor drawing 120 W. CPU temperature is not read, so the
+# watch does not protect the processor: its own firmware does.
 param(
     [Parameter(Mandatory)][string]$Out,
     [ValidateRange(2, 60)][int]$Every = 5,
@@ -21,8 +22,9 @@ $ErrorActionPreference = 'Stop'
 $smi = (Get-Command nvidia-smi -ErrorAction SilentlyContinue).Source
 $counters = '\Thermal Zone Information(*)\Temperature', '\Thermal Zone Information(*)\% Passive Limit',
     '\Thermal Zone Information(*)\Throttle Reasons', '\Processor Information(_Total)\% Processor Performance',
-    '\Processor Information(_Total)\% Performance Limit', '\Processor Information(_Total)\Performance Limit Flags'
-'time,zone_c,passive_limit,zone_throttle,cpu_performance,cpu_limit,cpu_limit_flags,gpu_c,gpu_margin_c,gpu_w,gpu_mhz,gpu_event_reasons,alert' |
+    '\Processor Information(_Total)\% Performance Limit', '\Processor Information(_Total)\Performance Limit Flags',
+    '\Energy Meter(rapl_package0_pkg)\Power'
+'time,zone_c,passive_limit,zone_throttle,cpu_performance,cpu_limit,cpu_limit_flags,cpu_package_w,gpu_c,gpu_margin_c,gpu_w,gpu_mhz,gpu_event_reasons,alert' |
     Set-Content $Out
 $breaches = 0
 while (-not ($Until -and (Test-Path $Until))) {
@@ -41,13 +43,16 @@ while (-not ($Until -and (Test-Path $Until))) {
     $zone = & $value 'temperature'
     if ($zone -ne '') { $zone = [math]::Round($zone - 273.15, 1) }
     $passive = & $value '% passive limit'
+    # Milliwatts; empty where Windows has no energy meter.
+    $package = & $value 'energy meter(rapl_package0_pkg)\power'
+    if ($package -ne '') { $package = [math]::Round($package / 1000, 1) }
     $alert = ''
     $margin = 0.0
     if ([double]::TryParse($gpu[1], [ref]$margin) -and $margin -le $GpuMarginCelsius) {
         $alert = "gpu within $margin C of its limit"
     }
     if ($passive -ne '' -and $passive -lt 100) { $alert = "thermal zone passive limit $passive %" }
-    "$(Get-Date -Format o),$zone,$passive,$(& $value 'throttle reasons'),$(& $value '% processor performance'),$(& $value '% performance limit'),$(& $value 'performance limit flags'),$($gpu -join ','),$alert" |
+    "$(Get-Date -Format o),$zone,$passive,$(& $value 'throttle reasons'),$(& $value '% processor performance'),$(& $value '% performance limit'),$(& $value 'performance limit flags'),$package,$($gpu -join ','),$alert" |
         Add-Content $Out
     # Two readings in a row: one glitch must not end a long run.
     $breaches = if ($alert) { $breaches + 1 } else { 0 }
