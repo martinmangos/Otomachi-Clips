@@ -224,7 +224,8 @@ fn run_trials(o: &RunOptions, results: &mut Results) -> Result<(), String> {
                     | Condition::Prepared
                     | Condition::Still
                     | Condition::Wide
-                    | Condition::Dense => Some(o.engine.clone()),
+                    | Condition::Dense
+                    | Condition::Mid => Some(o.engine.clone()),
                     Condition::HighAll | Condition::Split => o.high_performance.clone(),
                 };
                 let mut environment = if condition == Condition::C {

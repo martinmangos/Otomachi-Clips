@@ -35,6 +35,8 @@ pub enum Condition {
     Wide,
     /// 1 ms: every composition.
     Dense,
+    /// 13.9 ms: two and a half compositions at 180 Hz (ADR-048).
+    Mid,
     // The build that runs on the high-performance GPU (ADR-045).
     /// Captures, converts and encodes there.
     HighAll,
@@ -57,13 +59,14 @@ impl Condition {
             Self::Still => "Still: convierte y codifica, sin capturar",
             Self::Wide => "Wide: graba pidiendo entregas cada 15 ms",
             Self::Dense => "Dense: graba pidiendo cada composición",
+            Self::Mid => "Mid: graba pidiendo entregas cada 13,9 ms",
             Self::HighAll => "HighAll: graba todo en la GPU de alto rendimiento",
             Self::Split => "Split: convierte en la de ahorro, codifica en la otra",
         }
     }
 
     /// Every condition, in the order reports show them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::A,
         Self::B,
         Self::Acquire,
@@ -74,6 +77,7 @@ impl Condition {
         Self::C,
         Self::Wide,
         Self::D,
+        Self::Mid,
         Self::Dense,
         Self::HighAll,
         Self::Split,
@@ -92,6 +96,7 @@ impl Condition {
             Self::Still => Some((CUT, "still")),
             Self::Wide => Some((DELIVERY, "15000")),
             Self::Dense => Some((DELIVERY, "1000")),
+            Self::Mid => Some((DELIVERY, "13889")),
             Self::Split => Some(("OTOMACHI_BENCH_ROUTE", "split-gpus")),
             Self::A | Self::B | Self::C | Self::D | Self::E | Self::HighAll => None,
         }
@@ -122,6 +127,7 @@ impl Condition {
                 | Self::Still
                 | Self::Wide
                 | Self::Dense
+                | Self::Mid
                 | Self::HighAll
                 | Self::Split
         )

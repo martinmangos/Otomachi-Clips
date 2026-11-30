@@ -327,6 +327,7 @@ pub fn markdown(results: &Results) -> String {
             // Fewer or more deliveries (ADR-044).
             (Condition::D, Condition::Wide),
             (Condition::D, Condition::Dense),
+            (Condition::D, Condition::Mid),
             // Another GPU (ADR-045).
             (Condition::D, Condition::HighAll),
             (Condition::D, Condition::Split),
