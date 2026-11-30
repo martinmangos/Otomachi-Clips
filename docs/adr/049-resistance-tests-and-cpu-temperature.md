@@ -1,7 +1,7 @@
 # ADR-049: pruebas de resistencia y temperatura del procesador
 
 - **Fecha:** 2026-11-29
-- **Estado:** Herramienta lista y probada en 3 minutos. Cómo leer la temperatura del procesador está **pendiente de decidir**. Medido en una laptop.
+- **Estado:** Herramienta lista y probada en 3 minutos. La temperatura del procesador se lee por el controlador de ASUS (aprobado por quien usa la laptop, solo lectura) y la vigilancia la usa. Falta compararla con G-Helper en pantalla. Medido en una laptop.
 - **Relación:** responde en parte al pendiente de la vigilancia térmica de [ADR-043](043-presentmon-and-saturated-cost.md).
 
 ## Temperatura del procesador
@@ -20,19 +20,37 @@ Antes de estresar al máximo y sin supervisión hace falta poder medir la temper
 - La bajada de 120 a 100 W indica que algo reguló el consumo; no se puede saber si fue por temperatura o por un límite de energía.
 - Los monitores habituales instalan un controlador de kernel propio. No se instaló ninguno.
 
-### Una fuente disponible, sin usar
+### Lectura por el controlador de ASUS
 
-La laptop es ASUS y tiene instalado su controlador de sistema (`AsusWmiAcpi`, firmado). G-Helper, según [su código](https://raw.githubusercontent.com/seerge/g-helper/main/app/AsusACPI.cs), lee la temperatura del procesador abriendo `\\.\ATKACPI` y pidiendo el identificador `0x00120094` con la orden de lectura (`DSTS`); cambiar ajustes usa otra orden (`DEVS`). Si falla, recurre a la zona térmica de Windows, la que aquí no sirve.
+La laptop es ASUS y tiene instalado su controlador de sistema (`AsusWmiAcpi`, firmado). G-Helper, según [su código](https://raw.githubusercontent.com/seerge/g-helper/main/app/AsusACPI.cs), lee la temperatura del procesador abriendo `\\.\ATKACPI` y pidiendo el identificador `0x00120094` con la orden de lectura (`DSTS`); cambiar ajustes usa otra orden (`DEVS`).
 
-- No instala nada. No se ha comprobado si funciona aquí ni si necesita administrador.
-- ASUS no documenta esa interfaz, y abrirla pide acceso de lectura y escritura aunque solo se lea.
-- Solo serviría en equipos ASUS, como herramienta de pruebas: no iría en la app.
+`tools/profiling/Get-CpuTemperature.ps1` es un lector propio (no copia código de G-Helper, que es GPL):
+
+- **Solo puede leer:** la orden y el identificador están fijos en el código y no hay parámetros que los cambien.
+- **Con menos permisos que G-Helper:** abre el controlador solo para lectura; el código de control admite cualquier acceso. Funciona sin administrador y no instala nada.
+- Descarta respuestas fuera de 1–125 °C y entonces no devuelve nada.
+- ASUS no documenta la interfaz. Solo sirve en equipos ASUS, como herramienta de pruebas: **no va en la app**.
+
+### ¿Es una temperatura de verdad?
+
+La misma carga de 60 s, leyendo cada ≈4 s:
+
+| Momento | Procesador | Consumo |
+|---|---|---|
+| Reposo | 64–65 °C (83 °C en la primera lectura) | 9–21 W |
+| Primeros segundos de carga | 93–96 °C | 113–120 W |
+| Resto de la carga | **95 °C fijos** | baja de 106 a 92 W |
+| Después | 79 → 72 °C | 8–32 W |
+
+Sube y baja con la carga. Quedarse en 95 °C mientras el consumo desciende indica que el equipo regula la potencia para sostener esa temperatura, y explica la bajada de 120 a 100 W de antes (inferencia). **No se ha comparado todavía con otra lectura simultánea:** falta verla junto a G-Helper.
 
 ## Vigilancia térmica
 
-`Watch-Thermals.ps1` registra ahora el consumo del procesador. Sigue **sin proteger al procesador**: solo detiene el banco por la GPU NVIDIA o por el límite pasivo de Windows, que en la prueba no reaccionó. La protección del procesador es la de su firmware, que no se toca.
+`Watch-Thermals.ps1` registra la temperatura y el consumo del procesador y detiene el banco, con dos lecturas seguidas, a partir de **97 °C**. Intel fija un máximo (TJUNCTION) de [100 °C para el i9-14900HX](https://www.intel.com/content/www/us/en/products/sku/235995/intel-core-i9-processor-14900hx-36m-cache-up-to-5-80-ghz/specifications.html); 95 °C no sirve como límite porque es donde la laptop trabaja a plena carga. Para otro procesador, `-CpuLimitCelsius`.
 
-**Regla mientras no se lea su temperatura:** ninguna prueba de estrés máximo y prolongado sin supervisión. Sí se pueden hacer tandas largas con una carga moderada.
+Con `-RequireCpu`, no poder leer la temperatura también detiene el banco. Probado: marcha normal, parada con un límite puesto adrede en 60 °C, parada al pedir un controlador inexistente y, sin `-RequireCpu`, marcha sin esa columna. La vigilancia solo termina la carga: no cambia ventiladores, frecuencias ni límites, y la protección del firmware sigue igual.
+
+**Regla:** ninguna prueba de estrés máximo y prolongado sin supervisión hasta comparar la lectura con G-Helper; después, siempre con `-RequireCpu`. Las tandas largas con carga moderada se pueden hacer ya.
 
 ## Prueba de resistencia
 
@@ -53,5 +71,5 @@ La laptop es ASUS y tiene instalado su controlador de sistema (`AsusWmiAcpi`, fi
 
 ## Pendiente
 
-- Decidir cómo leer la temperatura del procesador.
+- Comparar la lectura con la de G-Helper. En un equipo que no sea ASUS sigue sin haber temperatura del procesador.
 - Las tandas largas (30–60 min; 2 y 4 h), las sesiones largas con audio y atribuir los parones de 100–170 ms de [ADR-036](036-small-changes-do-not-take-slots.md).

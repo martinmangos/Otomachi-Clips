@@ -178,15 +178,17 @@ El «tiempo de Present a pantalla» es una estimación por software, no la laten
 
 ## Vigilancia térmica
 
-Para tandas largas o de máxima carga. No necesita administrador ni cambia nada: registra la temperatura y los límites de la GPU NVIDIA (`nvidia-smi`), el consumo del procesador y los limitadores que expone Windows, y detiene el banco si la GPU queda a 3 °C de su propio límite o Windows aplica un límite térmico pasivo, dos lecturas seguidas. **No protege al procesador:** su temperatura no se lee. La de zona de Windows se registra, pero en la laptop de pruebas se quedó en 27,9 °C con el procesador consumiendo 120 W, y su límite pasivo tampoco cambió.
+Para tandas largas o de máxima carga. No necesita administrador ni cambia nada: registra la temperatura y los límites de la GPU NVIDIA (`nvidia-smi`), el consumo del procesador y los limitadores que expone Windows, y detiene el banco, con dos lecturas seguidas, si la GPU queda a 3 °C de su propio límite, Windows aplica un límite térmico pasivo o el procesador llega a 97 °C (`-CpuLimitCelsius`). La temperatura del procesador solo se lee en equipos ASUS, por su controlador ya instalado y solo para lectura ([ADR-049](../docs/adr/049-resistance-tests-and-cpu-temperature.md)); con `-RequireCpu`, no poder leerla también detiene el banco. La de zona de Windows se registra, pero en la laptop de pruebas no se movió de 27,9 °C.
 
 ```powershell
 .\tools\profiling\Watch-Thermals.ps1 -Out <archivo.csv> -Until <archivo que lo termina>
 ```
 
+`.\tools\profiling\Get-CpuTemperature.ps1 -Watch 60` muestra la temperatura del procesador, para compararla con otro monitor.
+
 ## Prueba de resistencia
 
-Una sola grabación larga: recursos del motor en el tiempo, un clip cada cierto tiempo (validados al final) y parones ([ADR-049](../docs/adr/049-resistance-tests-and-cpu-temperature.md)). Usa la primera y única carga del escenario; `repetitions` y `measure_seconds` no cuentan. Acompáñala de la vigilancia térmica. Sin lectura de la temperatura del procesador, no la uses con estrés máximo sin supervisión.
+Una sola grabación larga: recursos del motor en el tiempo, un clip cada cierto tiempo (validados al final) y parones ([ADR-049](../docs/adr/049-resistance-tests-and-cpu-temperature.md)). Usa la primera y única carga del escenario; `repetitions` y `measure_seconds` no cuentan. Acompáñala de la vigilancia térmica. Con estrés máximo sin supervisión, solo con la vigilancia en `-RequireCpu`.
 
 ```powershell
 target\release\otomachi-bench.exe soak benchmarks\scenarios\soak.toml --out <carpeta> --minutes 30 --save-every 120

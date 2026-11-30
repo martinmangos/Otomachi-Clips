@@ -23,8 +23,9 @@
 ## 2026-11-29 — Pruebas de resistencia (ADR-049)
 
 - Nuevo `otomachi-bench soak`: grabación larga con recursos en el tiempo, clips periódicos y parones. Probado 3 min sin errores; **todavía no hay ninguna tanda larga.**
-- La temperatura del procesador no se puede leer con lo que da Windows: su zona térmica se queda en 27,9 °C con 120 W. La vigilancia registra ahora el consumo.
-- **Pendiente de decidir:** leerla por el controlador de ASUS ya instalado (como G-Helper). Hasta entonces, sin estrés máximo prolongado sin supervisión.
+- La zona térmica de Windows no sirve (27,9 °C con 120 W). La temperatura del procesador se lee ahora por el controlador de ASUS ya instalado, solo lectura y sin administrador (aprobado). Bajo carga se queda en 95 °C.
+- La vigilancia detiene el banco a 97 °C (máximo de Intel: 100 °C) y, con `-RequireCpu`, si no puede leerla. Solo equipos ASUS; no va en la app.
+- **Pendiente:** compararla con G-Helper en pantalla antes de estrés máximo sin supervisión.
 
 ## 2026-11-29 — Intervalo de entrega de 13,9 ms (ADR-048)
 
