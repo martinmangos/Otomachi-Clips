@@ -5,7 +5,9 @@
 # returns once PresentMon is recording.
 param(
     [Parameter(Mandatory)][string]$Out,
-    [Parameter(Mandatory)][ValidateRange(10, 7200)][int]$Seconds
+    [Parameter(Mandatory)][ValidateRange(10, 7200)][int]$Seconds,
+    # Other programs to record besides ours, such as the game being measured.
+    [ValidatePattern('^[\w .()-]+\.exe$')][string[]]$AlsoProcess = @()
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -28,8 +30,9 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
 }
 
 $arguments = @('--session_name', 'OtomachiBench', '--stop_existing_session')
-foreach ($name in 'gpu-workload.exe', 'otomachi-engine.exe', 'obs64.exe', 'dwm.exe') {
-    $arguments += '--process_name', $name
+$watched = @('gpu-workload.exe', 'otomachi-engine.exe', 'obs64.exe', 'dwm.exe') + $AlsoProcess
+foreach ($name in $watched) {
+    $arguments += '--process_name', "`"$name`""
 }
 $arguments += @(
     # CPU start times as raw performance-counter values: the clock the
