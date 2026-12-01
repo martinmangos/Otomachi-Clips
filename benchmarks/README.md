@@ -148,14 +148,14 @@ Las etapas no suman necesariamente el total: comparten memoria y energía.
 
 ## Grabar con otra GPU
 
-`scenarios/gpus-igpu.toml` y `gpus-dgpu.toml` comparan la app con grabar todo en la GPU de alto rendimiento (`HighAll`) o solo codificar allí (`Split`), con la carga en cada GPU ([ADR-045](../docs/adr/045-recording-on-another-gpu.md)). Solo tienen sentido en un PC con dos GPU. Necesitan una compilación aparte del motor, que pide al driver la GPU de alto rendimiento; no la distribuyas como la app:
+`scenarios/gpus-igpu.toml` y `gpus-dgpu.toml` comparan la app con grabar todo en la GPU de alto rendimiento (`HighAll`) o solo codificar allí (`Split`), con la carga en cada GPU ([ADR-045](../docs/adr/045-recording-on-another-gpu.md)). Solo tienen sentido en un PC con dos GPU. Usan la compilación del motor que pide al driver la GPU de alto rendimiento, `otomachi-engine-gpu.exe` ([ADR-053](../docs/adr/053-recording-on-the-gpu-that-draws.md)); el banco arranca los motores sin cambio automático de GPU:
 
 ```powershell
-cargo build --release -p otomachi-engine --features bench-high-performance-gpu --target-dir target\hybrid
+cargo build --release -p otomachi-engine
 ```
 
 ```powershell
-target\release\otomachi-bench.exe run benchmarks\scenarios\gpus-igpu.toml --out <carpeta> --high-performance-engine target\hybrid\release\otomachi-engine.exe
+target\release\otomachi-bench.exe run benchmarks\scenarios\gpus-igpu.toml --out <carpeta> --high-performance-engine target\release\otomachi-engine-gpu.exe
 ```
 
 La tanda de `gpus-dgpu.toml` calienta mucho la GPU: ejecútala siempre con la vigilancia térmica.

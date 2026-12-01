@@ -77,6 +77,13 @@
 
                 <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Formato del video" />
                 <controls:ChoiceList x:Name="FormatChoices" />
+
+                <StackPanel x:Name="GpuPanel" Spacing="4" Visibility="Collapsed">
+                    <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Rendimiento" />
+                    <toolkit:SettingsCard x:Name="GpuCard" Header="Tarjeta gráfica para grabar">
+                        <ComboBox x:Name="CaptureGpuChoice" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Tarjeta gráfica para grabar" SelectionChanged="OnCaptureGpuChanged" />
+                    </toolkit:SettingsCard>
+                </StackPanel>
             </StackPanel>
 
             <StackPanel x:Name="SoundSection" Margin="0,0,0,40" Spacing="4" Visibility="Collapsed">

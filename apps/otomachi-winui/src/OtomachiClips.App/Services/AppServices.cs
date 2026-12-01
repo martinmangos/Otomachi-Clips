@@ -86,7 +86,7 @@ public sealed class AppServices : IDisposable
     {
         await Engine.ShutdownAsync();
         await Task.Delay(300);
-        await Monitor.PollAsync();
+        Monitor.GoOffline();
     }
 
     /// <summary>The engine's clip folder, or the default one while it is offline.</summary>

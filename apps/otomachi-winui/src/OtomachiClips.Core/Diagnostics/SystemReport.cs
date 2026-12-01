@@ -22,7 +22,7 @@ internal static class SystemReport
         "replay_duration_seconds", "replay_mode", "encoding_resolution", "target_fps",
         "target_bitrate_kbps", "quality_preset", "hotkey_save", "capture_source_id",
         "system_audio_enabled", "mic_enabled", "output_resolution", "replay_enabled",
-        "allow_software_encoder", "video_codec",
+        "allow_software_encoder", "video_codec", "capture_gpu",
     ];
 
     public static string Computer(DiagnosticFacts facts, string clipsFolder)

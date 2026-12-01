@@ -15,7 +15,10 @@ internal sealed record VideoControls(
     ComboBox Fps,
     NumberBox Bitrate,
     ComboBox Resolution,
-    ChoiceList Format);
+    ChoiceList Format,
+    FrameworkElement GpuPanel,
+    SettingsCard GpuCard,
+    ComboBox Gpu);
 
 internal sealed record RecordingControls(
     ToggleSwitch Replay,
@@ -35,6 +38,20 @@ internal sealed class EngineValuesView(VideoControls video, RecordingControls re
         RenderQuality(config);
         var codec = config.VideoCodec is { Length: > 0 } c ? c : "h264";
         video.Format.Show(Choices.Formats(codec, monitor.Encoders), codec);
+        RenderGpu(config);
+    }
+
+    // Only a PC with two GPUs has something to choose.
+    private void RenderGpu(EngineConfig config)
+    {
+        var gpu = monitor.Status?.CaptureGpu;
+        video.GpuPanel.Visibility = gpu is null ? Visibility.Collapsed : Visibility.Visible;
+        if (gpu is not null)
+        {
+            video.GpuCard.Description = GpuText.Description(gpu);
+            ComboOptions.Fill(video.Gpu, GpuText.Choices,
+                config.CaptureGpu is { Length: > 0 } choice ? choice : "auto");
+        }
     }
 
     private void RenderRecording(EngineConfig config)

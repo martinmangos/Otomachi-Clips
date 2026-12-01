@@ -59,7 +59,7 @@ try {
     if (Test-Path $Publish) { Remove-Item -Recurse -Force $Publish }
     dotnet publish src/OtomachiClips.App -c Release -o $Publish -p:Version=$Version
     Assert-Exit 'dotnet publish'
-    foreach ($required in 'OtomachiClips.exe', 'OtomachiClips.pri', 'otomachi-engine.exe', 'sounds') {
+    foreach ($required in 'OtomachiClips.exe', 'OtomachiClips.pri', 'otomachi-engine.exe', 'otomachi-engine-gpu.exe', 'sounds') {
         if (-not (Test-Path (Join-Path $Publish $required))) { throw "Falta $required en la publicación" }
     }
 

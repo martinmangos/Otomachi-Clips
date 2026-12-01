@@ -16,6 +16,7 @@ public sealed class EngineMonitor
     private readonly EngineClient _client;
     private readonly DispatcherQueueTimer _timer;
     private readonly SaveTracker _tracker = new();
+    private readonly HandoverGrace _grace = new();
     private bool _polling;
     private int _ticks;
     private ulong? _clipsSaved;
@@ -80,14 +81,19 @@ public sealed class EngineMonitor
             }
             catch (EngineException)
             {
-                GoOffline();
+                if (_grace.Gone(Status))
+                {
+                    GoOffline();
+                }
+
                 return;
             }
 
-            var reconnected = !Online;
+            _grace.Answered();
+            var reload = !Online || HandoverGrace.Moved(Status, status);
             Apply(status);
 
-            if (reconnected)
+            if (reload)
             {
                 await ReloadCatalogAsync();
             }
@@ -213,7 +219,8 @@ public sealed class EngineMonitor
         }
     }
 
-    private void GoOffline()
+    /// <summary>Also called when the user turns recording off: that is not waited out.</summary>
+    public void GoOffline()
     {
         _tracker.Reset();
         _clipsSaved = null;

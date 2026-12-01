@@ -34,7 +34,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.
-- `apps/otomachi-engine/` — Motor: `service/` (estado, buffer, guardado, ajustes), `server.rs` (IPC), `main.rs` (CLI), `pipeline/` (ritmo, captura y codificación en `pipeline/win/`), `audio/`.
+- `apps/otomachi-engine/` — Motor: `service/` (estado, buffer, guardado, ajustes), `server.rs` (IPC), `app.rs` y `app/` (arranque y CLI), `pipeline/` (ritmo, captura y codificación en `pipeline/win/`), `audio/`, `gpu/` (qué GPU graba, ADR-053). Dos ejecutables del mismo código: `otomachi-engine.exe` y `otomachi-engine-gpu.exe`. En un PC con dos GPU el primero supervisa y cambia entre ambos: para medir o aislar una prueba, `--no-gpu-switching`.
 - `apps/otomachi-winui/` — Dashboard; las voces están en `sounds/`.
 - `crates/otomachi-ipc/src/transport.rs` — Named Pipes async (Windows-only).
 - `docs/` — Arquitectura, investigación, ADRs, estado.

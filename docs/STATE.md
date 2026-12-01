@@ -20,6 +20,13 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-30 — Grabar en la GPU que dibuja (ADR-053)
+
+- Medido con un juego en la dedicada: grabando la pantalla en la integrada, 77 FPS; en la dedicada, 96; sin grabar, unos 162.
+- En PCs con dos GPU el motor graba en la que dibuja lo grabado y cambia solo; en Ajustes se puede fijar. Con una GPU no cambia nada.
+- Probado con adaptadores reales y una carga sintética: subir, volver a los 2 minutos, relevo tras matar el proceso y apagado limpio.
+- **Pendiente:** repetir los FPS con un juego y la versión final; el 30–40 % que sigue costando grabar no tiene causa establecida; AMD sin probar.
+
 ## 2026-11-30 — Cambiar ajustes con el programa ausente y selector vacío (ADR-052)
 
 - Con el programa elegido cerrado o minimizado, cualquier ajuste que reinicia la captura se rechazaba. Ahora se guarda y la app espera al programa.

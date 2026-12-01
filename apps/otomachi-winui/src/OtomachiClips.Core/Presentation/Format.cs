@@ -121,6 +121,11 @@ public static class Format
             problems.Add((true, $"No se pudo guardar el último clip. {ErrorText.Rejected(save)}"));
         }
 
+        if (status.CaptureGpu is { HighPerformanceFailed: true })
+        {
+            problems.Add((false, GpuText.Failed));
+        }
+
         if (!string.IsNullOrEmpty(status.Warning))
         {
             problems.Add((false, status.Warning));

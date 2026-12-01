@@ -55,9 +55,12 @@
     <EngineProfile Condition="'$(EngineProfile)' == '' and '$(Configuration)' == 'Debug'">debug</EngineProfile>
     <EngineProfile Condition="'$(EngineProfile)' == ''">release</EngineProfile>
     <EngineExe>$(RepoRoot)target\$(EngineProfile)\otomachi-engine.exe</EngineExe>
+    <!-- The same engine on the high-performance GPU, for PCs with two (ADR-053). -->
+    <GpuEngineExe>$(RepoRoot)target\$(EngineProfile)\otomachi-engine-gpu.exe</GpuEngineExe>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="$(EngineExe)" Condition="Exists('$(EngineExe)')" Link="otomachi-engine.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(GpuEngineExe)" Condition="Exists('$(GpuEngineExe)')" Link="otomachi-engine-gpu.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(RepoRoot)apps\otomachi-winui\sounds\*.wav" Link="sounds\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

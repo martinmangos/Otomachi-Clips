@@ -73,7 +73,8 @@ public sealed partial class SettingsPage : Page
         _feedback, _prefs, () => Services.Uploads.Client);
 
     private EngineValuesView CreateValuesView() => new(
-        new VideoControls(QualityChoices, FpsCard, BitrateCard, Fps, Bitrate, Resolution, FormatChoices),
+        new VideoControls(QualityChoices, FpsCard, BitrateCard, Fps, Bitrate, Resolution, FormatChoices,
+            GpuPanel, GpuCard, CaptureGpuChoice),
         new RecordingControls(ReplayToggle, SourceSetting, Duration, SystemAudio, Mic, MicDevice, FolderCard),
         Monitor, Services.Pictures);
 
@@ -118,7 +119,7 @@ public sealed partial class SettingsPage : Page
 
         Control[] single =
         [
-            ReplayToggle, SourceButton, Duration, HotkeyButton, Fps, Bitrate, Resolution,
+            ReplayToggle, SourceButton, Duration, HotkeyButton, Fps, Bitrate, Resolution, CaptureGpuChoice,
             SystemAudio, Mic, MicDevice, StartWithWindows, Overlay, SaveSound, UploadHost, UploadKey, UploadAuto, UploadTest,
         ];
         return [.. single.Where(control => ReferenceEquals(control, content))];
@@ -134,7 +135,7 @@ public sealed partial class SettingsPage : Page
         Control[] engineControls =
         [
             ReplayToggle, SourceButton, Duration, HotkeyButton, QualityChoices, Fps, Bitrate, Resolution,
-            FormatChoices, SystemAudio, Mic, FolderChange, FolderReset,
+            FormatChoices, CaptureGpuChoice, SystemAudio, Mic, FolderChange, FolderReset,
         ];
         foreach (var control in engineControls)
         {
@@ -187,6 +188,9 @@ public sealed partial class SettingsPage : Page
 
     private async void OnResolutionChanged(object sender, SelectionChangedEventArgs e) =>
         await _engine.TextAsync(Resolution, resolution => new SettingsPatch { OutputResolution = resolution });
+
+    private async void OnCaptureGpuChanged(object sender, SelectionChangedEventArgs e) =>
+        await _engine.TextAsync(CaptureGpuChoice, gpu => new SettingsPatch { CaptureGpu = gpu });
 
     private async void OnChooseSource(object sender, RoutedEventArgs e)
     {

@@ -6,6 +6,9 @@ namespace OtomachiClips.Core.Engine;
 
 public sealed record LastClip(string Id, string Path, double DurationSeconds, string Source);
 
+/// <summary>The GPU recording on a PC where there are two to choose from (ADR-053).</summary>
+public sealed record CaptureGpu(string Name, bool HighPerformance, bool HighPerformanceFailed);
+
 public sealed record EngineStatus
 {
     public string State { get; init; } = "Stopped";
@@ -24,6 +27,9 @@ public sealed record EngineStatus
     public LastClip? LastClip { get; init; }
     public string? LastSaveError { get; init; }
     public string? Warning { get; init; }
+
+    /// <summary>Null when this PC has one GPU.</summary>
+    public CaptureGpu? CaptureGpu { get; init; }
 }
 
 public sealed record EngineConfig
@@ -41,6 +47,9 @@ public sealed record EngineConfig
     public string? MicDeviceId { get; init; }
     public string? OutputResolution { get; init; }
     public string? QualityPreset { get; init; }
+
+    /// <summary><c>auto</c>, <c>power_saving</c> or <c>high_performance</c>.</summary>
+    public string? CaptureGpu { get; init; }
 }
 
 /// <summary>
@@ -61,6 +70,7 @@ public sealed record SettingsPatch
     public int? Fps { get; init; }
     public int? BitrateKbps { get; init; }
     public string? Codec { get; init; }
+    public string? CaptureGpu { get; init; }
 }
 
 /// <summary>
