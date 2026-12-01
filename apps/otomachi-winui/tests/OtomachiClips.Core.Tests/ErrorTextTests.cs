@@ -52,6 +52,49 @@ public class ErrorTextTests
         }
     }
 
+    // Saving a second after changing what is recorded, as a user did.
+    private const string TooSoon =
+        "replay buffer error: replay buffer is empty; start a capture session first";
+
+    [Theory]
+    [InlineData(TooSoon)]
+    [InlineData("replay buffer error: no keyframe in the requested range yet; try again in a moment")]
+    public void Saving_before_there_is_video_is_said_plainly(string message)
+    {
+        var text = ErrorText.Rejected(message);
+
+        Assert.Contains("Todavía no hay video", text);
+        foreach (var jargon in new[] { "buffer", "keyframe", "session" })
+        {
+            Assert.DoesNotContain(jargon, text);
+        }
+    }
+
+    [Fact]
+    public void That_error_goes_away_once_there_is_video()
+    {
+        var recording = new EngineStatus { IsRecording = true, LastSaveError = TooSoon, Hotkey = "Ctrl+F9", HotkeyRegistered = true };
+
+        var (_, text) = Assert.Single(Format.Problems(recording));
+        Assert.Contains("Todavía no hay video", text);
+        Assert.Empty(Format.Problems(recording with { BufferUsagePercent = 27 }));
+        // Recording off: there is still nothing, so it stays.
+        Assert.Single(Format.Problems(recording with { IsRecording = false, BufferUsagePercent = 27 }));
+        // Any other save error stays whatever the memory holds.
+        Assert.Single(Format.Problems(recording with { BufferUsagePercent = 27, LastSaveError = "disk full" }));
+    }
+
+    [Fact]
+    public void Saving_is_offered_only_with_video_in_memory()
+    {
+        var recording = new EngineStatus { IsRecording = true, BufferUsagePercent = 1 };
+
+        Assert.True(HomeText.CanSave(recording));
+        Assert.False(HomeText.CanSave(recording with { BufferUsagePercent = 0 }));
+        Assert.False(HomeText.CanSave(recording with { IsRecording = false }));
+        Assert.False(HomeText.CanSave(null));
+    }
+
     [Fact]
     public void Other_messages_pass_as_they_are()
     {

@@ -44,7 +44,7 @@ public sealed class SaveTracker
         }
 
         return status.LastSaveError is { } error && error != before.Error
-            ? new Notice(NoticeKind.Error, "No se pudo guardar", error)
+            ? new Notice(NoticeKind.Error, "No se pudo guardar", ErrorText.Rejected(error))
             : null;
     }
 }

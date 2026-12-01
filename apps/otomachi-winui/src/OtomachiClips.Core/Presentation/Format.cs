@@ -113,9 +113,12 @@ public static class Format
             problems.Add(ErrorText.Status(status.LastError));
         }
 
-        if (!string.IsNullOrEmpty(status.LastSaveError))
+        // "Nothing to save yet" stops being true once there is video: the engine keeps the
+        // message until the next save, so it is not shown past that.
+        if (status.LastSaveError is { Length: > 0 } save &&
+            !(ErrorText.IsNothingToSaveYet(save) && HomeText.CanSave(status)))
         {
-            problems.Add((true, $"No se pudo guardar el último clip: {status.LastSaveError}"));
+            problems.Add((true, $"No se pudo guardar el último clip. {ErrorText.Rejected(save)}"));
         }
 
         if (!string.IsNullOrEmpty(status.Warning))

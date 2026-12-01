@@ -116,7 +116,7 @@ public sealed class EngineContractTests
             {
                 return await client.SaveReplayAsync("contract", 10, "ui");
             }
-            catch (EngineException e) when (e.Message.Contains("keyframe", StringComparison.Ordinal) && watch.Elapsed < TimeSpan.FromSeconds(15))
+            catch (EngineException e) when (e.EngineMessage.Contains("keyframe", StringComparison.Ordinal) && watch.Elapsed < TimeSpan.FromSeconds(15))
             {
                 await Task.Delay(300, cancel);
             }

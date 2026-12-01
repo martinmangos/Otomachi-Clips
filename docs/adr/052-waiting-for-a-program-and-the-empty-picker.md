@@ -24,6 +24,10 @@ El diálogo pide la lista de ventanas y, mientras llega, puede marcar solo la pr
 
 Los dos errores que la persona puede resolver se dicen en español llano (`ErrorText`): la ventana ausente (en Inicio, como aviso y no como error: empieza solo) y que no haya codificador que sirva. El resto pasa tal cual y sigue pendiente. El registro conserva el texto del motor.
 
+## Guardar justo después de cambiar de fuente
+
+Al cambiar lo que se graba la memoria empieza de cero. Guardar un segundo después fallaba con «replay buffer is empty», en inglés, y el aviso seguía en Inicio con la grabación ya en marcha. «Guardar clip» se activa solo cuando hay video en memoria; el atajo y la bandeja, que no se pueden desactivar, dan un mensaje claro, y ese aviso deja de mostrarse en cuanto hay video. Comprobado con pruebas de C# y compilando la app; **no se ha visto en pantalla**.
+
 ## Comprobado
 
 - **Ajustes:** cuatro pruebas del servicio (tres fallaban antes con el mismo error) y una real: se graba una ventana, se minimiza, se pide «Ligera» por el canal de la app, espera, se restaura y vuelve a grabar a 30 FPS con el reintento que lanza el servidor.

@@ -8,6 +8,13 @@ public static class ErrorText
 {
     private const string NoWindow = "no visible window for process ";
     private const string NoEncoder = "no usable hardware";
+    private const string EmptyMemory = "replay buffer is empty";
+    private const string NoFirstFrame = "no keyframe in the requested range";
+
+    // Also what the shortcut gets with recording off.
+    private const string NothingYet =
+        "Todavía no hay video para guardar. Comprueba que la grabación esté activada y espera " +
+        "unos segundos.";
 
     private const string CannotEncode =
         "No se pudo preparar la grabación de lo que elegiste. Elige otra cosa con «Cambiar» " +
@@ -27,6 +34,11 @@ public static class ErrorText
         return SourceCatalog.FileStem(end < 0 ? rest.Trim() : rest[..(end + 4)]);
     }
 
+    /// <summary>A save asked for before there was any video: it works a moment later.</summary>
+    public static bool IsNothingToSaveYet(string message) =>
+        message.Contains(EmptyMemory, StringComparison.Ordinal) ||
+        message.Contains(NoFirstFrame, StringComparison.Ordinal);
+
     /// <summary>For a request the engine turned down: nothing changed.</summary>
     public static string Rejected(string message) =>
         AwaitedProgram(message) is { } program
@@ -45,5 +57,7 @@ public static class ErrorText
             : (true, Known(message));
 
     private static string Known(string message) =>
-        message.Contains(NoEncoder, StringComparison.Ordinal) ? CannotEncode : message;
+        message.Contains(NoEncoder, StringComparison.Ordinal) ? CannotEncode
+        : IsNothingToSaveYet(message) ? NothingYet
+        : message;
 }

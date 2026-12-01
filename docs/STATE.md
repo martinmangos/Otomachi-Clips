@@ -25,6 +25,7 @@
 - Con el programa elegido cerrado o minimizado, cualquier ajuste que reinicia la captura se rechazaba. Ahora se guarda y la app espera al programa.
 - El selector podía quedar vacío si marcaba la pestaña antes de que llegara la lista. Corregido, con indicador de carga.
 - La ventana ausente y la falta de codificador se explican en español llano.
+- «Guardar clip» espera a que haya video; guardar antes ya no deja un aviso técnico fijo.
 - **Pendiente:** aceptar en el selector un programa minimizado, y no reintentar sin fin un fallo de codificación.
 
 ## 2026-11-30 — Grabar el Explorador y las imágenes muy anchas (ADR-051)

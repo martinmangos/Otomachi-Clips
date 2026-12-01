@@ -76,7 +76,7 @@ public sealed partial class HomePage : Page
             SetText(BufferText, text);
         }
 
-        SaveButton.IsEnabled = !_saving && status is { IsRecording: true };
+        SaveButton.IsEnabled = !_saving && HomeText.CanSave(status);
         PreviewButton.IsEnabled = status is not null;
         _preview.Follow(monitor.Config?.CaptureSourceId);
         RenderProblems(status);

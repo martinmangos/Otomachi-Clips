@@ -13,6 +13,12 @@ public static class HomeText
         _ => "Instant Replay en pausa",
     };
 
+    /// <summary>
+    /// Whether there is anything to save: recording, with video already in memory. Right after
+    /// recording starts, or changes what it records, there is none for a moment.
+    /// </summary>
+    public static bool CanSave(EngineStatus? status) => status is { IsRecording: true, BufferUsagePercent: > 0 };
+
     /// <summary>"60 FPS · Calidad equilibrada".</summary>
     public static string Quality(EngineStatus status, EngineConfig? config) =>
         config?.QualityPreset is { Length: > 0 } preset && preset != Choices.CustomQuality

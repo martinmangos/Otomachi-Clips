@@ -10,9 +10,14 @@ namespace OtomachiClips.Core.Engine;
 public class EngineException : Exception
 {
     public EngineException(string message, Exception? inner = null)
-        : base(message, inner)
-    {
-    }
+        : base(message, inner) => EngineMessage = message;
+
+    /// <summary>The engine's own words, when <see cref="Exception.Message"/> says them plainly.</summary>
+    public string EngineMessage { get; private init; }
+
+    /// <summary>The engine turned a request down: told in plain words, its own kept.</summary>
+    internal static EngineException Rejected(string engineMessage) =>
+        new(Presentation.ErrorText.Rejected(engineMessage)) { EngineMessage = engineMessage };
 }
 
 /// <summary>The engine is not running or stopped answering.</summary>
