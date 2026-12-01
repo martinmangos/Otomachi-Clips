@@ -19,8 +19,8 @@ otomachi-bench run <scenario.toml> --out <folder> [options]
     --engine <exe>            engine under test (D, B); default target/release
     --previous-engine <exe>   engine for condition C
     --high-performance-engine <exe>
-                              engine for HighAll and Split, built with the
-                              bench-high-performance-gpu feature (ADR-045)
+                              engine for HighAll and Split:
+                              otomachi-engine-gpu.exe (ADR-045, ADR-053)
     --workload <exe>          default target/release/gpu-workload.exe
     --repetitions <n>         override the scenario
     --env KEY=VALUE           extra environment of the engine under test (repeatable)

@@ -8,10 +8,6 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[features]
-# Benchmark builds only (ADR-045): run on the high-performance GPU.
-bench-high-performance-gpu = []
-
 [dependencies]
 otomachi-common = { path = "../../crates/otomachi-common" }
 otomachi-capture = { path = "../../crates/otomachi-capture" }
@@ -35,9 +31,11 @@ otomachi-encoder-win = { path = "../../crates/otomachi-encoder-win" }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Imaging",
+    "Win32_Security",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

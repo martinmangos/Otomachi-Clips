@@ -153,6 +153,21 @@ pub struct SettingsPatch {
     /// `"h264"`, `"hevc"` or `"av1"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codec: Option<String>,
+    /// Which GPU records on a PC with two: `auto`, `power_saving` or
+    /// `high_performance` (ADR-053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_gpu: Option<String>,
+}
+
+/// The GPU recording on a PC where there are two to choose from (ADR-053).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureGpu {
+    /// The adapter's name as Windows gives it.
+    pub name: String,
+    pub high_performance: bool,
+    /// The high-performance one could not record; the other one is in use
+    /// until the recorder starts again.
+    pub high_performance_failed: bool,
 }
 
 /// An audio endpoint offered to the UI.
@@ -275,6 +290,9 @@ pub struct EngineStatus {
     /// be opened); cleared when the pipeline restarts. Not an error state.
     #[serde(default)]
     pub warning: Option<String>,
+    /// `None` when this PC has nothing to choose between.
+    #[serde(default)]
+    pub capture_gpu: Option<CaptureGpu>,
 }
 
 /// Engine configuration parameters.
@@ -308,6 +326,9 @@ pub struct EngineConfig {
     /// `rendimiento`, `equilibrado`, `alta` or `personalizado`.
     #[serde(default)]
     pub quality_preset: String,
+    /// `auto`, `power_saving` or `high_performance`; empty from older engines.
+    #[serde(default)]
+    pub capture_gpu: String,
 }
 
 // ─── IPC Message Frame ──────────────────────────────────────────────────────

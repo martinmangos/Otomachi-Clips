@@ -10,8 +10,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice,
-    IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE,
+    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IDXGIAdapter,
+    IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
 };
 use windows::core::Interface;
 
@@ -97,6 +98,14 @@ fn format_version(packed: u64) -> String {
     format!("{}.{}.{}.{}", part(48), part(32), part(16), part(0))
 }
 
+impl AdapterLuid {
+    /// The adapter as the GPU performance counters name it (`0x0000f281`).
+    #[must_use]
+    pub fn counter_name(self) -> String {
+        format!("0x{:08x}", self.low)
+    }
+}
+
 impl Adapter {
     /// The adapter `device` runs on.
     ///
@@ -157,6 +166,62 @@ pub(crate) fn dxgi_adapters() -> Result<Vec<(Adapter, IDXGIAdapter1)>, OtomachiE
 /// When DXGI cannot enumerate adapters.
 pub fn list_adapters() -> Result<Vec<Adapter>, OtomachiError> {
     Ok(dxgi_adapters()?.into_iter().map(|(a, _)| a).collect())
+}
+
+/// The two adapters Windows would give a program: the one it prefers for saving
+/// power and the one it prefers for performance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuPair {
+    /// `DXGI_GPU_PREFERENCE_MINIMUM_POWER`: the integrated one on a hybrid PC.
+    pub power_saving: Adapter,
+    /// `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE`.
+    pub high_performance: Adapter,
+}
+
+/// The first hardware adapter Windows offers under `preference`.
+fn preferred(factory: &IDXGIFactory6, preference: DXGI_GPU_PREFERENCE) -> Option<Adapter> {
+    for index in 0.. {
+        // SAFETY: an out-of-range index returns an error, which ends the loop.
+        let adapter: IDXGIAdapter1 =
+            unsafe { factory.EnumAdapterByGpuPreference(index, preference) }.ok()?;
+        // SAFETY: plain query on a valid adapter.
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+            let driver = adapter.cast().ok().and_then(|a| driver_version(&a));
+            return Some(Adapter {
+                name: utf16_name(&desc.Description),
+                vendor_id: desc.VendorId,
+                device_id: desc.DeviceId,
+                luid: desc.AdapterLuid.into(),
+                driver,
+            });
+        }
+    }
+    None
+}
+
+/// `None` when this PC has nothing to choose between: one adapter serves both
+/// preferences, or Windows cannot say.
+///
+/// # Errors
+/// When DXGI cannot be reached.
+pub fn gpu_pair() -> Result<Option<GpuPair>, OtomachiError> {
+    // SAFETY: creating a factory has no preconditions.
+    let factory: IDXGIFactory6 =
+        unsafe { CreateDXGIFactory1() }.map_err(|e| dxgi_err("CreateDXGIFactory1", &e))?;
+    let power = preferred(&factory, DXGI_GPU_PREFERENCE_MINIMUM_POWER);
+    let high = preferred(&factory, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE);
+    Ok(match (power, high) {
+        (Some(power_saving), Some(high_performance))
+            if power_saving.luid != high_performance.luid =>
+        {
+            Some(GpuPair {
+                power_saving,
+                high_performance,
+            })
+        }
+        _ => None,
+    })
 }
 
 /// A D3D11 device configured like the capture's one (video support and

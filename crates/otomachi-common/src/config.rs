@@ -63,6 +63,39 @@ impl OutputResolution {
     }
 }
 
+/// Which GPU records on a PC with two (ADR-053). Ignored on a PC with one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuPreference {
+    /// The one drawing what is recorded.
+    #[default]
+    Auto,
+    /// The one Windows prefers for saving power.
+    PowerSaving,
+    /// The one Windows prefers for performance.
+    HighPerformance,
+}
+
+impl GpuPreference {
+    /// Wire/TOML name: `auto`, `power_saving` or `high_performance`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::PowerSaving => "power_saving",
+            Self::HighPerformance => "high_performance",
+        }
+    }
+
+    /// Inverse of [`Self::as_str`] (exact, lower-case).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Auto, Self::PowerSaving, Self::HighPerformance]
+            .into_iter()
+            .find(|preference| preference.as_str() == name)
+    }
+}
+
 /// Valid values of `quality_preset`.
 pub const QUALITY_PRESETS: [&str; 4] = ["rendimiento", "equilibrado", "alta", "personalizado"];
 
@@ -143,6 +176,8 @@ pub struct EngineConfig {
     /// Clip output directory. `None` means the default
     /// (`%USERPROFILE%\Videos\OtomachiClips`). `--output-dir` overrides it per session.
     pub output_dir: Option<PathBuf>,
+    /// Which GPU records on a PC with two.
+    pub capture_gpu: GpuPreference,
 }
 
 fn default_performance_governor() -> PerformanceGovernor {
@@ -170,6 +205,7 @@ impl Default for EngineConfig {
             allow_software_encoder: false,
             video_codec: Codec::H264,
             output_dir: None,
+            capture_gpu: GpuPreference::Auto,
         }
     }
 }

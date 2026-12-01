@@ -79,6 +79,11 @@ fn engine_status_roundtrip() {
         }),
         last_save_error: Some("replay buffer is empty".to_string()),
         warning: Some("microphone unavailable".to_string()),
+        capture_gpu: Some(CaptureGpu {
+            name: "GPU".to_string(),
+            high_performance: true,
+            high_performance_failed: false,
+        }),
     };
     let json = serde_json::to_string(&status).unwrap();
     let restored: EngineStatus = serde_json::from_str(&json).unwrap();

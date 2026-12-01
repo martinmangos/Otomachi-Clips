@@ -181,6 +181,16 @@ fn plan_outputs(patch: &SettingsPatch, next: &mut EngineConfig) -> Result<(), Ot
     if let Some(on) = patch.mic_enabled {
         next.mic_enabled = on;
     }
+    if let Some(name) = &patch.capture_gpu {
+        next.capture_gpu = GpuPreference::parse(name).ok_or_else(|| {
+            invalid(
+                "capture_gpu",
+                format!(
+                    "unknown choice \"{name}\" (expected auto, power_saving or high_performance)"
+                ),
+            )
+        })?;
+    }
     Ok(())
 }
 

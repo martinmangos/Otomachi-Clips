@@ -11,6 +11,7 @@ mod clip_files;
 mod devices;
 mod events;
 mod generations;
+mod gpu;
 mod recovery;
 mod recovery_steps;
 mod replay_window;
@@ -22,12 +23,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use otomachi_common::{
-    ClipMetadata, Codec, ConfigError, EngineConfig, EngineState, OtomachiError, OutputResolution,
-    TransitionError, normalize_quality_preset, preset_params,
+    ClipMetadata, Codec, ConfigError, EngineConfig, EngineState, GpuPreference, OtomachiError,
+    OutputResolution, TransitionError, normalize_quality_preset, preset_params,
 };
 use otomachi_ipc::{
-    AudioDeviceEntry, CaptureSourceInfo, EncoderEntry, EncoderStatus, EngineStatus, LastClip,
-    SettingsPatch, SourceKind,
+    AudioDeviceEntry, CaptureGpu, CaptureSourceInfo, EncoderEntry, EncoderStatus, EngineStatus,
+    LastClip, SettingsPatch, SourceKind,
 };
 use otomachi_media::{AudioTrackConfig, Mp4Writer};
 use otomachi_replay::{CompressedPacket, EvictionPolicy, ReplayBuffer, Timestamp};
@@ -42,6 +43,7 @@ use generations::{RetiredStream, StreamDescription, keep_longer, video_duration}
 pub use clip_files::trim_to_first_keyframe;
 use clip_files::*;
 use devices::*;
+pub use gpu::GpuView;
 use recovery::Recovery;
 pub use recovery::{
     DYNAMIC_RETRY_DELAY, RECOVERY_BACKOFF, RECOVERY_STREAM_TIMEOUT, RecoveryRetry, recovery_delay,
@@ -126,6 +128,8 @@ pub struct EngineService {
     last_save_error: Option<String>,
     /// Non-fatal pipeline warning (`PipelineEvent::Warning`); never enters recovery.
     last_warning: Option<String>,
+    /// The GPU recording, on a PC with two (ADR-053).
+    capture_gpu: Option<CaptureGpu>,
 }
 
 impl EngineService {
@@ -189,6 +193,7 @@ impl EngineService {
             last_clip: None,
             last_save_error: None,
             last_warning: None,
+            capture_gpu: None,
         })
     }
 
@@ -300,6 +305,7 @@ impl EngineService {
             last_clip: self.last_clip.clone(),
             last_save_error: self.last_save_error.clone(),
             warning: self.last_warning.clone(),
+            capture_gpu: self.capture_gpu.clone(),
         }
     }
 
@@ -374,6 +380,7 @@ impl EngineService {
             mic_device_id: self.config.mic_device_id.clone(),
             output_resolution: self.config.output_resolution.as_str().to_string(),
             quality_preset: self.config.quality_preset.clone(),
+            capture_gpu: self.config.capture_gpu.as_str().to_string(),
         }
     }
 

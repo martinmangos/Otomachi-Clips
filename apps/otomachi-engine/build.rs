@@ -1,15 +1,14 @@
-//! With the benchmark-only feature, the executable exports the two symbols that
-//! ask a hybrid laptop's driver to run it on the high-performance GPU
-//! (ADR-045). The app is never built with it.
+//! `otomachi-engine-gpu.exe` exports the two symbols that ask a hybrid PC's
+//! driver to run it on the high-performance GPU (ADR-053).
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    if std::env::var_os("CARGO_FEATURE_BENCH_HIGH_PERFORMANCE_GPU").is_some() {
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         for symbol in [
             "NvOptimusEnablement",
             "AmdPowerXpressRequestHighPerformance",
         ] {
-            println!("cargo::rustc-link-arg-bins=/EXPORT:{symbol},DATA");
+            println!("cargo::rustc-link-arg-bin=otomachi-engine-gpu=/EXPORT:{symbol},DATA");
         }
     }
 }

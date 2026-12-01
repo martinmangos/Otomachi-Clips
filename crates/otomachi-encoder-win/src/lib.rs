@@ -39,7 +39,7 @@ mod settings;
 mod system;
 
 pub use aac::{AAC_FRAME_SAMPLES, AacEncoder};
-pub use adapter::{Adapter, AdapterLuid, list_adapters, video_device};
+pub use adapter::{Adapter, AdapterLuid, GpuPair, gpu_pair, list_adapters, video_device};
 pub use capability::{CodecCapability, ProbeStep, probe_codec, sustains};
 pub use diagnose::{DiagnoseOptions, Report, diagnose};
 pub use encoder::{ActiveRoute, MfVideoEncoder, PreparedFrame, Rejection};

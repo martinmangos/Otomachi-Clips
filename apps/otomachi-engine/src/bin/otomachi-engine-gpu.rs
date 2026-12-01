@@ -1,6 +1,8 @@
-//! Benchmark-only (ADR-045): the exports a hybrid laptop's driver reads to run
-//! a process on the high-performance GPU, which NVIDIA's encoder MFTs need to
-//! activate (ADR-031). `build.rs` exports both.
+//! The engine built to run on a hybrid PC's high-performance GPU (ADR-053):
+//! the driver reads these two exports when the process starts. NVIDIA's
+//! encoders only work from a process running there (ADR-031).
+
+#![allow(unsafe_code, reason = "the exported symbols are `no_mangle`")]
 
 /// [NVIDIA's request](https://developer.download.nvidia.com/devzone/devcenter/gamegraphics/files/OptimusRenderingPolicies.pdf).
 #[unsafe(no_mangle)]
@@ -19,3 +21,7 @@ pub static NvOptimusEnablement: u32 = 1;
     reason = "the driver looks for this exact name"
 )]
 pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
+fn main() -> std::process::ExitCode {
+    otomachi_engine::app::main()
+}

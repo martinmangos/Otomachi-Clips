@@ -8,8 +8,10 @@ use otomachi_encoder::{Encoder, MockEncoder};
 use otomachi_media::{MockMuxer, Muxer};
 use tracing::{error, info, warn};
 
+pub mod app;
 pub mod audio;
 pub mod capabilities;
+pub mod gpu;
 pub mod hotkey;
 pub mod logging;
 pub mod pipeline;

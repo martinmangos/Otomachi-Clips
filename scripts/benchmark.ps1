@@ -215,7 +215,7 @@ try {
     if (-not $DryRun) {
         # --pipe es la ruta completa del Named Pipe.
         $pipe = "\\.\pipe\otomachi-bench-$PID"
-        $engineArgs = "--pipe $pipe --config `"$cfg`" --output-dir `"$clips`" --source $Source --no-hotkey"
+        $engineArgs = "--pipe $pipe --config `"$cfg`" --output-dir `"$clips`" --source $Source --no-hotkey --no-gpu-switching"
         $proc = Start-Process $Engine -ArgumentList $engineArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $run 'engine.out') -RedirectStandardError (Join-Path $run 'engine.err')
         Start-Sleep -Seconds 4
         if ($proc.HasExited) { throw "El motor se cerro al arrancar. Mira $run\engine.err y $run\engine.out" }

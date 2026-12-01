@@ -73,6 +73,7 @@ pub use windows::Win32::Graphics::Direct3D11::{
 mod ablation;
 mod copy;
 mod delivery;
+pub mod gpu_load;
 mod handover;
 mod journal;
 mod listing;

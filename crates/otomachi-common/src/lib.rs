@@ -12,8 +12,8 @@ pub mod state;
 
 pub use capture::{CaptureSource, FrameMeta};
 pub use config::{
-    AudioConfig, ConfigError, EngineConfig, LoadOutcome, OutputResolution, QUALITY_PRESETS,
-    ReplayMode, normalize_quality_preset, preset_params,
+    AudioConfig, ConfigError, EngineConfig, GpuPreference, LoadOutcome, OutputResolution,
+    QUALITY_PRESETS, ReplayMode, normalize_quality_preset, preset_params,
 };
 pub use encoder::{
     Codec, EncoderCapabilities, EncodingResolution, QualityPreset, RateControl, Vendor,

@@ -1,0 +1,50 @@
+//! What the GPU choice (ADR-053) needs from the service, and what it tells the
+//! app about it.
+
+use std::time::Duration;
+
+use super::*;
+
+/// The recording as the GPU watcher sees it at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuView {
+    /// The configured source spec.
+    pub source: String,
+    pub preference: GpuPreference,
+    /// Recording is on, even while it is being recovered.
+    pub recording: bool,
+    /// The running stream has produced video.
+    pub has_video: bool,
+    /// The program recorded has no window on screen.
+    pub away: bool,
+    /// What the replay memory holds at most.
+    pub replay: Duration,
+}
+
+impl EngineService {
+    #[must_use]
+    pub fn gpu_view(&self) -> GpuView {
+        let recording = match self.state {
+            EngineState::Capturing | EngineState::Saving => true,
+            EngineState::Recovering => self.recovery.as_ref().is_some_and(|r| r.resume_capturing),
+            EngineState::Failed => self.config.replay_enabled,
+            _ => false,
+        };
+        GpuView {
+            source: self.capture_source_id.clone(),
+            preference: self.config.capture_gpu,
+            recording,
+            has_video: self.stream.is_some(),
+            away: self
+                .runner
+                .as_ref()
+                .is_some_and(|r| r.is_away(&self.capture_source_id)),
+            replay: Duration::from_secs(u64::from(self.config.replay_duration_seconds)),
+        }
+    }
+
+    /// Tells the app which GPU records. Only for a PC with two to choose from.
+    pub fn set_capture_gpu(&mut self, gpu: CaptureGpu) {
+        self.capture_gpu = Some(gpu);
+    }
+}

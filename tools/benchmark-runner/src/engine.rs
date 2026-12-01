@@ -62,7 +62,14 @@ impl Engine {
         let metrics = launch.folder.join("metrics.jsonl");
         let mut command = Command::new(launch.executable);
         command
-            .args(["--pipe", &pipe, "--no-hotkey", "--config"])
+            // A measurement stays on the GPU it started on.
+            .args([
+                "--pipe",
+                &pipe,
+                "--no-hotkey",
+                "--no-gpu-switching",
+                "--config",
+            ])
             .arg(&config_path)
             .arg("--output-dir")
             .arg(launch.folder.join("clips"))
