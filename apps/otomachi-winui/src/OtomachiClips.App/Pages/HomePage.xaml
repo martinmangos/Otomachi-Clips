@@ -71,19 +71,13 @@
                     </StackPanel>
                     <!-- The shortcut as keys; filled from the engine's status. -->
                     <StackPanel x:Name="HotkeyRow" Orientation="Horizontal" Spacing="4" />
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" MaxWidth="176" />
-                            <ColumnDefinition Width="*" MaxWidth="176" />
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="SaveButton" Height="36" HorizontalAlignment="Stretch" AutomationProperties.Name="Guardar clip" Click="OnSave" IsEnabled="False" Style="{StaticResource AccentButtonStyle}">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <FontIcon FontSize="14" Glyph="&#xE74E;" />
-                                <TextBlock Text="Guardar clip" />
-                            </StackPanel>
-                        </Button>
-                        <Button x:Name="ChooseButton" Grid.Column="1" Height="36" HorizontalAlignment="Stretch" Click="OnChooseSource" Content="Qué grabar…" />
-                    </Grid>
+                    <!-- As wide as the bar above. What is recorded changes from the preview. -->
+                    <Button x:Name="SaveButton" Height="36" HorizontalAlignment="Stretch" AutomationProperties.Name="Guardar clip" Click="OnSave" IsEnabled="False" Style="{StaticResource AccentButtonStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon FontSize="14" Glyph="&#xE74E;" />
+                            <TextBlock Text="Guardar clip" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Grid>
 

@@ -77,7 +77,7 @@ public sealed partial class HomePage : Page
         }
 
         SaveButton.IsEnabled = !_saving && status is { IsRecording: true };
-        ChooseButton.IsEnabled = PreviewButton.IsEnabled = status is not null;
+        PreviewButton.IsEnabled = status is not null;
         _preview.Follow(monitor.Config?.CaptureSourceId);
         RenderProblems(status);
     }
