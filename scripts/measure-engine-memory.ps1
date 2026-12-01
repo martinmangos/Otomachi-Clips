@@ -201,7 +201,8 @@ function Get-ProcessCounters([int]$ProcId) {
     return [pscustomobject]$obj
 }
 
-function Invoke-Scenario($scenario) {    $name = $scenario.Name
+function Invoke-Scenario($scenario) {
+    $name = $scenario.Name
     $dir = Join-Path $OutRoot $name
     New-Item -ItemType Directory -Force -Path $dir, (Join-Path $dir "clips") | Out-Null
     $configPath = Join-Path $dir "config.toml"
@@ -236,35 +237,45 @@ function Invoke-Scenario($scenario) {    $name = $scenario.Name
         while ($true) {
             $elapsed = ((Get-Date) - $start).TotalSeconds
             if ($proc.HasExited) { Write-Warning "${name}: engine exited at t=$([math]::Round($elapsed,1)) s"; break }
-            $mem = Get-MemorySample $proc.Id
-            if ($mem) {
-                $rows += [pscustomobject]@{
-                    t_s               = [math]::Round($elapsed, 1)
-                    working_set       = $mem.WorkingSet
-                    ws_private        = $mem.WorkingSetPrivate
-                    private_bytes     = $mem.PrivateBytes
-                    commit            = $mem.Commit
-                    virtual_bytes     = $mem.VirtualBytes
-                    threads           = $mem.Threads
-                    handles           = $mem.Handles
-                    buffer_pct        = $null
-                    engine_state      = $null
+            # Cheap per-sample read (Get-Process); the CIM/WMI counters are only
+            # queried at the checkpoints: they enumerate every process and take seconds.
+            $p = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+            if (-not $p) { break }
+            $row = [pscustomobject]@{
+                t_s           = [math]::Round($elapsed, 1)
+                working_set   = [int64]$p.WorkingSet64
+                ws_private    = $null
+                private_bytes = [int64]$p.PrivateMemorySize64
+                commit        = $null
+                virtual_bytes = [int64]$p.VirtualMemorySize64
+                threads       = [int]$p.Threads.Count
+                handles       = [int]$p.HandleCount
+                buffer_pct    = $null
+                engine_state  = $null
+            }
+            $checkpoint = ($rows.Count -eq 0) -or ($elapsed -ge 25 -and -not $status30) -or ($elapsed -ge $scenario.Fill -and -not $fullSeen)
+            if ($checkpoint) {
+                $mem = Get-MemorySample $proc.Id
+                if ($mem) {
+                    $row.ws_private = $mem.WorkingSetPrivate
+                    $row.commit = $mem.Commit
                 }
             }
+            $rows += $row
             if ($elapsed -ge 25 -and -not $status30) {
                 $s = Get-EngineStatus $pipeName
                 if ($s) {
                     $status30 = $s
-                    $rows[-1].buffer_pct = $s.buffer_usage_percent
-                    $rows[-1].engine_state = $s.state
+                    $row.buffer_pct = $s.buffer_usage_percent
+                    $row.engine_state = $s.state
                 }
             }
             if ($elapsed -ge $scenario.Fill -and -not $fullSeen) {
                 $s = Get-EngineStatus $pipeName
                 if ($s) {
                     $statusFull = $s
-                    $rows[-1].buffer_pct = $s.buffer_usage_percent
-                    $rows[-1].engine_state = $s.state
+                    $row.buffer_pct = $s.buffer_usage_percent
+                    $row.engine_state = $s.state
                     if ($scenario.Name -like "1-*" -or $s.buffer_usage_percent -ge 99.0) { $fullSeen = $true }
                 }
             }
