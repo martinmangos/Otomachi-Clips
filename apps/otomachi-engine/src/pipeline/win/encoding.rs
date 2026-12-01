@@ -12,7 +12,7 @@ pub(super) struct Held {
     /// Size of `frame.data` (even-cropped capture).
     pub(super) width: u32,
     pub(super) height: u32,
-    /// Encoded size (`fit_size`): the scaler runs inside the NV12 conversion.
+    /// Encoded size (`encoded_size`): the scaler runs inside the NV12 conversion.
     pub(super) out_width: u32,
     pub(super) out_height: u32,
 }

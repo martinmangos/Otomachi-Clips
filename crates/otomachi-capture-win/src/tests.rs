@@ -47,9 +47,42 @@ fn main_window_is_largest_visible_of_pid() {
 }
 
 #[test]
+fn a_window_the_picker_offers_beats_a_larger_one_it_does_not() {
+    let windows = [win(1, 7), win(2, 7), win(3, 7)];
+    let rank = |h: isize| match h {
+        // As Windows' own: a huge window nobody is offered.
+        1 => Some((false, 4480 * 1440)),
+        2 => Some((true, 1139 * 641)),
+        _ => Some((true, 200 * 100)),
+    };
+    assert_eq!(select_main_window(7, &windows, rank).expect("main").hwnd, 2);
+    // With nothing offered, the larger one is still captured.
+    let hidden = |h: isize| Some((false, u64::from(h == 3)));
+    assert_eq!(
+        select_main_window(7, &windows, hidden).expect("main").hwnd,
+        3
+    );
+}
+
+#[test]
+fn the_desktop_is_never_the_window_of_a_program() {
+    // SAFETY: plain query with no arguments.
+    let desktop = unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow() };
+    if desktop.0.is_null() {
+        eprintln!("SKIP: no desktop in this session");
+        return;
+    }
+    assert!(
+        window_area(desktop.0 as isize).is_some(),
+        "the desktop is on screen"
+    );
+    assert_eq!(window_rank(desktop.0 as isize), None);
+}
+
+#[test]
 fn main_window_none_when_pid_has_no_capturable_window() {
     let windows = [win(1, 7), win(2, 9)];
-    assert!(select_main_window(7, &windows, |_| None).is_none());
+    assert!(select_main_window(7, &windows, |_| None::<u64>).is_none());
     assert!(select_main_window(42, &windows, |_| Some(1)).is_none());
 }
 
@@ -62,7 +95,7 @@ async fn application_capture_of_existing_window() {
     let Some(w) = enumerate_windows()
         .expect("windows")
         .into_iter()
-        .find(|w| window_area(w.hwnd).is_some())
+        .find(|w| window_rank(w.hwnd).is_some())
     else {
         eprintln!("SKIP: no visible window to capture");
         return;

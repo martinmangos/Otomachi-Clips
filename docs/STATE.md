@@ -20,6 +20,13 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-30 — Grabar el Explorador y las imágenes muy anchas (ADR-051)
+
+- Elegir Windows Explorer capturaba el escritorio de las dos pantallas (4480×1440), que ningún codificador H.264 aceptó: la app quedaba sin grabar. Ya nunca se elige el escritorio y gana la ventana que ofrece el selector.
+- Lo que supera el máximo del formato (4096 en H.264) se reduce en vez de fallar.
+- En Inicio queda solo «Guardar clip»; qué grabar se cambia desde la vista previa.
+- **Pendiente:** el error en lenguaje claro y no reintentar sin fin.
+
 ## 2026-11-30 — Diagnóstico para reportar fallos (ADR-050)
 
 - Motor y app guardan 10 registros de hasta 2 MB (antes 2 sesiones), y el motor anota sus *panics*.

@@ -139,6 +139,28 @@ fn fit_size_keeps_aspect_stays_even_and_never_upscales() {
 }
 
 #[test]
+fn nothing_is_encoded_larger_than_its_codec_takes() {
+    use otomachi_common::{Codec, OutputResolution as R};
+    let native = |w, h, codec| encoded_size(w, h, R::Native, codec);
+    // Two screens of 1920 and 2560 as one picture: refused at full size.
+    assert_eq!(native(4480, 1440, Codec::H264), (4096, 1316));
+    assert_eq!(native(5120, 1440, Codec::H264), (4096, 1152));
+    assert_eq!(native(5120, 2880, Codec::H264), (4096, 2304));
+    assert_eq!(native(1440, 5120, Codec::H264), (1152, 4096));
+    // What fits is left as it is, and so is what the other formats take.
+    for (w, h) in [(2560, 1440), (3840, 2160), (4096, 2304), (2160, 3840)] {
+        assert_eq!(native(w, h, Codec::H264), (w, h));
+    }
+    assert_eq!(native(5120, 1440, Codec::Hevc), (5120, 1440));
+    assert_eq!(native(5120, 1440, Codec::Av1), (5120, 1440));
+    // The chosen output size still applies first.
+    assert_eq!(
+        encoded_size(4480, 1440, R::P1080, Codec::H264),
+        fit_size(4480, 1440, R::P1080)
+    );
+}
+
+#[test]
 fn stats_rates_are_per_second_deltas() {
     let prev = StatsSnapshot {
         frames_captured: 100,

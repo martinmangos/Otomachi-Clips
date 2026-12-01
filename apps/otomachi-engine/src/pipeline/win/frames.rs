@@ -6,7 +6,7 @@ use super::encoding::{EncodeError, Held, Which};
 use super::video::{Flow, VideoLoop};
 use super::*;
 use crate::pipeline::{
-    MAX_BACKFILL, Pacing, can_backfill, crop_bgra_to_even, fit_size, repeat_timeout,
+    MAX_BACKFILL, Pacing, can_backfill, crop_bgra_to_even, encoded_size, repeat_timeout,
 };
 
 /// What the loop does next.
@@ -209,7 +209,12 @@ impl VideoLoop<'_> {
                 "frame too small after even crop: {w}x{h}"
             )));
         }
-        let (out_width, out_height) = fit_size(width, height, self.config.output_resolution);
+        let (out_width, out_height) = encoded_size(
+            width,
+            height,
+            self.config.output_resolution,
+            self.config.codec,
+        );
         let old = self.held.replace(Held {
             frame: CapturedFrame { meta, data },
             width,

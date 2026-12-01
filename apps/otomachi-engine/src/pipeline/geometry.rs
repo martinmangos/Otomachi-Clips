@@ -1,4 +1,4 @@
-//! Frame sizes: even cropping and the output resolution cap.
+//! Frame sizes: even cropping, the output resolution cap and the codec limit.
 
 /// Crops tightly packed BGRA to even dimensions (H.264/NV12 requirement) by
 /// dropping the last odd column/row. Returns `(data, width, height)`; the data
@@ -31,11 +31,29 @@ pub fn fit_size(
     resolution: otomachi_common::OutputResolution,
 ) -> (u32, u32) {
     use otomachi_common::OutputResolution as R;
-    let (mw, mh) = match resolution {
-        R::Native => return (width, height),
-        R::P1080 => (1920u64, 1080u64),
-        R::P720 => (1280u64, 720u64),
-    };
+    match resolution {
+        R::Native => (width, height),
+        R::P1080 => fit_within(width, height, (1920, 1080)),
+        R::P720 => fit_within(width, height, (1280, 720)),
+    }
+}
+
+/// The size to encode: [`fit_size`], then within what `codec` takes
+/// ([`otomachi_common::Codec::max_side`]), which "native" can exceed.
+#[must_use]
+pub fn encoded_size(
+    width: u32,
+    height: u32,
+    resolution: otomachi_common::OutputResolution,
+    codec: otomachi_common::Codec,
+) -> (u32, u32) {
+    let (width, height) = fit_size(width, height, resolution);
+    fit_within(width, height, (codec.max_side(), codec.max_side()))
+}
+
+/// `width`x`height` scaled down to fit the box, as [`fit_size`] describes.
+fn fit_within(width: u32, height: u32, (mw, mh): (u32, u32)) -> (u32, u32) {
+    let (mw, mh) = (u64::from(mw), u64::from(mh));
     let (w, h) = (u64::from(width), u64::from(height));
     if w <= mw && h <= mh {
         return (width, height);

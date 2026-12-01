@@ -37,7 +37,7 @@ mod source;
 mod stage_metrics;
 mod stats;
 
-pub use geometry::{crop_bgra_to_even, fit_size};
+pub use geometry::{crop_bgra_to_even, encoded_size, fit_size};
 pub use pacing::{
     CfrClock, FramePacer, MAX_BACKFILL, can_backfill, repeat_slack_ns, repeat_timeout,
     typical_encode,

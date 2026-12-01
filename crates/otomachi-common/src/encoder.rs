@@ -36,6 +36,17 @@ impl Codec {
         }
     }
 
+    /// The longest side the app encodes in this codec; a larger picture is
+    /// scaled down. A format limit, not a GPU's: hardware H.264 stops at 4096,
+    /// and a 4480x1440 picture was refused outright.
+    #[must_use]
+    pub const fn max_side(self) -> u32 {
+        match self {
+            Codec::H264 => 4096,
+            Codec::Hevc | Codec::Av1 => 8192,
+        }
+    }
+
     /// Parses a wire name (`"h264"`, `"hevc"`, `"av1"`); anything else is `None`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {

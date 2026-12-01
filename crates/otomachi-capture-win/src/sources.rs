@@ -1,6 +1,7 @@
 //! What can be captured: monitors, windows and processes.
 
 use super::*;
+use windows::Win32::UI::WindowsAndMessaging::GetShellWindow;
 
 /// Information about a connected display.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,25 +195,38 @@ pub(super) fn window_area(hwnd: isize) -> Option<u64> {
     (w * h > 0).then_some(w * h)
 }
 
-/// Picks the main window of `pid`: the candidate with the largest area for
-/// which `area` returns `Some`. Ties keep the one enumerated last.
-pub(super) fn select_main_window(
+/// How much a window is the one meant by its program; `None` when it cannot be
+/// that. One the picker offers beats any other, however large, and then the
+/// larger wins. The desktop is never it: it belongs to `explorer.exe` and spans
+/// every screen, and was recorded instead of the folder that had been chosen.
+pub(super) fn window_rank(hwnd: isize) -> Option<(bool, u64)> {
+    // SAFETY: plain query with no arguments.
+    let desktop = unsafe { GetShellWindow() };
+    if hwnd == desktop.0 as isize {
+        return None;
+    }
+    window_area(hwnd).map(|area| (listing::offered(HWND(hwnd as *mut _)), area))
+}
+
+/// Picks the main window of `pid`: the candidate with the highest `rank` among
+/// those that have one. Ties keep the one enumerated last.
+pub(super) fn select_main_window<K: Ord>(
     pid: u32,
     windows: &[WindowInfo],
-    area: impl Fn(isize) -> Option<u64>,
+    rank: impl Fn(isize) -> Option<K>,
 ) -> Option<WindowInfo> {
     windows
         .iter()
         .filter(|w| w.pid == pid)
-        .filter_map(|w| area(w.hwnd).map(|a| (a, w)))
-        .max_by_key(|(a, _)| *a)
+        .filter_map(|w| rank(w.hwnd).map(|r| (r, w)))
+        .max_by(|(a, _), (b, _)| a.cmp(b))
         .map(|(_, w)| w.clone())
 }
 
 /// Main visible window of a process, used for `CaptureSource::Application`.
 pub(super) fn main_window_of_pid(pid: u32) -> Result<WindowInfo, OtomachiError> {
     let windows = enumerate_windows()?;
-    select_main_window(pid, &windows, window_area)
+    select_main_window(pid, &windows, window_rank)
         .ok_or_else(|| OtomachiError::Device(format!("no visible window for pid {pid}")))
 }
 
@@ -264,18 +278,19 @@ pub(super) fn exe_matches(candidate: &str, exe: &str) -> bool {
     norm(candidate) == norm(exe)
 }
 
-/// PID of the process named `exe` that owns the largest capturable window.
+/// PID of the process named `exe` that owns the window ranked highest
+/// ([`window_rank`]).
 ///
 /// # Errors
 /// `Device` when no running process with that name has a capturable window.
 pub fn pid_of_exe(exe: &str) -> Result<u32, OtomachiError> {
     let windows = enumerate_windows()?;
-    let mut best: Option<(u64, u32)> = None;
+    let mut best: Option<((bool, u64), u32)> = None;
     for w in &windows {
         if !exe_name_of_pid(w.pid).is_some_and(|n| exe_matches(&n, exe)) {
             continue;
         }
-        if let Some(a) = window_area(w.hwnd) {
+        if let Some(a) = window_rank(w.hwnd) {
             if best.is_none_or(|(b, _)| a >= b) {
                 best = Some((a, w.pid));
             }

@@ -84,9 +84,14 @@ fn is_cloaked(hwnd: HWND) -> bool {
     queried.is_ok() && cloaked != 0
 }
 
+/// Whether a person is offered this window: on screen as far as they can tell.
+pub(super) fn offered(hwnd: HWND) -> bool {
+    !is_cloaked(hwnd) && in_alt_tab(hwnd)
+}
+
 fn listed(window: &WindowInfo) -> Option<ListedWindow> {
     let hwnd = HWND(window.hwnd as *mut _);
-    if is_cloaked(hwnd) || !in_alt_tab(hwnd) {
+    if !offered(hwnd) {
         return None;
     }
     let minimized = sources::is_minimized(hwnd);
