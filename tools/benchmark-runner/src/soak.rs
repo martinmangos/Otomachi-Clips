@@ -321,7 +321,7 @@ fn execute(plan: &Plan, soak: &mut Soak) -> Result<(), String> {
             iterations: Some(soak.iterations),
             calibrate_seconds: 0,
             max_seconds: soak.planned_seconds + soak.scenario.warmup_seconds + 300,
-            // About 4 MB for half an hour at 60 fps.
+            // About 18 MB an hour at 60 fps.
             frame_log: Some(&o.out.join("frames.csv")),
             timeline: None,
         },

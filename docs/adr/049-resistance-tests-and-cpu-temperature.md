@@ -1,7 +1,7 @@
 # ADR-049: pruebas de resistencia y temperatura del procesador
 
-- **Fecha:** 2026-11-29
-- **Estado:** Una tanda moderada de 30 minutos completa, sin fugas visibles ni parones; 0,18 % de cuadros perdidos en dos momentos, sin causa identificada. La temperatura del procesador se lee por el controlador de ASUS (aprobado por quien usa la laptop, solo lectura) y la vigilancia la usa. Falta compararla con G-Helper en pantalla. Medido en una laptop.
+- **Fecha:** 2026-11-29; tandas de una hora el 2026-11-30
+- **Estado:** Completas una tanda moderada de 30 minutos (0,18 % de cuadros perdidos en dos momentos) y otra de 60 (0,008 %), sin parones; la memoria sube pocos MB y todavía no se puede descartar una fuga lenta. No se sabe en qué paso se pierden esos cuadros. La temperatura del procesador se lee por el controlador de ASUS (aprobado por quien usa la laptop, solo lectura) y la vigilancia la usa. Falta compararla con G-Helper en pantalla. Medido en una laptop.
 - **Relación:** responde en parte al pendiente de la vigilancia térmica de [ADR-043](043-presentmon-and-saturated-cost.md).
 
 ## Temperatura del procesador
@@ -99,9 +99,58 @@ Media hora no descarta una fuga lenta. Al validar los clips, después de grabar,
 - Una subida parecida, de los segundos 971 a 1.111 (88–95 °C), no perdió ningún cuadro: más carga no basta para que ocurra.
 - Los parones de 100–170 ms de ADR-036 no aparecieron.
 
-**La herramienta no bastaba para explicarlo** y borraba la lista de cuadros de cada clip. Ahora la conserva, guarda cuándo presentó cada cuadro la carga y anota cada 5 s cuánta CPU y GPU 3D usa todo lo demás (sin el motor, la carga ni el compositor; solo totales, sin nombres de programas). El informe lo pone junto a cada clip con pérdidas. Compila y pasa sus pruebas; **falta usarlo en una grabación real.**
+**La herramienta no bastaba para explicarlo** y borraba la lista de cuadros de cada clip. Ahora la conserva, guarda cuándo presentó cada cuadro la carga y anota cada 5 s cuánta CPU y GPU 3D usa todo lo demás (sin el motor, la carga ni el compositor; solo totales, sin nombres de programas). El informe lo pone junto a cada clip con pérdidas. Un minuto de grabación confirmó que esos datos se escriben.
+
+### Tanda cortada a los 33 minutos
+
+La primera tanda de 60 minutos se interrumpió. A los 32,8 min la captura pasó de 2560×1440 a 1920×1200 (la resolución de la pantalla de la laptop); 13 s después Windows registró el cierre de la sesión y enseguida entró en suspensión. No hay eventos de error ni críticos, ni reinicios del controlador de video, en los minutos anteriores. **No se sabe qué lo inició.**
+
+- Hasta el cambio: 16 de 16 clips válidos (validados después con `otomachi-bench validate`; el `soak` solo lo hace al terminar). De 13.934 cuadros, 1 repetido y 1 sin grabar. Memoria privada 301 → 305 MB (máximo 318). 0 parones en 1.940 intervalos. Procesador 79 °C y NVIDIA 54 °C como máximo.
+- La NVIDIA estuvo todo el rato a ≈15,5 W y 1.605 MHz; en las otras tandas, ≈1,3 W y 210 MHz. Causa desconocida.
+- Ante el cambio de resolución el motor creó otro codificador y anotó que la ventana anterior seguía disponible. No se intentó guardar después, así que no está comprobado.
+- `frames.csv` se escribe al terminar la carga: una tanda cortada no lo tiene.
+
+### Tanda de 60 minutos
+
+La misma carga, repetida entera. Completa, sin errores ni avisos.
+
+| | Resultado |
+|---|---|
+| Memoria privada del motor | 303 → 306 MB (máximo 320; +2,7 MB/h) |
+| Handles / hilos | 538 → 533 / 43 → 41 |
+| CPU del motor | 20 % de un núcleo al principio y 17 % al final (máximo 33 %) |
+| Guardar | mediana 84 → 90 ms; máximo 146 ms |
+| Parones y huecos | 0 en 3.555 intervalos; la etapa más lenta, 67,5 ms |
+| Codificaciones lentas | 4, todas entre los minutos 54 y 60 |
+| Clips | 30 de 30 válidos |
+| Cuadros de la carga | de 26.467: 2 repetidos y 2 sin grabar (0,008 %) |
+| Temperaturas grabando | procesador: mediana 66, p95 74, máximo 88 °C; NVIDIA 57 °C |
+| Lecturas del procesador | 589 de 589 |
+
+Al validar, el procesador volvió a 95 °C.
+
+**Memoria.** En las tres tandas termina 3–4 MB por encima de como empieza. La recta desde el minuto 2 da +2,2 a +2,7 MB/h, pero desde el minuto 10 va de +0,7 a +3,5, con escalones, vaivenes de 1–2 MB y picos de unos 15 MB que se van. **No se distingue una fuga lenta de esa variación;** una tanda de 2 a 4 horas debería aclararlo.
+
+**Otra carga.** El motor tomó 13 cuadros con más de 33,3 ms de retraso (88 en la de 30 minutos); 12 entre los minutos 54 y 60, cuando todo lo demás usó más CPU (hasta 366 % de un núcleo). No basta para explicarlo: en los primeros minutos llegó a 625 % sin ningún retraso. No se sabe qué era.
+
+Ese retraso, aquí y en la tanda de 30 minutos, se mide desde el origen de la línea de tiempo del motor, que es cuando llegó el primer cuadro y no cuando se capturó: es relativo, y el real es algo mayor (se deduce del código; no se midió cuánto).
+
+#### Qué pasó con los cuadros perdidos
+
+Las dos pérdidas tienen la misma forma, que también tuvo la de la tanda cortada: un cuadro repetido y otro que falta a 8–9 cuadros.
+
+| Clip guardado en | La carga | El motor |
+|---|---|---|
+| 2.640 s | tardó 48,5 ms en presentar un cuadro y mandó los tres siguientes casi juntos: la repetición viene de ella | 9 cuadros después recibe dos imágenes separadas 22 ms, y falta una |
+| 3.600 s | presentó un cuadro 4,3 ms tarde y el siguiente a los 12,4 ms | ahí, el mismo salto de 22 ms; en esos segundos toma un cuadro con más de 33,3 ms de retraso |
+
+- **El control de ritmo no descartó ningún cuadro en toda la hora.** Los dos que faltan no llegaron hasta él.
+- Antes de él, la capa de captura descarta sobrantes y cambios pequeños: en un segundo normal Windows entrega unos 15 cuadros más de los que se usan. Esos descartes no se anotan uno por uno, así que **no se puede saber si Windows no entregó la imagen o la captura la descartó.**
+- La hora del juego y la del motor se alinearon con el salto de 48,5 ms. Las marcas de Windows caen en refrescos de pantalla, así que fuera de ese punto la correspondencia es aproximada; la falta de la imagen la dice el propio clip.
+- Que un cuadro llegue a la pantalla con 2 o 4 refrescos en vez de 3 pasa en los 30 clips, también en los 28 sin pérdidas: por sí solo no la explica.
 
 ## Pendiente
 
+- Anotar en la traza cada cuadro que la captura descarta, con su marca de tiempo, para saber dónde se pierden.
 - Comparar la lectura con la de G-Helper. En un equipo que no sea ASUS sigue sin haber temperatura del procesador.
-- Las tandas más largas (60 min; 2 y 4 h), las sesiones largas con audio y atribuir los parones de 100–170 ms de [ADR-036](036-small-changes-do-not-take-slots.md).
+- Las tandas de 2 y 4 h, las sesiones largas con audio y atribuir los parones de 100–170 ms de [ADR-036](036-small-changes-do-not-take-slots.md), que no aparecieron en ninguna tanda.
