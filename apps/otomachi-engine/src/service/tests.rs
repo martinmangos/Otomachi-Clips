@@ -50,8 +50,12 @@ async fn reconfigure_validates_and_updates() {
 /// (source_id, fps, bitrate_kbps, codec) of every accepted restart.
 type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, u32, u32, Codec)>>>;
 
+/// Set while the `process:` source has no window on screen.
+type Away = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
 struct FakeRunner {
     calls: Calls,
+    away: Away,
     generation: u64,
     fail_source: Option<String>,
     fail_bitrate: Option<u32>,
@@ -68,6 +72,12 @@ impl CaptureRunner for FakeRunner {
         bitrate_kbps: u32,
         codec: Codec,
     ) -> Result<(), OtomachiError> {
+        if source_id.starts_with("process:") && self.away.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(OtomachiError::Device(
+                "no visible window for process game.exe".into(),
+            ));
+        }
         if self.fail_source.as_deref() == Some(source_id) || self.fail_bitrate == Some(bitrate_kbps)
         {
             return Err(OtomachiError::Capture(format!("refused {source_id}")));
@@ -78,6 +88,9 @@ impl CaptureRunner for FakeRunner {
             .push((source_id.to_string(), fps, bitrate_kbps, codec));
         self.generation += 1;
         Ok(())
+    }
+    fn is_away(&self, source_id: &str) -> bool {
+        source_id.starts_with("process:") && self.away.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn generation(&self) -> u64 {
         self.generation
@@ -105,6 +118,7 @@ fn fake_runner(
 ) -> Box<FakeRunner> {
     Box::new(FakeRunner {
         calls: calls.clone(),
+        away: Away::default(),
         generation: 0,
         fail_source: fail_source.map(str::to_string),
         fail_bitrate,
@@ -389,6 +403,7 @@ fn pkt(pts: i64, key: bool, data: Vec<u8>) -> CompressedPacket {
     CompressedPacket::new(Instant::now(), pts, Duration::from_millis(33), data, key)
 }
 
+mod away;
 mod encoders;
 mod files;
 mod preferences;

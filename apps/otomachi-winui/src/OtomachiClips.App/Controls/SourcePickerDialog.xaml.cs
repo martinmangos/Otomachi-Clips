@@ -30,6 +30,12 @@ public sealed partial class SourcePickerDialog : ContentDialog
     private string _chosen;
     private bool _picturing;
     private bool _fillingCards;
+    /// <summary>
+    /// True once every card is in its list. The grid takes a list as it is when given one, and the
+    /// dialog can mark a tab on its own while the list is still on its way: shown then, the tab
+    /// stayed empty.
+    /// </summary>
+    private bool _loaded;
     private bool _accepted;
 
     private SourcePickerDialog(EngineConfig config)
@@ -124,8 +130,18 @@ public sealed partial class SourcePickerDialog : ContentDialog
             (screen ? _screens : _programs).Add(item);
         }
 
-        var onScreens = _screens.Any(s => s.Id == _chosen);
-        Tabs.SelectedItem = onScreens ? ScreensTab : AppsTab;
+        _loaded = true;
+        Searching.IsActive = false;
+        var tab = _screens.Any(s => s.Id == _chosen) ? ScreensTab : AppsTab;
+        if (ReferenceEquals(Tabs.SelectedItem, tab))
+        {
+            _ = ShowTabAsync(); // already marked: marking it again says nothing
+        }
+        else
+        {
+            Tabs.SelectedItem = tab;
+        }
+
         _refresh.Start();
         await LoadIconsAsync();
     }
@@ -141,6 +157,14 @@ public sealed partial class SourcePickerDialog : ContentDialog
     private List<SourceItem> Visible => ReferenceEquals(Tabs.SelectedItem, ScreensTab) ? _screens : _programs;
 
     private async void OnTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (_loaded)
+        {
+            await ShowTabAsync();
+        }
+    }
+
+    private async Task ShowTabAsync()
     {
         _fillingCards = true;
         Cards.ItemsSource = Visible;

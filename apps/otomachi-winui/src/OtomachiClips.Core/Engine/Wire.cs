@@ -52,7 +52,8 @@ internal static class Wire
                 if (type.TryGetProperty("ErrorResponse", out var error))
                 {
                     var message = error.Deserialize(EngineJson.Default.ErrorBody)?.Message;
-                    throw new EngineException(message ?? "el motor devolvió un error sin texto");
+                    throw new EngineException(
+                        message is null ? "el motor devolvió un error sin texto" : Presentation.ErrorText.Rejected(message));
                 }
 
                 if (type.TryGetProperty(expected, out var body))

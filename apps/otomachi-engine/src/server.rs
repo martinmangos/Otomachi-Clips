@@ -11,6 +11,7 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::{Mutex, Notify};
 use tracing::{error, info, warn};
 
+use crate::pipeline::spawn_recovery;
 use crate::service::EngineService;
 
 /// Handle a single request and build its response.
@@ -143,7 +144,11 @@ async fn respond(service: &Arc<Mutex<EngineService>>, request: IpcMessage) -> Ip
         return IpcMessage::response(request.sequence_id, response, String::new());
     }
     let mut guard = service.lock().await;
-    handle_message(&mut guard, request).await
+    let response = handle_message(&mut guard, request).await;
+    if let Some(retry) = guard.take_pending_retry() {
+        spawn_recovery(Arc::clone(service), retry);
+    }
+    response
 }
 
 async fn serve_connection(

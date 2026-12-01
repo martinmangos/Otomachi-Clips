@@ -93,6 +93,13 @@ impl CaptureRunner for PipelineRunner {
         Ok(())
     }
 
+    fn is_away(&self, source_id: &str) -> bool {
+        matches!(
+            parse_dynamic_source(source_id),
+            Some(DynamicSource::Process(_))
+        ) && peek_source(source_id).is_err()
+    }
+
     fn generation(&self) -> u64 {
         self.generation
     }
@@ -100,6 +107,8 @@ impl CaptureRunner for PipelineRunner {
     fn stop(&mut self) {
         if let Some(mut handle) = self.current.take() {
             handle.stop();
+            // What it had still queued belongs to no running pipeline.
+            self.generation += 1;
         }
     }
 

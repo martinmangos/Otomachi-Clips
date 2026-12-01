@@ -59,6 +59,8 @@
             </GridView.ItemTemplate>
         </GridView>
 
+        <ProgressRing x:Name="Searching" Grid.Row="1" Width="32" Height="32" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="Buscando qué se puede grabar" IsActive="True" />
+
         <Grid Grid.Row="2" Padding="15,7" ColumnSpacing="16" Style="{StaticResource CardStyle}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />

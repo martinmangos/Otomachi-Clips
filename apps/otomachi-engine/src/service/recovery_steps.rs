@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Past the first attempts, one line this often: about five minutes.
+const WAITING_LOG_EVERY: usize = 150;
+
 impl EngineService {
     /// A manual restart succeeded: drop pending retries and leave `Recovering`/`Failed`.
     pub(super) fn cancel_recovery(&mut self) {
@@ -62,12 +65,16 @@ impl EngineService {
             self.fail(&message);
             return None;
         };
-        warn!(
-            attempt = attempts + 1,
-            delay_s = delay.as_secs(),
-            reason,
-            "capture failed; scheduling recovery"
-        );
+        // A program may stay away for hours: said at first, then now and then,
+        // so that waiting does not push older logs out.
+        if attempts < RECOVERY_BACKOFF.len() || attempts % WAITING_LOG_EVERY == 0 {
+            warn!(
+                attempt = attempts + 1,
+                delay_s = delay.as_secs(),
+                reason,
+                "capture failed; scheduling recovery"
+            );
+        }
         self.last_error = Some(reason.to_string());
         self.recovery_token += 1;
         Some(RecoveryRetry {

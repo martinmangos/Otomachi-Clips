@@ -28,6 +28,34 @@ impl EngineService {
         self.runner = Some(runner);
     }
 
+    /// Settings changed while the program had no window. The capture still
+    /// running has the old ones: it stops, and the new ones start when the
+    /// program is back. A wait already under way will use them as it is.
+    pub(super) fn wait_for_program(&mut self, reason: &str) {
+        if self.state == EngineState::Recovering {
+            return;
+        }
+        if let Some(runner) = self.runner.as_mut() {
+            runner.stop();
+        }
+        self.reset_stream();
+        // With recording never started, the wait begins where recovery can.
+        if self.state == EngineState::Stopped
+            && let Err(err) = self
+                .transition(EngineState::Initializing)
+                .and_then(|()| self.transition(EngineState::Ready))
+        {
+            warn!("cannot wait for the program: {err}");
+            return;
+        }
+        self.pending_retry = self.on_fatal(reason);
+    }
+
+    /// The retry the last request left for its caller to honour.
+    pub fn take_pending_retry(&mut self) -> Option<RecoveryRetry> {
+        self.pending_retry.take()
+    }
+
     /// True when a capture runner is attached and is currently paused.
     pub fn is_capture_paused(&self) -> bool {
         self.runner.as_ref().is_some_and(|r| r.is_paused())

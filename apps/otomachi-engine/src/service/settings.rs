@@ -91,11 +91,20 @@ impl EngineService {
         // previous combo is re-registered if the restart then fails.
         let previous_hotkey = self.active_hotkey().map(str::to_string);
         self.rebind_hotkey(hotkey.as_deref())?;
-        if restart && let Err(err) = self.restart_with(&next) {
-            self.roll_back(previous_hotkey.as_deref());
-            return Err(err);
+        let mut away = None;
+        if restart {
+            match self.restart_with(&next) {
+                Ok(reason) => away = reason,
+                Err(err) => {
+                    self.roll_back(previous_hotkey.as_deref());
+                    return Err(err);
+                }
+            }
         }
         self.commit_settings(next, buffers, new_dir)?;
+        if let Some(reason) = away {
+            self.wait_for_program(&reason);
+        }
         info!(
             fps = self.config.target_fps,
             bitrate_kbps = self.config.target_bitrate_kbps,
@@ -117,8 +126,9 @@ impl EngineService {
     }
 
     /// Restarts the pipeline with `next`. The config is still the old one; on
-    /// error the caller rolls back.
-    fn restart_with(&mut self, next: &EngineConfig) -> Result<(), OtomachiError> {
+    /// error the caller rolls back. A program with no window is no error: its
+    /// reason comes back, and `next` applies when the program does.
+    fn restart_with(&mut self, next: &EngineConfig) -> Result<Option<String>, OtomachiError> {
         let was_capturing = self.is_recording();
         if was_capturing {
             self.transition(EngineState::Reconfiguring)?;
@@ -145,7 +155,13 @@ impl EngineService {
         if was_capturing {
             self.transition(EngineState::Capturing)?;
         }
-        restarted.map(|_| ())
+        match restarted {
+            Ok(_) => Ok(None),
+            Err(err) if self.runner.as_ref().is_some_and(|r| r.is_away(&source_id)) => {
+                Ok(Some(err.to_string()))
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Gives the runner and the hotkey back their previous (current config) values.

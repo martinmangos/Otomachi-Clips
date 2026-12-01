@@ -1,6 +1,7 @@
 //! Real pipeline: capture `process:<exe>` of a throwaway window, close it, reopen
 //! it and check the capture resumes on its own (ADR-020 + ADR-026: the spec is
-//! re-resolved on every recovery attempt, not the dead pid).
+//! re-resolved on every recovery attempt, not the dead pid). And change a setting
+//! over the pipe while that window is minimized (ADR-052).
 //!
 //! The window is a WinForms form hosted by a renamed copy of `powershell.exe`
 //! (unique exe name). Skips (without failing) when WGC is unavailable, when the
@@ -8,6 +9,7 @@
 //! is killed at the end.
 
 #![cfg(windows)]
+#![allow(unsafe_code, reason = "minimizing the test window is a Win32 call")]
 
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -16,8 +18,15 @@ use std::time::{Duration, Instant};
 use otomachi_capture_win::WgcCapture;
 use otomachi_common::{EngineConfig, EngineState};
 use otomachi_engine::pipeline::{PipelineRunner, forward_events};
+use otomachi_engine::server::run_server;
 use otomachi_engine::service::EngineService;
+use otomachi_ipc::transport::PipeClient;
+use otomachi_ipc::{MessageType, SettingsPatch, update_settings_request};
 use tokio::sync::{Mutex, mpsc};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, ShowWindow,
+};
 
 const EXE: &str = "otomachi_testwin.exe";
 const SCRIPT: &str = "Add-Type -AssemblyName System.Windows.Forms; \
@@ -131,4 +140,125 @@ async fn closing_and_reopening_the_window_resumes_capture() {
         back,
         "capture did not resume after reopening (state {state:?})"
     );
+}
+
+/// A game that is minimized when the user opens the app to change something: the
+/// change used to be refused, because there was no window to restart on.
+#[tokio::test]
+async fn a_setting_changes_while_the_window_is_minimized_and_applies_when_restored() {
+    if !WgcCapture::is_supported() {
+        eprintln!("SKIP: Windows Graphics Capture not supported");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // Its own name: the other test's window must not answer for it.
+    const EXE: &str = "otomachi_minwin.exe";
+    let ps = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_default())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let exe = dir.path().join(EXE);
+    let Some(mut window) = std::fs::copy(&ps, &exe)
+        .ok()
+        .and_then(|_| spawn_window(&exe))
+    else {
+        eprintln!("SKIP: cannot start the test window");
+        return;
+    };
+
+    let mut config = EngineConfig::default();
+    config.replay_duration_seconds = 10;
+    let (tx, rx) = mpsc::channel(512);
+    let mut service = EngineService::new(config, dir.path()).unwrap();
+    service.attach_capture_runner(Box::new(PipelineRunner::new(tx).with_audio(false)));
+    let spec = format!("process:{EXE}");
+    let mut started = false;
+    for _ in 0..40 {
+        if service.set_source(&spec).is_ok() {
+            started = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    service.start_replay().unwrap();
+    let service = Arc::new(Mutex::new(service));
+    let forwarder = tokio::spawn(forward_events(rx, Arc::clone(&service)));
+    let has_packets = |s: &EngineService| s.status().buffer_usage_percent > 0.0;
+    if !started || !wait_until(&service, Duration::from_secs(10), has_packets).await {
+        eprintln!("SKIP: the test window delivered no frames");
+        service.lock().await.shutdown_capture();
+        forwarder.abort();
+        let _ = window.kill();
+        return;
+    }
+    let pipe = format!(r"\\.\pipe\otomachi-test-away-{}", std::process::id());
+    let server = {
+        let (pipe, service) = (pipe.clone(), Arc::clone(&service));
+        tokio::spawn(async move {
+            let _ = run_server(&pipe, service, Default::default()).await;
+        })
+    };
+
+    show(window.id(), SW_MINIMIZE);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut client = None;
+    for _ in 0..100 {
+        client = PipeClient::connect(&pipe).await.ok();
+        if client.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let reply = client
+        .expect("the server listens")
+        .request(&update_settings_request(
+            1,
+            SettingsPatch {
+                quality_preset: Some("rendimiento".into()),
+                ..SettingsPatch::default()
+            },
+        ))
+        .await
+        .expect("a reply");
+    let accepted = matches!(reply.message_type, MessageType::EngineStatusResponse(_));
+    let (waiting, why) = {
+        let service = service.lock().await;
+        (service.state(), service.status().last_error)
+    };
+    // It keeps waiting for as long as the window stays away.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let still_waiting = service.lock().await.state();
+
+    show(window.id(), SW_RESTORE);
+    // Only the server's own retry can bring it back: the test runs none.
+    let back = wait_until(&service, Duration::from_secs(30), |s| {
+        s.state() == EngineState::Capturing && s.status().buffer_usage_percent > 0.0
+    })
+    .await;
+    let status = service.lock().await.status();
+
+    service.lock().await.shutdown_capture();
+    server.abort();
+    forwarder.abort();
+    let _ = window.kill();
+    let _ = window.wait();
+
+    assert!(accepted, "refused: {:?}", reply.message_type);
+    assert_eq!(waiting, EngineState::Recovering, "{why:?}");
+    assert!(why.is_some_and(|w| w.contains(EXE)));
+    assert_eq!(still_waiting, EngineState::Recovering);
+    assert!(
+        back,
+        "capture did not resume once restored: {}",
+        status.state
+    );
+    assert_eq!(status.fps, 30);
+}
+
+/// Minimizes or restores the windows of `pid`.
+fn show(pid: u32, how: SHOW_WINDOW_CMD) {
+    let windows = otomachi_capture_win::enumerate_windows().expect("windows");
+    for window in windows.iter().filter(|w| w.pid == pid) {
+        let handle = HWND(window.hwnd as *mut _);
+        // SAFETY: a stale handle only makes the call fail.
+        let _ = unsafe { ShowWindow(handle, how) };
+    }
 }

@@ -27,6 +27,12 @@ pub trait CaptureRunner: Send {
         codec: otomachi_common::Codec,
     ) -> Result<(), OtomachiError>;
 
+    /// Whether `source_id` names a program with no window to record right now
+    /// (closed, or minimized): why a restart for it fails, and not for good.
+    fn is_away(&self, _source_id: &str) -> bool {
+        false
+    }
+
     /// Generation of the current pipeline (0 before the first start).
     fn generation(&self) -> u64;
 

@@ -110,7 +110,7 @@ public static class Format
         var problems = new List<(bool, string)>();
         if (!string.IsNullOrEmpty(status.LastError))
         {
-            problems.Add((true, status.LastError));
+            problems.Add(ErrorText.Status(status.LastError));
         }
 
         if (!string.IsNullOrEmpty(status.LastSaveError))

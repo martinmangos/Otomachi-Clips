@@ -20,12 +20,18 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-11-30 — Cambiar ajustes con el programa ausente y selector vacío (ADR-052)
+
+- Con el programa elegido cerrado o minimizado, cualquier ajuste que reinicia la captura se rechazaba. Ahora se guarda y la app espera al programa.
+- El selector podía quedar vacío si marcaba la pestaña antes de que llegara la lista. Corregido, con indicador de carga.
+- La ventana ausente y la falta de codificador se explican en español llano.
+- **Pendiente:** aceptar en el selector un programa minimizado, y no reintentar sin fin un fallo de codificación.
+
 ## 2026-11-30 — Grabar el Explorador y las imágenes muy anchas (ADR-051)
 
 - Elegir Windows Explorer capturaba el escritorio de las dos pantallas (4480×1440), que ningún codificador H.264 aceptó: la app quedaba sin grabar. Ya nunca se elige el escritorio y gana la ventana que ofrece el selector.
 - Lo que supera el máximo del formato (4096 en H.264) se reduce en vez de fallar.
 - En Inicio queda solo «Guardar clip»; qué grabar se cambia desde la vista previa.
-- **Pendiente:** el error en lenguaje claro y no reintentar sin fin.
 
 ## 2026-11-30 — Diagnóstico para reportar fallos (ADR-050)
 

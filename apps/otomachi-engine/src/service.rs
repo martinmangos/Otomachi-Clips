@@ -105,6 +105,8 @@ pub struct EngineService {
     recovery: Option<Recovery>,
     /// Bumped on every scheduled retry and on cancel; a retry with another token is stale.
     recovery_token: u64,
+    /// A retry planned while answering a request, for the server to run.
+    pending_retry: Option<RecoveryRetry>,
     /// Owner of the real capture pipeline (`attach_capture_runner`).
     runner: Option<Box<dyn CaptureRunner>>,
     /// File that receives the config after successful IPC changes. `None`
@@ -176,6 +178,7 @@ impl EngineService {
             last_error: None,
             recovery: None,
             recovery_token: 0,
+            pending_retry: None,
             runner: None,
             config_path: None,
             list_encoders: real_encoders,
