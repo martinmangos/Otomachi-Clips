@@ -149,8 +149,37 @@ Las dos pérdidas tienen la misma forma, que también tuvo la de la tanda cortad
 - La hora del juego y la del motor se alinearon con el salto de 48,5 ms. Las marcas de Windows caen en refrescos de pantalla, así que fuera de ese punto la correspondencia es aproximada; la falta de la imagen la dice el propio clip.
 - Que un cuadro llegue a la pantalla con 2 o 4 refrescos en vez de 3 pasa en los 30 clips, también en los 28 sin pérdidas: por sí solo no la explica.
 
+### Registro de lo que hace la captura
+
+Con `OTOMACHI_METRICS_TRACE=1`, cada línea de métricas trae además `captured`: una entrada `[destino, marca, anotado]` por cada cosa que la captura hace con lo que Windows le entrega. Sin la variable no se guarda nada.
+
+| Destino | |
+|---|---|
+| 0 | usada: pasa al motor |
+| 1 | sobrante: se cierra sin copiar |
+| 2 | cambio pequeño: queda en espera (aunque además sobrara) |
+| 3 | el cambio en espera que el motor acaba usando |
+| 4 | un cambio en espera que se suelta sin usar |
+
+`marca` es la hora que Windows pone a la imagen y `anotado`, cuándo la tomó la captura; las dos en el contador de rendimiento (unidades de 100 ns), el mismo reloj que `frames.csv`. Cada llegada tiene un 0, 1 o 2; los 3 y 4 son el final de un 2.
+
+**Comprobado en 1 minuto de grabación** (4.649 usadas), moviendo el cursor unos 20 s:
+
+- En las 77 líneas, las llegadas anotadas son las entregas que contaba la captura, y las usadas, los cuadros que contaba el motor.
+- 1.564 en espera = 1 usada + 1.563 soltadas.
+- De 4.650 imágenes del control de ritmo, 4.649 están en el registro con un mismo desfase. La otra es el cambio pequeño que el motor usó: lleva la hora del hueco que llena, no la suya.
+- **Las entregas de más eran casi todas cambios pequeños:** 1.564 frente a 1 sobrante; unos 15 por segundo en reposo y 30 con el cursor en movimiento. No se sabe si en las tandas anteriores fue igual.
+- Cinco entradas del primer segundo se anotaron unos 500 ms después de su marca: la captura ya recibía mientras arrancaba la codificación.
+
+**Qué permite y qué no:**
+
+- Ante una imagen que falta, se mira si en ese hueco hay una entrega que no pasó al motor (1, 2 o 4) o no hay ninguna.
+- «Ninguna» no distingue que Windows no la compusiera de que no tuviera dónde ponerla porque sus 6 búferes estaban ocupados; `anotado − marca` dice si en ese momento la captura iba atrasada.
+- Un cambio pequeño en el hueco puede ser ajeno al juego: en reposo llegan unos 15 por segundo.
+- La marca no dice qué cuadro del juego es. Emparejando cada cuadro de un clip con las imágenes entre su presentación y la siguiente, con un desfase fijo, salen una a una 876 de 876, 840 de 876 y 759 de 877: el retraso de composición cambia durante la grabación.
+
 ## Pendiente
 
-- Anotar en la traza cada cuadro que la captura descarta, con su marca de tiempo, para saber dónde se pierden.
+- Una tanda larga con este registro, para saber dónde se pierden los cuadros.
 - Comparar la lectura con la de G-Helper. En un equipo que no sea ASUS sigue sin haber temperatura del procesador.
 - Las tandas de 2 y 4 h, las sesiones largas con audio y atribuir los parones de 100–170 ms de [ADR-036](036-small-changes-do-not-take-slots.md), que no aparecieron en ninguna tanda.

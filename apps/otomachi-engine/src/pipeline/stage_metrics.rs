@@ -71,6 +71,9 @@ pub struct StageMetrics {
     /// `[kind, now_us, pts_us, due_us]` on the video timeline, only with
     /// `OTOMACHI_METRICS_TRACE=1`.
     trace: Option<Vec<(u8, i64, i64, i64)>>,
+    /// What the capture did with each frame Windows handed it, also only
+    /// while tracing; see `otomachi_capture_win::JournalEntry`.
+    captured: Vec<[i64; 3]>,
 }
 
 impl StageMetrics {
@@ -92,7 +95,19 @@ impl StageMetrics {
             previous_deliveries: 0,
             samples: BTreeMap::new(),
             trace: std::env::var_os(TRACE_VARIABLE).map(|_| Vec::new()),
+            captured: Vec::new(),
         })
+    }
+
+    /// Whether every decision on every frame is wanted.
+    #[must_use]
+    pub const fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Adds the capture's entries to the interval.
+    pub fn captured(&mut self, mut entries: Vec<[i64; 3]>) {
+        self.captured.append(&mut entries);
     }
 
     pub fn record(&mut self, stage: Stage, took: Duration) {
@@ -127,9 +142,11 @@ impl StageMetrics {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         let trace = self.trace.as_mut().map(std::mem::take);
+        let captured = self.tracing().then(|| std::mem::take(&mut self.captured));
         let line = serde_json::json!({
             "unix_ms": unix_ms,
             "trace": trace,
+            "captured": captured,
             "stages": stages,
             "skipped_slots": now.skipped_slots.saturating_sub(self.previous.skipped_slots),
             "slow_encodes": now.slow_encodes.saturating_sub(self.previous.slow_encodes),
@@ -176,8 +193,32 @@ mod tests {
         assert_eq!(lines[0]["skipped_slots"], 2);
         assert_eq!(lines[0]["deliveries"], 150);
         assert_eq!(lines[1]["deliveries"], 0);
+        // Not tracing: no per-frame data at all.
+        assert!(lines[0]["trace"].is_null() && lines[0]["captured"].is_null());
         // Deltas, and no stage without samples.
         assert_eq!(lines[1]["skipped_slots"], 0);
         assert!(lines[1]["stages"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn while_tracing_each_line_has_the_frames_of_its_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.jsonl");
+        let mut metrics = StageMetrics::create(&path, StatsSnapshot::default()).unwrap();
+        metrics.trace = Some(Vec::new());
+        metrics.captured(vec![[1, 100, 105]]);
+        metrics.captured(vec![[0, 200, 205]]);
+        metrics.flush(StatsSnapshot::default(), 2);
+        metrics.flush(StatsSnapshot::default(), 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            lines[0]["captured"],
+            serde_json::json!([[1, 100, 105], [0, 200, 205]])
+        );
+        assert_eq!(lines[1]["captured"], serde_json::json!([]));
     }
 }

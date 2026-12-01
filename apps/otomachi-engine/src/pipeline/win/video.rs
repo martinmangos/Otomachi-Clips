@@ -62,6 +62,11 @@ impl<'a> VideoLoop<'a> {
             pacer.interval_ns(),
             otomachi_capture_win::display_refresh_hz().unwrap_or(60.0),
         );
+        let metrics = StageMetrics::from_environment(stats.snapshot());
+        let mut capture = capture;
+        if metrics.as_ref().is_some_and(StageMetrics::tracing) {
+            capture.keep_journal();
+        }
         Self {
             config,
             tx,
@@ -83,7 +88,7 @@ impl<'a> VideoLoop<'a> {
             last_stats: (Instant::now(), stats.snapshot()),
             sustained: SustainedRate::new(config.fps),
             encode_cost: Duration::ZERO,
-            metrics: StageMetrics::from_environment(stats.snapshot()),
+            metrics,
             cut: CutState::from_environment(),
         }
     }
@@ -139,6 +144,7 @@ impl<'a> VideoLoop<'a> {
 
     fn log_stats_when_due(&mut self) {
         if let Some(metrics) = self.metrics.as_mut() {
+            metrics.captured(self.capture.take_journal());
             metrics.tick(self.stats.snapshot(), self.capture.deliveries());
         }
         if self.last_stats.0.elapsed() < STATS_LOG_INTERVAL {

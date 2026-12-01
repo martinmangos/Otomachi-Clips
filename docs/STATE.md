@@ -24,7 +24,7 @@
 
 - Nuevo `otomachi-bench soak`: grabación larga con recursos en el tiempo, clips periódicos y parones. Tandas moderadas de 30 y 60 min completas, sin parones; la memoria privada pasa de 303 a 306 MB, **sin poder descartar aún una fuga lenta.**
 - En la de 30 min se perdió un 0,18 % de cuadros en dos momentos en que algo más cargó el PC; en la de 60, un 0,008 % (2 de 26.467), sin que esa carga lo explique. El control de ritmo no descartó ninguno en esa hora.
-- **No se sabe** si esos cuadros no los entrega Windows o los descarta la captura: esos descartes no se anotan.
+- **No se sabe** si en esas tandas los cuadros no los entregó Windows o los descartó la captura. Ahora, en modo de diagnóstico, se anota cada entrega y su destino; comprobado en 1 minuto, falta una tanda larga.
 - Una tanda cortada a los 33 min (cambió la pantalla capturada y se cerró la sesión; no se sabe qué lo inició) salió igual de limpia hasta entonces: 1 cuadro perdido de 13.934.
 - La zona térmica de Windows no sirve (27,9 °C con 120 W). La temperatura del procesador se lee ahora por el controlador de ASUS ya instalado, solo lectura y sin administrador (aprobado). Bajo carga se queda en 95 °C.
 - La vigilancia detiene el banco a 97 °C (máximo de Intel: 100 °C) y, con `-RequireCpu`, si no puede leerla. Solo equipos ASUS; no va en la app.

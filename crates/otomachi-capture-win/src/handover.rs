@@ -16,6 +16,7 @@ impl WgcCapture {
             return Ok(None);
         };
         let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
+        self.journal.note(Fate::Taken, sys_time);
         self.deliver(frame, sys_time).map(Some)
     }
 

@@ -32,6 +32,7 @@ impl WgcCapture {
             s.gpu_slot = None;
             s.gpu_prev = None;
             if let Some(frame) = s.small_change.take() {
+                self.journal.let_go(&frame);
                 let _ = frame.Close();
             }
         }

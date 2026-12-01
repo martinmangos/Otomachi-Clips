@@ -74,12 +74,16 @@ mod ablation;
 mod copy;
 mod delivery;
 mod handover;
+mod journal;
 mod listing;
 mod priority;
 mod session;
 mod sources;
 
+pub use copy::CopyStats;
 use delivery::{captured_before, instant_of};
+pub use journal::Entry as JournalEntry;
+use journal::Fate;
 pub use listing::{ListedWindow, MonitorModel, listable_windows, monitor_models};
 use sources::*;
 pub use sources::{
@@ -204,27 +208,6 @@ unsafe impl Send for Session {}
 // SAFETY: see above; no `&self` method touches the COM objects.
 unsafe impl Sync for Session {}
 
-/// Counters for the GPU → CPU copy path (`CopyResource` + `Map` + row copy).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CopyStats {
-    /// Frames copied since the capture was created.
-    pub frames: u64,
-    /// Total time spent copying those frames. `Map` waits for the GPU, so this
-    /// is the real per-frame cost seen by the pipeline.
-    pub total: Duration,
-}
-
-impl CopyStats {
-    /// Mean copy time per frame, or zero when no frame was copied yet.
-    #[must_use]
-    pub fn average(&self) -> Duration {
-        match u32::try_from(self.frames) {
-            Ok(n) if n > 0 => self.total / n,
-            _ => Duration::ZERO,
-        }
-    }
-}
-
 /// Windows Graphics Capture backed [`Capture`] implementation.
 pub struct WgcCapture {
     source: CaptureSource,
@@ -241,6 +224,8 @@ pub struct WgcCapture {
     not_before: Option<Instant>,
     /// How often Windows is asked for frames.
     delivery: delivery::Delivery,
+    /// Benchmark-only, see [`WgcCapture::keep_journal`].
+    journal: journal::Journal,
     /// GPU mode: frames stay in VRAM (see [`WgcCapture::gpu_frame`]) and
     /// `CapturedFrame::data` is empty.
     gpu_frames: bool,
@@ -265,6 +250,7 @@ impl WgcCapture {
             },
             not_before: None,
             delivery: delivery::Delivery::UNPACED,
+            journal: journal::Journal::OFF,
             gpu_frames: false,
             power_saving_gpu: false,
         }
@@ -403,7 +389,9 @@ impl WgcCapture {
             {
                 debug!("capture size changed to {}x{}", cs.Width, cs.Height);
                 s.pool_size = cs;
-                s.small_change = None;
+                if let Some(held) = s.small_change.take() {
+                    self.journal.let_go(&held);
+                }
                 if let Err(e) = s.pool.Recreate(
                     &s.device,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -429,8 +417,10 @@ impl WgcCapture {
         if let Some(interval) = sys_time.and_then(|t| self.delivery.observe(t, used)) {
             session::set_update_interval(&s.session, interval);
         }
+        self.journal.note(Fate::of(small, surplus), sys_time);
         if small {
             if let Some(older) = s.small_change.replace(frame) {
+                self.journal.let_go(&older);
                 let _ = older.Close();
             }
             return Ok(None);
@@ -442,6 +432,7 @@ impl WgcCapture {
         }
         // This picture is newer than any small change still waiting.
         if let Some(older) = s.small_change.take() {
+            self.journal.let_go(&older);
             let _ = older.Close();
         }
 

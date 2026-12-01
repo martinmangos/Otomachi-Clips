@@ -19,7 +19,7 @@ No había forma repetible de comparar dos versiones. `scripts/benchmark.ps1` nec
 - **Condiciones:** A sin la app, B abierta sin grabar, C versión anterior, D versión nueva. Orden barajado con semilla en cada repetición. Diferencias pareadas con intervalo bootstrap del 95 %; "claro" solo si excluye 0 con 3 pares o más.
 - **GPU:** contadores `\GPU Engine(*)\Utilization Percentage` por motor y proceso, sin administrador.
 - **Aislamiento:** el motor de prueba usa su propio pipe y su propia configuración; todo cuelga de un Job Object que lo cierra al terminar.
-- **Motor:** con `OTOMACHI_METRICS=<archivo>` escribe una línea por segundo con tiempos por etapa. Sin la variable no hace nada. `OTOMACHI_METRICS_TRACE=1` añade las decisiones de ritmo.
+- **Motor:** con `OTOMACHI_METRICS=<archivo>` escribe una línea por segundo con tiempos por etapa. Sin la variable no hace nada. `OTOMACHI_METRICS_TRACE=1` añade las decisiones de ritmo y qué hizo la captura con cada entrega ([ADR-049](049-resistance-tests-and-cpu-temperature.md)).
 
 ### Definiciones
 

@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// Counters for the GPU → CPU copy path (`CopyResource` + `Map` + row copy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyStats {
+    /// Frames copied since the capture was created.
+    pub frames: u64,
+    /// Total time spent copying those frames. `Map` waits for the GPU, so this
+    /// is the real per-frame cost seen by the pipeline.
+    pub total: Duration,
+}
+
+impl CopyStats {
+    /// Mean copy time per frame, or zero when no frame was copied yet.
+    #[must_use]
+    pub fn average(&self) -> Duration {
+        match u32::try_from(self.frames) {
+            Ok(n) if n > 0 => self.total / n,
+            _ => Duration::ZERO,
+        }
+    }
+}
+
 impl WgcCapture {
     /// Copies the frame's texture into a tightly packed BGRA buffer, reusing
     /// `buf`'s allocation when given. Returns `(width, height, pixels, copy_time)`.

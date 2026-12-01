@@ -194,7 +194,7 @@ Una sola grabación larga: recursos del motor en el tiempo, un clip cada cierto 
 target\release\otomachi-bench.exe soak benchmarks\scenarios\soak.toml --out <carpeta> --minutes 30 --save-every 120
 ```
 
-Escribe `report.md`, `soak.json`, `samples.csv` (incluye cuánta CPU y GPU 3D usa todo lo demás, sin nombres de programas) y `frames.csv` (cada cuadro de la carga). La pantalla se queda encendida mientras graba y la carga la cubre entera. Si la tanda se corta, no habrá `frames.csv` y los clips quedan sin validar: usa `otomachi-bench validate <clip> --seconds 15 --fps 60` con cada MP4.
+Escribe `report.md`, `soak.json`, `samples.csv` (incluye cuánta CPU y GPU 3D usa todo lo demás, sin nombres de programas) y `frames.csv` (cada cuadro de la carga). La pantalla se queda encendida mientras graba y la carga la cubre entera. Para saber dónde se pierde un cuadro, añade `--env OTOMACHI_METRICS_TRACE=1`: `metrics.jsonl` guarda cada decisión del ritmo y qué hizo la captura con cada entrega de Windows (unos 20 MB por hora). Si la tanda se corta, no habrá `frames.csv` y los clips quedan sin validar: usa `otomachi-bench validate <clip> --seconds 15 --fps 60` con cada MP4.
 
 ## Resultados
 
