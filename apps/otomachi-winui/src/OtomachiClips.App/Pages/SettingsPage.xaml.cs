@@ -50,7 +50,7 @@ public sealed partial class SettingsPage : Page
         _desktop = CreateDesktopSettings();
         _upload = CreateUploadSettings();
         _values = CreateValuesView();
-        _support = new SupportSection(new SupportControls(EngineStateCard, ShutdownButton, InfoEncoder, InfoFiles), Services);
+        _support = new SupportSection(new SupportControls(EngineStateCard, ShutdownButton, InfoEncoder, InfoFiles, ReportButton), Services);
         _updates = new UpdateCardView(UpdateCard, UpdateButton, Services.Updates);
         _folder = new FolderSettings(FolderChange, _feedback,
             (control, folder) => PatchAsync(control, new SettingsPatch { OutputDir = folder }));
@@ -264,4 +264,6 @@ public sealed partial class SettingsPage : Page
     private async void OnUploadTest(object sender, RoutedEventArgs e) => await _upload.TestAsync();
 
     private async void OnUpdateClicked(object sender, RoutedEventArgs e) => await _updates.ClickAsync();
+
+    private async void OnExportReport(object sender, RoutedEventArgs e) => await _support.ExportReportAsync(XamlRoot);
 }

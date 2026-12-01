@@ -114,6 +114,9 @@
                 <toolkit:SettingsCard x:Name="UpdateCard" Header="Versión">
                     <Button x:Name="UpdateButton" Width="{StaticResource SettingControlWidth}" Click="OnUpdateClicked" Content="Buscar actualizaciones" />
                 </toolkit:SettingsCard>
+                <toolkit:SettingsCard Description="Crea un archivo para reportarlo, sin clips ni sonido. Tú decides a quién enviarlo." Header="¿Algo falla?">
+                    <Button x:Name="ReportButton" Width="{StaticResource SettingControlWidth}" Click="OnExportReport" Content="Exportar diagnóstico" />
+                </toolkit:SettingsCard>
 
                 <!-- For support: nothing here is needed to use the app. -->
                 <toolkit:SettingsExpander Margin="0,24,0,0" Description="Solo hace falta si algo falla." Header="Información técnica">

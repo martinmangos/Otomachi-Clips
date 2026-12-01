@@ -28,7 +28,7 @@ impl WgcCapture {
             }
             CaptureSource::Application { pid } => {
                 let w = main_window_of_pid(*pid)?;
-                debug!("application pid {pid}: capturing window {:?}", w.title);
+                debug!("application pid {pid}: capturing its main window");
                 // SAFETY: the HWND comes from EnumWindows and was visible/non-minimized
                 // when selected; CreateForWindow validates it again.
                 unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(w.hwnd as *mut _)) }
@@ -81,12 +81,8 @@ impl WgcCapture {
         session
             .StartCapture()
             .map_err(|e| cap_err("StartCapture", e))?;
-        debug!(
-            "WGC started: {}x{} source={}",
-            pool_size.Width,
-            pool_size.Height,
-            self.source.label()
-        );
+        // No label: a window's is its title, which can be private.
+        debug!("WGC started: {}x{}", pool_size.Width, pool_size.Height);
 
         Ok(Session {
             device,

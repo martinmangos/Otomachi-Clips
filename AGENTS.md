@@ -30,7 +30,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 - Instalador (Native AOT + Velopack): `pwsh -File scripts\build-installer.ps1 -Version X.Y.Z`. Verificar AOT y XAML por el código de salida.
 - Los contratos de abajo (IPC, `clips.db`) también los usa C#: un cambio exige actualizar ambos lados.
 - Textos de la interfaz sin jerga (ADR-034): nada de «motor», «búfer», «bitrate», «códec» ni nombres de encoder fuera de «Información técnica».
-- Comprobaciones a mano pendientes: `docs/winui-verificacion.md`. Aislar pruebas de interfaz con `OTOMACHI_PIPE`, `OTOMACHI_DB` y `OTOMACHI_CONFIG`.
+- Comprobaciones a mano pendientes: `docs/winui-verificacion.md`. Aislar pruebas de interfaz con `OTOMACHI_PIPE`, `OTOMACHI_DB` y `OTOMACHI_CONFIG`; **el motor no las lee**: arráncalo aparte con `--pipe`, `--config` y `--output-dir`, y abre la app sin el motor a su lado (ADR-050).
 
 ## Estructura relevante
 - `crates/*/` — Librerías de lógica.

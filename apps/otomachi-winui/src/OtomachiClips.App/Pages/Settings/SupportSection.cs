@@ -1,4 +1,5 @@
 using CommunityToolkit.WinUI.Controls;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using OtomachiClips.App.Services;
 using OtomachiClips.Core.Engine;
@@ -7,11 +8,12 @@ using OtomachiClips.Core.Presentation;
 
 namespace OtomachiClips.App.Pages.Settings;
 
-internal sealed record SupportControls(SettingsCard State, Button Shutdown, TextBlock Encoder, TextBlock Files);
+internal sealed record SupportControls(
+    SettingsCard State, Button Shutdown, TextBlock Encoder, TextBlock Files, Button Report);
 
 /// <summary>
-/// The technical corner of the settings: what runs in the background, with which encoder and where
-/// its files are.
+/// What the settings offer when something fails: the report to send, what runs in the background,
+/// with which encoder and where its files are.
 /// </summary>
 internal sealed class SupportSection(SupportControls controls, AppServices services)
 {
@@ -24,6 +26,8 @@ internal sealed class SupportSection(SupportControls controls, AppServices servi
         controls.Encoder.Text = status?.Encoder is { Length: > 0 } encoder ? Format.EncoderName(encoder) : "—";
         controls.Shutdown.IsEnabled = status is not null;
     }
+
+    public Task ExportReportAsync(XamlRoot root) => new ReportExport(controls.Report, services).ExportAsync(root);
 
     public async Task ShutdownAsync()
     {

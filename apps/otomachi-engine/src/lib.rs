@@ -11,6 +11,7 @@ use tracing::{error, info, warn};
 pub mod audio;
 pub mod capabilities;
 pub mod hotkey;
+pub mod logging;
 pub mod pipeline;
 pub mod previews;
 pub mod service;

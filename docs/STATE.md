@@ -1,6 +1,6 @@
 # OtomachiClips — Project State
 
-**Última actualización:** 2026-11-29
+**Última actualización:** 2026-11-30
 
 **Plataformas de desarrollo:** Windows 11. Laptop Intel (i5-1335U, Intel UHD, 1920×1200 a 60 Hz, Rust 1.100.0, Visual Studio 2026, SDK 10.0.26100, .NET 10.0.404) y un equipo de escritorio NVIDIA.
 
@@ -19,6 +19,12 @@
 | M8 — Performance Governor | ✅ | Máquina de estados con histéresis. |
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
+
+## 2026-11-30 — Diagnóstico para reportar fallos (ADR-050)
+
+- Motor y app guardan 10 registros de hasta 2 MB (antes 2 sesiones), y el motor anota sus *panics*.
+- «Exportar diagnóstico» (Ajustes → General) crea un ZIP local sin clips ni sonido, ocultando clave, servidor, títulos de ventana, usuario, equipo y rutas. Nada lo envía.
+- Probado con datos inventados y una vez en la app publicada y aislada. **Pendiente:** instalación real, otros equipos y los cierres dentro de un controlador.
 
 ## 2026-11-29/30 — Pruebas de resistencia (ADR-049)
 

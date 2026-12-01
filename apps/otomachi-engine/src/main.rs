@@ -15,6 +15,7 @@ use otomachi_common::{EngineConfig, LoadOutcome};
 #[cfg(windows)]
 use otomachi_engine::capabilities::{self, CapabilityState};
 use otomachi_engine::hotkey::{HotkeyBinding, HotkeyController};
+use otomachi_engine::logging;
 use otomachi_engine::pipeline::{
     PipelineRunner, TaggedEvent, forward_events, parse_dynamic_source, spawn_recovery,
 };
@@ -283,7 +284,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return diagnose_encoders();
     }
 
-    let log_path = init_logging(&args.config_path);
+    let log_path = logging::init(&args.config_path);
 
     // Priority: command line > config file > built-in defaults.
     let (config, persist_path) = load_config(&args.config_path);
@@ -371,56 +372,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     service.lock().await.shutdown_capture();
     warn!("engine stopped");
     Ok(())
-}
-
-/// Logs to stdout and to `<config dir>/logs/engine.log`; returns the log path.
-///
-/// The previous run's log is kept as `engine.log.1`. A log file that cannot
-/// be opened never stops the engine: stdout logging stays and one warning is
-/// emitted.
-fn init_logging(config_path: &Path) -> PathBuf {
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-
-    let log_path = config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("logs")
-        .join("engine.log");
-    let file = (|| {
-        let dir = log_path.parent().expect("log path has a parent");
-        std::fs::create_dir_all(dir)?;
-        // shortcut: no size cap within a run, add rotation if logs grow large in long sessions
-        if log_path.exists() {
-            std::fs::rename(&log_path, dir.join("engine.log.1"))?;
-        }
-        std::fs::File::create(&log_path)
-    })();
-    let (file_layer, file_error) = match file {
-        Ok(file) => (
-            Some(
-                tracing_subscriber::fmt::layer()
-                    .with_ansi(false)
-                    .with_writer(std::sync::Mutex::new(file)),
-            ),
-            None,
-        ),
-        Err(err) => (None, Some(err)),
-    };
-
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .with(file_layer)
-        .init();
-
-    if let Some(err) = file_error {
-        warn!(path = %log_path.display(), "cannot open engine log file, logging to stdout only: {err}");
-    }
-    log_path
 }
 
 /// Reads the engine config file and returns the path IPC changes are saved to.

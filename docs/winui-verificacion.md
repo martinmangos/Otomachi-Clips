@@ -2,7 +2,9 @@
 
 Lo automático lo cubren las pruebas (`dotnet test`, `scripts/check.ps1`) y el CI. Aquí solo queda lo
 que hay que mirar o escuchar en la app en ejecución. Para aislar las pruebas usa `OTOMACHI_PIPE`,
-`OTOMACHI_DB` y `OTOMACHI_CONFIG`.
+`OTOMACHI_DB` y `OTOMACHI_CONFIG`. **El motor no lee esas variables:** arráncalo antes con
+`--pipe`, `--config` y `--output-dir` ([ADR-050](adr/050-diagnostic-report.md)); si lo arranca la app,
+usa los ajustes reales.
 
 ## Inicio y biblioteca
 - [ ] Estado «Recuperando la captura»
@@ -24,6 +26,7 @@ que hay que mirar o escuchar en la app en ejecución. Para aislar las pruebas us
 - [ ] Interruptores y volumen de aviso y sonido
 - [ ] Subida: editar los campos y «Probar conexión»
 - [ ] Información técnica y «Apagar» con confirmación
+- [ ] «Exportar diagnóstico» en una instalación real: aviso, carpeta abierta, cancelar y lo que lleva el archivo
 
 ## Sistema
 - [ ] Bandeja: ejecutar cada entrada y clic izquierdo
