@@ -69,6 +69,20 @@ En la laptop híbrida, con el banco de carga dibujando en la NVIDIA como si fuer
 
 Pruebas automáticas: criterio, lectura de contadores y supervisor en Rust; espera de la app, textos y aviso en C#.
 
+## Cuando la pantalla principal va a la GPU dedicada (2026-12-01)
+
+Se movió el cable de la pantalla externa al USB-C que ASUS anuncia con G-SYNC, y esa pantalla (la principal) pasó a manejarla la NVIDIA. Se comprobó con la configuración de pantallas de Windows y con `nvidia-smi`. Los hechos:
+
+- **La GPU predeterminada de un proceso nuevo es la que maneja la pantalla principal.** Con la pantalla en la NVIDIA, DXGI la lista primero y `otomachi-engine.exe` graba en ella. Una copia del motor instalado, arrancada aparte, lo mostró: grabó en la NVIDIA y sin supervisor.
+- **El supervisor no se activa** (`supervisor::available()` ve que el proceso ya está en la GPU de alto rendimiento) y la opción de Ajustes no aparece, porque no hay nada entre lo que elegir. La app graba siempre en la NVIDIA. La regla de esta decisión supone que la predeterminada es la integrada.
+- Una corrida de tres rondas con Overwatch (2560×1440, partida real, NVIDIA al 78–94 % y a 87 °C con freno por software) **no comparó Intel contra NVIDIA**: todos los grabadores acabaron en la NVIDIA. Lo medido ahí es grabar en la NVIDIA con el juego saturándola: 33–44 imágenes nuevas por segundo de 60, 12–21 turnos saltados por segundo, `p99` de codificación de 35 a 85 ms, NVENC al 9–15 %. En ventana o en pantalla no hubo diferencia. PresentMon se detuvo a los dos minutos (probablemente por varias sesiones a la vez), así que no hay FPS del juego fiables.
+- Una medición parcial anterior (35 imágenes por segundo «desde la Intel») también era de la NVIDIA y no vale.
+- Con la pantalla en la Intel, lo medido en esta decisión sigue valiendo.
+
+**Decisión de la persona:** dejarlo así por ahora.
+
+**Falta:** elegir un adaptador de forma explícita (grabar en la Intel aunque la pantalla esté en la NVIDIA) y repetir la comparación con una sola sesión de PresentMon.
+
 ## Pendiente y límites
 
 - **Medir FPS con un juego usando la versión final**, y de paso con `OTOMACHI_NO_GPU_PRIORITY=1`.

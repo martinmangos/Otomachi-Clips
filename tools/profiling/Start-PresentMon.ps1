@@ -7,7 +7,9 @@ param(
     [Parameter(Mandatory)][string]$Out,
     [Parameter(Mandatory)][ValidateRange(10, 7200)][int]$Seconds,
     # Other programs to record besides ours, such as the game being measured.
-    [ValidatePattern('^[\w .()-]+\.exe$')][string[]]$AlsoProcess = @()
+    [ValidatePattern('^[\w .()-]+\.exe$')][string[]]$AlsoProcess = @(),
+    # Another name lets a second recording run beside one that is still going.
+    [ValidatePattern('^[\w-]+$')][string]$SessionName = 'OtomachiBench'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -29,7 +31,7 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
     throw "PresentMon signature is $($signature.Status)"
 }
 
-$arguments = @('--session_name', 'OtomachiBench', '--stop_existing_session')
+$arguments = @('--session_name', $SessionName, '--stop_existing_session')
 $watched = @('gpu-workload.exe', 'otomachi-engine.exe', 'obs64.exe', 'dwm.exe') + $AlsoProcess
 foreach ($name in $watched) {
     $arguments += '--process_name', "`"$name`""

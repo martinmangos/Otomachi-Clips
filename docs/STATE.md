@@ -26,6 +26,7 @@
 - En PCs con dos GPU el motor graba en la que dibuja lo grabado y cambia solo; en Ajustes se puede fijar. Con una GPU no cambia nada.
 - Probado con adaptadores reales y una carga sintética: subir, volver a los 2 minutos, relevo tras matar el proceso y apagado limpio.
 - **Pendiente:** repetir los FPS con un juego y la versión final; el 30–40 % que sigue costando grabar no tiene causa establecida; AMD sin probar.
+- **2026-12-01:** con la pantalla principal en la GPU dedicada (otro puerto USB-C), el proceso nuevo graba en ella, el supervisor no se activa y el cambio automático no actúa. Con Overwatch al máximo grabar así sale entrecortado (33–44 de 60). Falta poder elegir la integrada de forma explícita. Detalle en ADR-053.
 
 ## 2026-11-30 — Cambiar ajustes con el programa ausente y selector vacío (ADR-052)
 
