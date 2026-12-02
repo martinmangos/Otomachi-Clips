@@ -20,6 +20,12 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-12-01 — Grabar en una GPU elegida (ADR-054)
+
+- El motor puede grabar en cualquiera de las dos GPU sin importar cuál da Windows al proceso, y sin reiniciarse. Sabe qué GPU maneja cada pantalla (la configuración de pantallas de Windows lo dice; DXGI no).
+- Con Roblox real, grabar desde la GPU que dibuja el juego casi no cuesta FPS (−1 % a 0 %); grabar desde la otra cuesta entre −37 % y −47 %. Por eso **no se prueba la otra GPU en caliente**; si la grabación se entrecorta, la app avisa y sugiere qué ceder.
+- `--diagnose-gpus` da el informe de una PC: conexión de GPU y pantallas, y una prueba de captura y codificador en cada GPU. Pendiente: AMD, escritorio, Overwatch con la integrada, limitar FPS.
+
 ## 2026-11-30 — Grabar en la GPU que dibuja (ADR-053)
 
 - Medido con un juego en la dedicada: grabando la pantalla en la integrada, 77 FPS; en la dedicada, 96; sin grabar, unos 162.

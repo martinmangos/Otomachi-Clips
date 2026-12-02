@@ -7,9 +7,9 @@
 //! [`watch`]es what is recorded and ends with a code that says which one comes
 //! next. A PC with one GPU runs the engine directly, as before.
 
+pub mod behind;
 pub mod decide;
 pub mod observe;
-pub mod placement;
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "job objects and a named mutex are Win32 calls")]
 pub mod supervisor;

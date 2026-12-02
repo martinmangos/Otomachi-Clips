@@ -123,6 +123,11 @@ fn capture_test(adapter: AdapterId, monitor: u32) -> String {
     }
 }
 
+/// Some drivers register their name with a mis-encoded "®".
+fn mend(name: &str) -> String {
+    name.replace("Â®", "®")
+}
+
 /// Whether a hardware H.264 encoder opens on `adapter`.
 fn encoder_test(adapter: &Adapter) -> String {
     let device = match video_device(Some(adapter.luid)) {
@@ -146,9 +151,15 @@ fn encoder_test(adapter: &Adapter) -> String {
     };
     match MfVideoEncoder::open(settings, options) {
         Ok(encoder) if encoder.is_hardware() => {
-            format!("codificador de hardware H.264: {}", encoder.backend_name())
+            format!(
+                "codificador de hardware H.264: {}",
+                mend(encoder.backend_name())
+            )
         }
-        Ok(encoder) => format!("solo codificador por software: {}", encoder.backend_name()),
+        Ok(encoder) => format!(
+            "solo codificador por software: {}",
+            mend(encoder.backend_name())
+        ),
         Err(error) => format!("sin codificador de hardware H.264 ({error})"),
     }
 }

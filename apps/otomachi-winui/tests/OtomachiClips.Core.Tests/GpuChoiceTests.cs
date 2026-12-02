@@ -53,6 +53,26 @@ public class GpuChoiceTests
     }
 
     [Fact]
+    public void A_recording_that_falls_behind_is_said_in_plain_words_with_what_to_try()
+    {
+        var status = new EngineStatus
+        {
+            Warning = "the recording falls behind: the GPU is too busy",
+            Hotkey = "Ctrl+F9",
+            HotkeyRegistered = true,
+        };
+
+        var (isError, text) = Assert.Single(Format.Problems(status));
+
+        Assert.False(isError);
+        Assert.Contains("Ligera", text);
+        Assert.Contains("30 FPS", text);
+        Assert.DoesNotContain("GPU", text);
+        // Any other warning passes as it is.
+        Assert.Equal("microphone unavailable", ErrorText.Warning("microphone unavailable"));
+    }
+
+    [Fact]
     public void The_choices_are_the_ones_the_engine_takes()
     {
         Assert.Equal(["auto", "power_saving", "high_performance"], GpuText.Choices.Select(c => c.Value));

@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use super::*;
 
+/// What the status says when the recording falls behind; the app puts it in
+/// plain words.
+pub const RECORDING_BEHIND: &str = "the recording falls behind: the GPU is too busy";
+
 /// The recording as the GPU watcher sees it at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuView {
@@ -61,6 +65,15 @@ impl EngineService {
         if let Err(error) = self.set_source(&source) {
             // A program with no window starts on the new GPU when it is back.
             warn!(%error, "the recording will use the new GPU when it can start");
+        }
+    }
+
+    /// Says in the status that the recording falls behind, or no longer does.
+    pub fn set_recording_behind(&mut self, behind: bool) {
+        if behind {
+            self.last_warning = Some(RECORDING_BEHIND.to_string());
+        } else if self.last_warning.as_deref() == Some(RECORDING_BEHIND) {
+            self.last_warning = None;
         }
     }
 

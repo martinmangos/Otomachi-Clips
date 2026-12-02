@@ -128,7 +128,7 @@ public static class Format
 
         if (!string.IsNullOrEmpty(status.Warning))
         {
-            problems.Add((false, status.Warning));
+            problems.Add((false, ErrorText.Warning(status.Warning)));
         }
 
         if (!string.IsNullOrEmpty(status.Hotkey) && !status.HotkeyRegistered)

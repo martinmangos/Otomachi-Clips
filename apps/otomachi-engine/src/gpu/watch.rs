@@ -18,9 +18,9 @@ use otomachi_ipc::CaptureGpu;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
+use super::behind::Behind;
 use super::decide::{Health, Observation, Switcher, forced, wanted};
 use super::observe::{Adapters, Recorded, Use, observe};
-use super::placement::{Move, Placement};
 use super::{EXIT_HIGH_PERFORMANCE_FAILED, Role};
 use crate::pipeline::{DynamicSource, followed_target, parse_dynamic_source};
 use crate::service::{EngineService, GpuView};
@@ -210,7 +210,9 @@ struct Watcher {
     counters: Option<GpuCounters>,
     switcher: Switcher,
     health: Health,
-    placement: Placement,
+    behind: Behind,
+    /// The notice about a recording that falls behind has to change.
+    notice: Option<bool>,
     source: Option<String>,
     /// The recording on the other GPU did not produce video.
     explicit_failed: bool,
@@ -229,7 +231,8 @@ impl Watcher {
             counters,
             switcher: Switcher::default(),
             health: Health::default(),
-            placement: Placement::default(),
+            behind: Behind::default(),
+            notice: None,
             source: None,
             explicit_failed: false,
         }
@@ -247,20 +250,10 @@ impl Watcher {
         }
     }
 
-    /// The other GPU, when this process can record on it by itself.
-    fn other(&self) -> Option<Role> {
-        let other = match self.current {
-            Role::PowerSaving => Role::HighPerformance,
-            Role::HighPerformance => Role::PowerSaving,
-        };
-        (self.setup.reach(other, self.explicit_failed) == Reach::InProcess).then_some(other)
-    }
-
     fn note_source(&mut self, view: &GpuView, now: Instant) {
         if self.source.as_ref() != Some(&view.source) {
             if self.source.is_some() {
                 self.switcher.source_changed(now);
-                self.placement.new_source();
             }
             self.source = Some(view.source.clone());
         }
@@ -287,6 +280,9 @@ impl Watcher {
             let target = recorded(&view.source, &names, &self.setup.cards);
             observe(&uses, &names, &target, &self.setup.counters)
         });
+        if let Some(on) = self.behind.step(now, view.stats, view.recording) {
+            self.notice = Some(on);
+        }
         if let Some(action) = self.check_video(view, now, seen.as_ref()) {
             return action;
         }
@@ -294,7 +290,6 @@ impl Watcher {
             view.preference != GpuPreference::Auto || !self.setup.automatic || !view.recording;
         if stays {
             self.switcher.reset();
-            self.placement.reset();
             return Action::Stay;
         }
         self.decide(view, now, seen.as_ref())
@@ -328,34 +323,7 @@ impl Watcher {
     }
 
     fn decide(&mut self, view: &GpuView, now: Instant, seen: Option<&Observation>) -> Action {
-        // A recording that goes badly tries the other GPU, and keeps what measures better.
-        match self
-            .placement
-            .step(now, self.current, view.stats, view.recording, self.other())
-        {
-            Some(Move::Try(role)) => {
-                info!(
-                    to = role.as_arg(),
-                    "the recording goes badly: trying the other GPU"
-                );
-                return self.route(role);
-            }
-            Some(Move::Revert(role)) => {
-                info!(
-                    to = role.as_arg(),
-                    "the other GPU did not do better: going back"
-                );
-                return self.route(role);
-            }
-            None => {}
-        }
-        if self.placement.trying() || self.placement.pinned(now) {
-            self.switcher.reset();
-            return Action::Stay;
-        }
-        let want = seen
-            .and_then(|seen| wanted(seen, self.current))
-            .filter(|role| *role == self.current || !self.placement.rejects(now, *role));
+        let want = seen.and_then(|seen| wanted(seen, self.current));
         debug!(?seen, ?want, current = self.current.as_arg(), "GPU look");
         let Some(role) = self.switcher.step(now, self.current, want, view.replay) else {
             return Action::Stay;
@@ -392,7 +360,11 @@ pub async fn watch(service: Arc<Mutex<EngineService>>, setup: Setup) -> u8 {
     loop {
         tokio::time::sleep(LOOK_EVERY).await;
         let view = service.lock().await.gpu_view();
-        match watcher.look(&view, Instant::now()) {
+        let action = watcher.look(&view, Instant::now());
+        if let Some(on) = watcher.notice.take() {
+            service.lock().await.set_recording_behind(on);
+        }
+        match action {
             Action::Stay => {}
             Action::Handover(code) => return code,
             Action::Move(role) => {

@@ -263,6 +263,12 @@ async fn session(args: Args) -> Result<u8, Box<dyn std::error::Error>> {
         "starting OtomachiClips engine"
     );
 
+    // How the PC is wired, in the log: a report of a failure then carries it.
+    #[cfg(windows)]
+    for line in gpu_report::topology() {
+        info!("{line}");
+    }
+
     // Before anything is opened: this engine may be on the wrong GPU.
     #[cfg(windows)]
     let chosen = match gpu::choose(&args, config.capture_gpu) {

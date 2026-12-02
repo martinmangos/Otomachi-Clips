@@ -2,6 +2,7 @@
 
 - **Fecha:** 2026-11-30
 - **Estado:** Implementado y probado con adaptadores reales en una laptop híbrida Intel + NVIDIA. **Falta repetir la medición con un juego usando esta versión**, y probar en AMD y en otros equipos.
+- **Corregido por:** [ADR-054](054-recording-on-a-chosen-gpu.md): con la pantalla en la dedicada, el proceso arranca en ella y puede grabar en la otra sin supervisor.
 - **Relación:** cambia lo que [ADR-031](031-hardware-encoding-by-adapter.md) dejó (grabar siempre en el adaptador predeterminado); completa [ADR-045](045-recording-on-another-gpu.md), que solo midió el juego en la integrada.
 
 ## El problema
