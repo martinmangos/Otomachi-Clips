@@ -62,6 +62,15 @@ pub trait CaptureRunner: Send {
 
     /// What was measured on this PC, for the pipelines started after this call.
     fn set_capabilities(&mut self, _capabilities: &crate::capabilities::Capabilities) {}
+
+    /// The GPU for the pipelines started after this call (`None`: the
+    /// process's default one, ADR-054).
+    fn set_adapter(&mut self, _adapter: Option<otomachi_common::AdapterId>) {}
+
+    /// The counters of the running pipeline; `None` while none runs.
+    fn stats(&self) -> Option<crate::pipeline::StatsSnapshot> {
+        None
+    }
 }
 
 /// Feeds tagged pipeline events into the service until the channel closes.

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use otomachi_capture::{Capture, CapturedFrame};
+use otomachi_common::AdapterId;
 use otomachi_common::{CaptureSource, FrameMeta, OtomachiError};
 use tracing::{debug, info, warn};
 use windows::{
@@ -73,6 +74,7 @@ pub use windows::Win32::Graphics::Direct3D11::{
 mod ablation;
 mod copy;
 mod delivery;
+pub mod displays;
 pub mod gpu_load;
 mod handover;
 mod journal;
@@ -232,6 +234,9 @@ pub struct WgcCapture {
     gpu_frames: bool,
     /// Benchmark-only, see [`WgcCapture::use_power_saving_gpu`].
     power_saving_gpu: bool,
+    /// The adapter the capture's device is created on (ADR-054); `None`: the
+    /// process's default one.
+    adapter: Option<AdapterId>,
 }
 
 impl WgcCapture {
@@ -254,6 +259,7 @@ impl WgcCapture {
             journal: journal::Journal::OFF,
             gpu_frames: false,
             power_saving_gpu: false,
+            adapter: None,
         }
     }
 

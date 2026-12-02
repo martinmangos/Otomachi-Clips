@@ -2,6 +2,7 @@
 //!
 //! Shared types and state machines for the OtomachiClips engine.
 
+pub mod adapter;
 pub mod capture;
 pub mod config;
 pub mod encoder;
@@ -10,6 +11,7 @@ pub mod metadata;
 pub mod performance;
 pub mod state;
 
+pub use adapter::AdapterId;
 pub use capture::{CaptureSource, FrameMeta};
 pub use config::{
     AudioConfig, ConfigError, EngineConfig, GpuPreference, LoadOutcome, OutputResolution,

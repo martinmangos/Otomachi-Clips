@@ -86,6 +86,7 @@ impl Recording {
             output_resolution: OutputResolution::Native,
             allow_software_encoder: false,
             codec,
+            adapter: None,
         };
         adjust(&mut settings);
         let (sender, events) = tokio::sync::mpsc::channel(512);

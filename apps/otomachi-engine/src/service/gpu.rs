@@ -19,6 +19,8 @@ pub struct GpuView {
     pub away: bool,
     /// What the replay memory holds at most.
     pub replay: Duration,
+    /// The counters of the running pipeline: how well the recording goes.
+    pub stats: Option<crate::pipeline::StatsSnapshot>,
 }
 
 impl EngineService {
@@ -40,6 +42,25 @@ impl EngineService {
                 .as_ref()
                 .is_some_and(|r| r.is_away(&self.capture_source_id)),
             replay: Duration::from_secs(u64::from(self.config.replay_duration_seconds)),
+            stats: self.runner.as_ref().and_then(|r| r.stats()),
+        }
+    }
+
+    /// Records on `adapter` from now (`None`: the process's default GPU). The
+    /// pipeline restarts, so the replay memory starts again (ADR-054).
+    pub fn set_capture_adapter(&mut self, adapter: Option<otomachi_common::AdapterId>) {
+        let Some(runner) = self.runner.as_mut() else {
+            return;
+        };
+        runner.set_adapter(adapter);
+        if !self.config.replay_enabled || self.state == EngineState::Stopped {
+            return;
+        }
+        // What a pipeline start needs is the same as for a new source.
+        let source = self.capture_source_id.clone();
+        if let Err(error) = self.set_source(&source) {
+            // A program with no window starts on the new GPU when it is back.
+            warn!(%error, "the recording will use the new GPU when it can start");
         }
     }
 

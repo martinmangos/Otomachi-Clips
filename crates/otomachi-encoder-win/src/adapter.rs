@@ -35,6 +35,24 @@ impl AdapterLuid {
     }
 }
 
+impl From<AdapterLuid> for otomachi_common::AdapterId {
+    fn from(luid: AdapterLuid) -> Self {
+        Self {
+            high: luid.high,
+            low: luid.low,
+        }
+    }
+}
+
+impl From<otomachi_common::AdapterId> for AdapterLuid {
+    fn from(id: otomachi_common::AdapterId) -> Self {
+        Self {
+            high: id.high,
+            low: id.low,
+        }
+    }
+}
+
 impl From<LUID> for AdapterLuid {
     fn from(luid: LUID) -> Self {
         Self {

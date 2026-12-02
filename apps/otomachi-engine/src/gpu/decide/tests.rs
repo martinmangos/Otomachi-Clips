@@ -12,7 +12,50 @@ fn program(high_performance: f64, power_saving: f64) -> Observation {
 fn screen(busiest_on_high_performance: f64) -> Observation {
     Observation::Screen {
         busiest_on_high_performance,
+        driven_by: None,
     }
+}
+
+fn screen_driven_by(busiest_on_high_performance: f64, role: Role) -> Observation {
+    Observation::Screen {
+        busiest_on_high_performance,
+        driven_by: Some(role),
+    }
+}
+
+#[test]
+fn with_no_game_a_screen_is_recorded_where_it_is_driven() {
+    // The screen on the high-performance GPU, nothing drawing: stay there.
+    assert_eq!(
+        wanted(
+            &screen_driven_by(0.0, Role::HighPerformance),
+            Role::HighPerformance
+        ),
+        Some(Role::HighPerformance)
+    );
+    assert_eq!(
+        wanted(
+            &screen_driven_by(0.0, Role::HighPerformance),
+            Role::PowerSaving
+        ),
+        Some(Role::HighPerformance)
+    );
+    // On the integrated one with no game: there.
+    assert_eq!(
+        wanted(
+            &screen_driven_by(0.0, Role::PowerSaving),
+            Role::HighPerformance
+        ),
+        Some(Role::PowerSaving)
+    );
+    // A game on the high-performance GPU wins even if the screen is elsewhere.
+    assert_eq!(
+        wanted(
+            &screen_driven_by(30.0, Role::PowerSaving),
+            Role::PowerSaving
+        ),
+        Some(Role::HighPerformance)
+    );
 }
 
 #[test]

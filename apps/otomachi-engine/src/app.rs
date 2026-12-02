@@ -5,6 +5,8 @@
 mod args;
 #[cfg(windows)]
 mod gpu;
+#[cfg(windows)]
+mod gpu_report;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -130,12 +132,14 @@ fn attach_pipeline(
     args: &Args,
     audio: bool,
     allow_software: bool,
+    adapter: Option<otomachi_common::AdapterId>,
 ) -> Result<Attached, Box<dyn std::error::Error>> {
     let (tx, rx) = tokio::sync::mpsc::channel(512);
     service.attach_capture_runner(Box::new(
         PipelineRunner::new(tx)
             .with_audio(audio)
-            .with_allow_software_encoder(allow_software),
+            .with_allow_software_encoder(allow_software)
+            .with_adapter(adapter),
     ));
     let mut pending_source = None;
     match service.set_source(source) {
@@ -279,11 +283,19 @@ async fn session(args: Args) -> Result<u8, Box<dyn std::error::Error>> {
     service.set_config_path(persist_path);
     info!(output = %service.output_dir().display(), "clips folder");
 
+    // For measuring: the GPU that records, whatever this process's default is.
+    #[cfg(windows)]
+    let adapter = match args.capture_adapter.as_deref() {
+        Some(choice) => gpu::explicit_adapter(choice)?,
+        None => chosen.as_ref().and_then(gpu::Chosen::initial_adapter),
+    };
+    #[cfg(not(windows))]
+    let adapter = None;
     // Real pipeline (default): the service owns it; its events come back over `events`.
     let attached = if args.simulated {
         Attached::default()
     } else {
-        attach_pipeline(&mut service, &source, &args, audio, allow_software)?
+        attach_pipeline(&mut service, &source, &args, audio, allow_software, adapter)?
     };
     #[cfg(windows)]
     if let Some(chosen) = &chosen {
@@ -358,6 +370,11 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     if args.diagnose_encoders {
         diagnose_encoders()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    #[cfg(windows)]
+    if args.diagnose_gpus {
+        println!("{}", gpu_report::report());
         return Ok(ExitCode::SUCCESS);
     }
     #[cfg(windows)]

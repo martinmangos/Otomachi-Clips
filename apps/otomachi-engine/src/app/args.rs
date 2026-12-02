@@ -26,10 +26,17 @@ pub(super) struct Args {
     pub(super) allow_software_encoder: bool,
     /// `--diagnose-encoders`: test every encoder route, print the report, exit.
     pub(super) diagnose_encoders: bool,
+    /// `--diagnose-gpus`: print how this PC's GPUs and screens are wired and
+    /// what each GPU can do, then exit (ADR-054).
+    pub(super) diagnose_gpus: bool,
     /// `--probe-encoders <JSON>`: be the capability probe process (ADR-033).
     pub(super) probe_encoders: Option<String>,
     /// `--no-gpu-switching`: record on this process's GPU only.
     pub(super) no_gpu_switching: bool,
+    /// `--capture-adapter`: `default`, `power-saving` or `high-performance`,
+    /// the GPU that captures and encodes whatever this process's default is
+    /// (ADR-054). For measuring.
+    pub(super) capture_adapter: Option<String>,
     /// `--gpu-role`: set by the supervisor, which started this engine (ADR-053).
     pub(super) gpu_role: Option<Role>,
     /// `--gpu-blocked <WHY>`: set by the supervisor once the high-performance
@@ -53,7 +60,9 @@ fn print_help() {
          --no-audio            Do not capture system audio (video-only MP4 clips)\n    \
          --allow-software-encoder  Accept the CPU H.264 encoder if no hardware encoder works (default: fail)\n    \
          --no-gpu-switching    On a PC with two GPUs, do not change which one records\n    \
+         --capture-adapter <G> default | power-saving | high-performance: the GPU that records, for measuring\n    \
          --diagnose-encoders   Test every encoder route on this PC, print a report and exit\n    \
+         --diagnose-gpus       Show how this PC's GPUs and screens are wired and what each GPU does, and exit\n    \
          -h, --help           Print this help",
         env!("CARGO_PKG_VERSION")
     );
@@ -73,8 +82,10 @@ impl Default for Args {
             no_audio: false,
             allow_software_encoder: false,
             diagnose_encoders: false,
+            diagnose_gpus: false,
             probe_encoders: None,
             no_gpu_switching: false,
+            capture_adapter: None,
             gpu_role: None,
             gpu_blocked: None,
         }
@@ -103,7 +114,15 @@ pub(super) fn parse_args(mut given: impl Iterator<Item = String>) -> Result<Args
             "--no-audio" => args.no_audio = true,
             "--allow-software-encoder" => args.allow_software_encoder = true,
             "--no-gpu-switching" => args.no_gpu_switching = true,
+            "--capture-adapter" => {
+                let choice = value(&mut given, "--capture-adapter")?;
+                if !["default", "power-saving", "high-performance"].contains(&choice.as_str()) {
+                    return Err(format!("unknown --capture-adapter: {choice}"));
+                }
+                args.capture_adapter = Some(choice);
+            }
             "--diagnose-encoders" => args.diagnose_encoders = true,
+            "--diagnose-gpus" => args.diagnose_gpus = true,
             // Started by the engine itself, not by people: left out of the help.
             "--probe-encoders" => {
                 args.probe_encoders = Some(value(&mut given, "--probe-encoders")?);

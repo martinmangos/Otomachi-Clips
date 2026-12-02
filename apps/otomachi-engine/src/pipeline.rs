@@ -135,6 +135,9 @@ pub struct PipelineConfig {
     pub codec: otomachi_common::Codec,
     /// What the capability probe advises for `codec` (ADR-033).
     pub routes: crate::capabilities::RoutePlan,
+    /// The GPU that captures, converts and encodes; `None`: the process's
+    /// default one (ADR-054).
+    pub adapter: Option<otomachi_common::AdapterId>,
 }
 
 /// A [`PipelineEvent`] tagged with the generation of the pipeline that produced

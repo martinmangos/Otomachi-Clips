@@ -9,6 +9,7 @@
 
 pub mod decide;
 pub mod observe;
+pub mod placement;
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "job objects and a named mutex are Win32 calls")]
 pub mod supervisor;

@@ -14,6 +14,7 @@ pub struct PipelineRunner {
     output_resolution: otomachi_common::OutputResolution,
     allow_software_encoder: bool,
     capabilities: Capabilities,
+    adapter: Option<otomachi_common::AdapterId>,
     paused: Arc<AtomicBool>,
 }
 
@@ -32,6 +33,7 @@ impl PipelineRunner {
             output_resolution: otomachi_common::OutputResolution::Native,
             allow_software_encoder: false,
             capabilities: Capabilities::default(),
+            adapter: None,
             paused: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -40,6 +42,13 @@ impl PipelineRunner {
     #[must_use]
     pub fn with_allow_software_encoder(mut self, allow: bool) -> Self {
         self.allow_software_encoder = allow;
+        self
+    }
+
+    /// Records on `adapter` in the pipelines started later (ADR-054).
+    #[must_use]
+    pub fn with_adapter(mut self, adapter: Option<otomachi_common::AdapterId>) -> Self {
+        self.adapter = adapter;
         self
     }
 
@@ -76,6 +85,7 @@ impl CaptureRunner for PipelineRunner {
                 allow_software_encoder: self.allow_software_encoder,
                 codec,
                 routes: self.capabilities.routes_for(codec),
+                adapter: self.adapter,
             },
             self.tx.clone(),
             self.generation,
@@ -145,5 +155,15 @@ impl CaptureRunner for PipelineRunner {
 
     fn set_capabilities(&mut self, capabilities: &Capabilities) {
         self.capabilities = capabilities.clone();
+    }
+
+    fn set_adapter(&mut self, adapter: Option<otomachi_common::AdapterId>) {
+        self.adapter = adapter;
+    }
+
+    fn stats(&self) -> Option<StatsSnapshot> {
+        self.current
+            .as_ref()
+            .map(|handle| handle.stats().snapshot())
     }
 }

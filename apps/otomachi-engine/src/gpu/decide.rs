@@ -42,8 +42,11 @@ pub enum Observation {
     /// Recording one program; `None` while it is not running.
     Program(Option<Load>),
     /// Recording a screen: the most any program uses of the high-performance
-    /// GPU.
-    Screen { busiest_on_high_performance: f64 },
+    /// GPU, and the GPU that drives the screen when Windows says it.
+    Screen {
+        busiest_on_high_performance: f64,
+        driven_by: Option<Role>,
+    },
 }
 
 /// The GPU what is recorded calls for. `None`: nothing to go by, stay.
@@ -64,14 +67,17 @@ pub fn wanted(seen: &Observation, current: Role) -> Option<Role> {
                 None
             }
         }
+        // A game on the high-performance GPU, or else wherever the screen is
+        // driven: its pictures are there already, and nothing is copied.
         Observation::Screen {
             busiest_on_high_performance,
+            driven_by,
         } => {
             let enough = if high { SCREEN_STAY } else { SCREEN_ENTER };
             Some(if busiest_on_high_performance >= enough {
                 Role::HighPerformance
             } else {
-                Role::PowerSaving
+                driven_by.unwrap_or(Role::PowerSaving)
             })
         }
     }

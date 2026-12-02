@@ -17,8 +17,8 @@ use tokio::sync::mpsc::Sender;
 use tracing::{debug, error, info, warn};
 
 use super::{
-    CaptureRunner, DynamicSource, PipelineConfig, PipelineEvent, PipelineStats, StreamInfo,
-    TaggedEvent, parse_dynamic_source, parse_source,
+    CaptureRunner, DynamicSource, PipelineConfig, PipelineEvent, PipelineStats, StatsSnapshot,
+    StreamInfo, TaggedEvent, parse_dynamic_source, parse_source,
 };
 
 mod audio_link;

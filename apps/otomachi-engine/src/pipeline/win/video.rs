@@ -211,6 +211,7 @@ pub(super) fn run_pipeline(
     // ADR-026 step 5: frames stay in VRAM for a hardware MFT. Software or any
     // failure falls back to the CPU path; OTOMACHI_GPU_PATH=0 forces it.
     capture.set_gpu_frames(std::env::var("OTOMACHI_GPU_PATH").map_or(true, |v| v != "0"));
+    capture.use_adapter(config.adapter);
     if super::cut::split_gpus() {
         capture.use_power_saving_gpu();
     }

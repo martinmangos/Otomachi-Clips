@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::Role;
 use super::decide::{Load, Observation};
 
 /// One engine of one adapter used by one process, as Windows counts it.
@@ -27,7 +28,8 @@ pub struct Adapters {
 pub enum Recorded {
     /// The processes of the program; empty while it is not running.
     Program(Vec<u32>),
-    Screen,
+    /// A screen, and the GPU Windows says drives it.
+    Screen { driven_by: Option<Role> },
 }
 
 /// Programs whose use of a GPU says nothing about where a game draws: Windows'
@@ -58,7 +60,7 @@ pub fn observe(
             }
             Observation::Program(Some(load))
         }
-        Recorded::Screen => {
+        Recorded::Screen { driven_by } => {
             let mut by_program: HashMap<u32, f64> = HashMap::new();
             for used in drawing.filter(|u| u.adapter == adapters.high_performance) {
                 // A process gone between the two readings has no name: skipped.
@@ -68,6 +70,7 @@ pub fn observe(
             }
             Observation::Screen {
                 busiest_on_high_performance: by_program.into_values().fold(0.0, f64::max),
+                driven_by: *driven_by,
             }
         }
     }
@@ -121,9 +124,17 @@ mod tests {
             used(9, HIGH, true, 99.0),
         ];
         assert_eq!(
-            observe(&uses, &names(), &Recorded::Screen, &adapters()),
+            observe(
+                &uses,
+                &names(),
+                &Recorded::Screen {
+                    driven_by: Some(Role::HighPerformance)
+                },
+                &adapters()
+            ),
             Observation::Screen {
-                busiest_on_high_performance: 28.0
+                busiest_on_high_performance: 28.0,
+                driven_by: Some(Role::HighPerformance)
             }
         );
     }
