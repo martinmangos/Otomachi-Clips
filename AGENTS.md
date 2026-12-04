@@ -64,7 +64,7 @@ $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 ## Limitaciones conocidas
 - Pipeline real por defecto (WGC + H.264 por MFT con fallback software); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
 - `otomachi-audio` captura WASAPI loopback y muxea a AAC en MP4; pendiente audio por proceso y reconexión de endpoint al desenchufar.
-- Sin fallback DXGI Desktop Duplication.
+- DXGI Desktop Duplication solo para monitores en Windows 10 (sin `IsBorderRequired`) o con `OTOMACHI_CAPTURE_BACKEND=dxgi` (ADR-031).
 
 ## Documentos detallados
 - `README.md` — inicio rápido.

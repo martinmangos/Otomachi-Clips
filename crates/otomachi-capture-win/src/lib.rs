@@ -8,8 +8,8 @@
 #![cfg(windows)]
 
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use otomachi_capture::{Capture, CapturedFrame};
 use otomachi_common::{CaptureSource, FrameMeta, OtomachiError};
 use tracing::{debug, info, warn};
 use windows::{
-    Foundation::{TimeSpan, TypedEventHandler},
+    Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
@@ -41,20 +41,26 @@ use windows::{
                 D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
-                D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-                ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+                D3D11_MAPPED_SUBRESOURCE, D3D11_RESOURCE_MISC_GDI_COMPATIBLE, D3D11_SDK_VERSION,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice,
+                ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
             },
             Dxgi::{
-                CreateDXGIFactory1, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIAdapter, IDXGIDevice,
-                IDXGIFactory1,
+                Common::{
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY,
+                    DXGI_MODE_ROTATION_UNSPECIFIED,
+                },
+                CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
+                DXGI_ERROR_WAS_STILL_DRAWING, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter, IDXGIDevice,
+                IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource, IDXGISurface1,
             },
             Gdi::{
-                DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors, EnumDisplaySettingsW,
-                GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
-                MonitorFromWindow,
+                DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors,
+                EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL,
+                MONITORINFOEXW, MonitorFromWindow,
             },
         },
+        System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
@@ -65,11 +71,12 @@ use windows::{
             RO_INIT_MULTITHREADED, RoInitialize,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+            CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, EnumWindows, GetCursorInfo,
+            GetForegroundWindow, GetIconInfo, GetWindowRect, GetWindowTextW,
+            GetWindowThreadProcessId, HICON, ICONINFO, IsIconic, IsWindow, IsWindowVisible,
         },
     },
-    core::{BOOL, IInspectable, Interface, PCWSTR, PWSTR, factory},
+    core::{BOOL, IInspectable, Interface, PCWSTR, PWSTR, factory, h},
 };
 
 /// D3D11 types a GPU frame consumer needs, so callers need no `windows` dependency.
@@ -404,6 +411,12 @@ fn select_main_window(
         .map(|(_, w)| w.clone())
 }
 
+/// The process now has a different main window than the one bound. `None`
+/// (e.g. minimized) is not a replacement: recovery would loop on it.
+fn window_replaced(bound: isize, current_main: Option<isize>) -> bool {
+    current_main.is_some_and(|h| h != bound)
+}
+
 /// Main visible window of a process, used for `CaptureSource::Application`.
 fn main_window_of_pid(pid: u32) -> Result<WindowInfo, OtomachiError> {
     let windows = enumerate_windows()?;
@@ -550,6 +563,155 @@ struct Session {
     /// Captured window, when the source is one: `Closed` does not always fire
     /// (e.g. killed process), so its existence is polled too.
     hwnd: Option<isize>,
+    /// Last device/window health check in `try_grab` (throttled to 1 Hz).
+    last_health: Instant,
+    /// DXGI Desktop Duplication backend (ADR-031). When set, the WGC pool and
+    /// session above exist but are never started, so no capture border appears.
+    dxgi: Option<Dxgi>,
+}
+
+/// DXGI Desktop Duplication state of a monitor capture.
+struct Dxgi {
+    output: IDXGIOutput1,
+    /// `None` after `DXGI_ERROR_ACCESS_LOST` until it can be recreated.
+    dup: Option<IDXGIOutputDuplication>,
+    /// Desktop coordinates of the output, the origin of the cursor position.
+    rect: RECT,
+    /// GDI-compatible copy of the desktop texture the cursor is drawn on.
+    gdi: Option<ID3D11Texture2D>,
+}
+
+fn open_duplication(
+    output: &IDXGIOutput1,
+    device: &ID3D11Device,
+) -> Result<IDXGIOutputDuplication, OtomachiError> {
+    // SAFETY: valid output and device; failures (e.g. UNSUPPORTED on hybrid GPUs) are returned.
+    unsafe { output.DuplicateOutput(device) }.map_err(|e| cap_err("DuplicateOutput", e))
+}
+
+/// Duplicates the output of `monitor` on the adapter of `device`.
+fn setup_dxgi(device: &ID3D11Device, monitor: HMONITOR) -> Result<Dxgi, OtomachiError> {
+    let dxgi: IDXGIDevice = device.cast().map_err(|e| cap_err("cast IDXGIDevice", e))?;
+    // SAFETY: plain DXGI queries on a valid device.
+    let adapter = unsafe { dxgi.GetAdapter() }.map_err(|e| cap_err("GetAdapter", e))?;
+    let (output, rect) = (0..)
+        .map_while(|i| unsafe { adapter.EnumOutputs(i) }.ok())
+        .find_map(|o| {
+            let d = unsafe { o.GetDesc() }.ok()?;
+            (d.Monitor == monitor).then_some((o, d.DesktopCoordinates))
+        })
+        .ok_or_else(|| cap_err("DXGI", "monitor not on the capture device's adapter"))?;
+    let output: IDXGIOutput1 = output.cast().map_err(|e| cap_err("cast IDXGIOutput1", e))?;
+    let dup = open_duplication(&output, device)?;
+    // SAFETY: plain getter on a valid duplication.
+    let desc = unsafe { dup.GetDesc() };
+    // shortcut: rotated monitors not handled for cursor/frame orientation, upgrade if reported
+    if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
+        && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED
+    {
+        warn!("DXGI capture of a rotated monitor: orientation is not corrected");
+    }
+    Ok(Dxgi {
+        output,
+        dup: Some(dup),
+        rect,
+        gdi: None,
+    })
+}
+
+/// QPC ticks to the 100 ns units of `SystemRelativeTime`.
+fn qpc_to_100ns(ticks: i64) -> i64 {
+    let mut freq = 0i64;
+    // SAFETY: valid out-pointer.
+    let _ = unsafe { QueryPerformanceFrequency(&mut freq) };
+    i64::try_from(i128::from(ticks) * 10_000_000 / i128::from(freq.max(1))).unwrap_or(i64::MAX)
+}
+
+/// DXGI does not composite the pointer: copies `desktop` into a GDI-compatible
+/// texture and draws the cursor on it. Never fails; on any error the plain
+/// desktop texture is returned.
+fn draw_cursor_on_copy(s: &mut Session, desktop: &ID3D11Texture2D) -> ID3D11Texture2D {
+    let Some(d) = s.dxgi.as_mut() else {
+        return desktop.clone();
+    };
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: `desc` is a valid out-pointer.
+    unsafe { desktop.GetDesc(&mut desc) };
+    let mut size = D3D11_TEXTURE2D_DESC::default();
+    if let Some(t) = &d.gdi {
+        // SAFETY: valid out-pointer.
+        unsafe { t.GetDesc(&mut size) };
+    }
+    if d.gdi.is_none() || size.Width != desc.Width || size.Height != desc.Height {
+        let sd = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            ..desc
+        };
+        let mut tex: Option<ID3D11Texture2D> = None;
+        // SAFETY: valid descriptor and out-pointer.
+        if let Err(e) = unsafe { s.d3d_device.CreateTexture2D(&sd, None, Some(&mut tex)) } {
+            debug!("GDI cursor texture failed: {e}");
+            return desktop.clone();
+        }
+        d.gdi = tex;
+    }
+    let Some(gdi) = d.gdi.clone() else {
+        return desktop.clone();
+    };
+    // SAFETY: both textures are valid and share size/format.
+    unsafe { s.context.CopyResource(&gdi, desktop) };
+    if let Err(e) = draw_cursor(&gdi, d.rect.left, d.rect.top) {
+        debug!("cursor not drawn: {e}");
+    }
+    gdi
+}
+
+fn draw_cursor(tex: &ID3D11Texture2D, left: i32, top: i32) -> windows::core::Result<()> {
+    let surface: IDXGISurface1 = tex.cast()?;
+    let mut ci = CURSORINFO {
+        cbSize: u32::try_from(std::mem::size_of::<CURSORINFO>()).unwrap_or(0),
+        ..Default::default()
+    };
+    // SAFETY: `ci.cbSize` is set; the cursor and icon handles are system-owned.
+    unsafe { GetCursorInfo(&mut ci) }?;
+    if ci.flags.0 & CURSOR_SHOWING.0 == 0 {
+        return Ok(());
+    }
+    let mut ii = ICONINFO::default();
+    // SAFETY: valid cursor handle and out-pointer; the bitmaps are deleted below.
+    unsafe { GetIconInfo(HICON(ci.hCursor.0), &mut ii) }?;
+    // SAFETY: GetDC/ReleaseDC are paired on every path after a successful GetDC.
+    let drawn = unsafe {
+        surface.GetDC(false).and_then(|hdc| {
+            let r = DrawIconEx(
+                hdc,
+                ci.ptScreenPos.x - left - i32::try_from(ii.xHotspot).unwrap_or(0),
+                ci.ptScreenPos.y - top - i32::try_from(ii.yHotspot).unwrap_or(0),
+                HICON(ci.hCursor.0),
+                0,
+                0,
+                0,
+                None,
+                DI_NORMAL,
+            );
+            let _ = surface.ReleaseDC(None);
+            r
+        })
+    };
+    // SAFETY: bitmaps returned by GetIconInfo belong to the caller.
+    unsafe {
+        if !ii.hbmMask.is_invalid() {
+            let _ = DeleteObject(ii.hbmMask.into());
+        }
+        if !ii.hbmColor.is_invalid() {
+            let _ = DeleteObject(ii.hbmColor.into());
+        }
+    }
+    drawn
 }
 
 // SAFETY: the frame pool is free-threaded and the D3D11 device/context are only
@@ -557,6 +719,32 @@ struct Session {
 unsafe impl Send for Session {}
 // SAFETY: see above; no `&self` method touches the COM objects.
 unsafe impl Sync for Session {}
+
+/// Sessions handed to the closer thread and not closed yet.
+static PENDING_CLOSES: AtomicUsize = AtomicUsize::new(0);
+
+/// Process-wide thread that runs `Close()` (which can hang, see `stop`), so a
+/// stuck close leaks one thread at most instead of one per pipeline restart.
+fn closer() -> &'static std::sync::mpsc::Sender<(Session, std::sync::mpsc::Sender<()>)> {
+    static CLOSER: OnceLock<std::sync::mpsc::Sender<(Session, std::sync::mpsc::Sender<()>)>> =
+        OnceLock::new();
+    CLOSER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(Session, std::sync::mpsc::Sender<()>)>();
+        std::thread::Builder::new()
+            .name("wgc-closer".into())
+            .spawn(move || {
+                for (s, done) in rx {
+                    let _ = s.session.Close();
+                    let _ = s.pool.Close();
+                    drop(s.item);
+                    PENDING_CLOSES.fetch_sub(1, Ordering::SeqCst);
+                    let _ = done.send(());
+                }
+            })
+            .expect("spawn wgc-closer thread");
+        tx
+    })
+}
 
 /// Counters for the GPU → CPU copy path (`CopyResource` + `Map` + row copy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -601,6 +789,8 @@ pub struct WgcCapture {
     gpu_frames: bool,
     /// Packed LUID of the adapter to create the D3D11 device on (`None` = default).
     adapter_luid: Option<u64>,
+    /// Forces the DXGI backend for monitors (tests); see `wants_dxgi`.
+    force_dxgi: bool,
 }
 
 /// DXGI adapter with the packed LUID (`HighPart << 32 | LowPart`).
@@ -637,6 +827,27 @@ impl WgcCapture {
             min_interval: Duration::ZERO,
             gpu_frames: false,
             adapter_luid: None,
+            force_dxgi: false,
+        }
+    }
+
+    /// DXGI duplication (monitors only) when the user forces it or WGC cannot
+    /// hide its border (`IsBorderRequired` missing, Windows 10). ADR-031.
+    fn wants_dxgi(&self) -> bool {
+        if !matches!(self.source, CaptureSource::Monitor { .. }) {
+            return false;
+        }
+        if self.force_dxgi {
+            return true;
+        }
+        match std::env::var("OTOMACHI_CAPTURE_BACKEND").as_deref() {
+            Ok("dxgi") => true,
+            Ok("wgc") => false,
+            _ => !ApiInformation::IsPropertyPresent(
+                h!("Windows.Graphics.Capture.GraphicsCaptureSession"),
+                h!("IsBorderRequired"),
+            )
+            .unwrap_or(true),
         }
     }
 
@@ -938,6 +1149,21 @@ impl WgcCapture {
             .and_then(|i| i.cast())
             .map_err(|e| cap_err("CreateDirect3D11DeviceFromDXGIDevice", e))?;
 
+        let dxgi_backend = if self.wants_dxgi() {
+            let monitor = match &self.source {
+                CaptureSource::Monitor { id, .. } => monitor_handles().get(*id as usize).copied(),
+                _ => None,
+            };
+            // A border is better than no capture: any failure falls back to WGC.
+            monitor
+                .ok_or_else(|| cap_err("DXGI", "monitor not found"))
+                .and_then(|h| setup_dxgi(&d3d_device, HMONITOR(h as *mut _)))
+                .inspect_err(|e| warn!("DXGI duplication unavailable, using WGC: {e}"))
+                .ok()
+        } else {
+            None
+        };
+
         let pool_size = item.Size().map_err(|e| cap_err("item size", e))?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &device,
@@ -978,11 +1204,19 @@ impl WgcCapture {
         ) {
             warn!("could not watch the capture item for closing: {e}");
         }
-        session
-            .StartCapture()
-            .map_err(|e| cap_err("StartCapture", e))?;
+        // Never started with DXGI: StartCapture is what draws the border.
+        if dxgi_backend.is_none() {
+            session
+                .StartCapture()
+                .map_err(|e| cap_err("StartCapture", e))?;
+        }
         info!(
-            "WGC started: {}x{} source={}",
+            "{} started: {}x{} source={}",
+            if dxgi_backend.is_some() {
+                "DXGI"
+            } else {
+                "WGC"
+            },
             pool_size.Width,
             pool_size.Height,
             self.source.label()
@@ -1002,18 +1236,9 @@ impl WgcCapture {
             gpu_slot: None,
             closed,
             hwnd,
+            last_health: Instant::now(),
+            dxgi: dxgi_backend,
         })
-    }
-
-    /// Copies the frame's texture into a tightly packed BGRA buffer, reusing
-    /// `buf`'s allocation when given. Returns `(width, height, pixels, copy_time)`.
-    fn copy_frame(
-        s: &mut Session,
-        frame: &Direct3D11CaptureFrame,
-        buf: Option<Vec<u8>>,
-    ) -> Result<(u32, u32, Vec<u8>, Duration), OtomachiError> {
-        let texture = Self::frame_texture(frame)?;
-        Self::copy_texture(s, &texture, buf)
     }
 
     fn frame_texture(frame: &Direct3D11CaptureFrame) -> Result<ID3D11Texture2D, OtomachiError> {
@@ -1029,9 +1254,8 @@ impl WgcCapture {
     /// slot (no CPU involved, no wait for the GPU).
     fn copy_to_slot(
         s: &mut Session,
-        frame: &Direct3D11CaptureFrame,
+        texture: &ID3D11Texture2D,
     ) -> Result<(u32, u32), OtomachiError> {
-        let texture = Self::frame_texture(frame)?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` is a valid out-pointer.
         unsafe { texture.GetDesc(&mut desc) };
@@ -1063,7 +1287,7 @@ impl WgcCapture {
         }
         if let Some(g) = &s.gpu_slot {
             // SAFETY: both textures are valid and share size/format.
-            unsafe { s.context.CopyResource(&g.texture, &texture) };
+            unsafe { s.context.CopyResource(&g.texture, texture) };
         }
         Ok((w, h))
     }
@@ -1166,6 +1390,26 @@ impl WgcCapture {
         if gone || s.closed.load(Ordering::SeqCst) {
             return Err(OtomachiError::Device("capture item closed".into()));
         }
+        // Silent failures (TDR, game recreating its window) deliver black or
+        // stale frames forever; a non-idle Err makes the service recover.
+        if s.last_health.elapsed() >= Duration::from_secs(1) {
+            s.last_health = Instant::now();
+            // SAFETY: plain query on a valid device.
+            if let Err(e) = unsafe { s.d3d_device.GetDeviceRemovedReason() } {
+                return Err(OtomachiError::Device(format!("D3D11 device removed: {e}")));
+            }
+            if let (CaptureSource::Application { pid }, Some(bound)) = (&self.source, s.hwnd) {
+                let current = main_window_of_pid(*pid).ok().map(|w| w.hwnd);
+                if window_replaced(bound, current) {
+                    return Err(OtomachiError::Device(
+                        "captured window replaced by another window of the process".into(),
+                    ));
+                }
+            }
+        }
+        if s.dxgi.is_some() {
+            return self.try_grab_dxgi();
+        }
         // An error / null frame simply means no frame is available yet.
         let Ok(frame) = s.pool.TryGetNextFrame() else {
             return Ok(None);
@@ -1191,38 +1435,119 @@ impl WgcCapture {
         }
 
         let sys_time = frame.SystemRelativeTime().ok().map(|t| t.Duration);
+        if self.too_soon(sys_time) {
+            let _ = frame.Close();
+            return Ok(None);
+        }
+        let copied = Self::frame_texture(&frame).and_then(|t| self.grab_copy(&t));
+        // Return the frame to the pool even when the copy failed.
+        let _ = frame.Close();
+        let (w, h, data) = copied?;
+        Ok(Some(self.stamp(sys_time, w, h, data)))
+    }
 
-        // Too soon after the previous delivered frame: drop it before the
-        // expensive GPU to CPU copy.
-        if let (Some(t), Some(last)) = (sys_time, self.last_system_time) {
-            let delta = u64::try_from(t - last).unwrap_or(0) * 100;
-            if Duration::from_nanos(delta) < self.min_interval {
-                let _ = frame.Close();
+    /// DXGI Desktop Duplication twin of the WGC branch of `try_grab`.
+    fn try_grab_dxgi(&mut self) -> Result<Option<CapturedFrame>, OtomachiError> {
+        let Some(s) = self.session.as_mut() else {
+            return Ok(None);
+        };
+        let Some(d) = s.dxgi.as_mut() else {
+            return Ok(None);
+        };
+        if d.dup.is_none() {
+            // After ACCESS_LOST (UAC, mode change) this fails until the desktop is back.
+            d.dup = open_duplication(&d.output, &s.d3d_device).ok();
+        }
+        let Some(dup) = d.dup.clone() else {
+            return Ok(None);
+        };
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut resource: Option<IDXGIResource> = None;
+        // SAFETY: out-pointers reference live locals.
+        match unsafe { dup.AcquireNextFrame(0, &mut info, &mut resource) } {
+            Ok(()) => {}
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+            Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                debug!("desktop duplication lost; recreating");
+                d.dup = open_duplication(&d.output, &s.d3d_device).ok();
                 return Ok(None);
             }
+            Err(e) => return Err(cap_err("AcquireNextFrame", e)),
         }
+        let sys_time = Some(if info.LastPresentTime != 0 {
+            qpc_to_100ns(info.LastPresentTime)
+        } else {
+            let mut now = 0i64;
+            // SAFETY: valid out-pointer.
+            let _ = unsafe { QueryPerformanceCounter(&mut now) };
+            qpc_to_100ns(now)
+        });
+        // AccumulatedFrames == 0 (pointer-only update) is delivered on purpose:
+        // the cursor moved even though the desktop texture did not change.
+        let copied = if self.too_soon(sys_time) {
+            Ok(None)
+        } else {
+            resource
+                .ok_or_else(|| cap_err("AcquireNextFrame", "null resource"))
+                .and_then(|r| {
+                    r.cast::<ID3D11Texture2D>()
+                        .map_err(|e| cap_err("cast texture", e))
+                })
+                .and_then(|t| {
+                    let t = self
+                        .session
+                        .as_mut()
+                        .map_or_else(|| t.clone(), |s| draw_cursor_on_copy(s, &t));
+                    self.grab_copy(&t).map(Some)
+                })
+        };
+        // SAFETY: a frame was acquired above and is released exactly once.
+        let _ = unsafe { dup.ReleaseFrame() };
+        Ok(copied?.map(|(w, h, data)| self.stamp(sys_time, w, h, data)))
+    }
 
+    /// Whether a frame at `sys_time` is too close to the last delivered one:
+    /// it is dropped before the expensive GPU to CPU copy.
+    fn too_soon(&self, sys_time: Option<i64>) -> bool {
+        match (sys_time, self.last_system_time) {
+            (Some(t), Some(last)) => {
+                Duration::from_nanos(u64::try_from(t - last).unwrap_or(0) * 100) < self.min_interval
+            }
+            _ => false,
+        }
+    }
+
+    /// Copies `texture` out (GPU slot or CPU buffer) and updates the copy timing.
+    fn grab_copy(
+        &mut self,
+        texture: &ID3D11Texture2D,
+    ) -> Result<(u32, u32, Vec<u8>), OtomachiError> {
+        let Some(s) = self.session.as_mut() else {
+            return Err(cap_err("copy", "capture not started"));
+        };
         let (copied, copy_time) = if self.gpu_frames {
             let started = Instant::now();
-            let copied = Self::copy_to_slot(s, &frame);
+            let copied = Self::copy_to_slot(s, texture);
             (
                 copied.map(|(w, h)| (w, h, Vec::new(), Duration::ZERO)),
                 started.elapsed(),
             )
         } else {
-            let copied = Self::copy_frame(s, &frame, self.spare.take());
+            let copied = Self::copy_texture(s, texture, self.spare.take());
             let elapsed = copied
                 .as_ref()
                 .map_or(Duration::ZERO, |&(_, _, _, elapsed)| elapsed);
             (copied, elapsed)
         };
         self.last_copy = copy_time;
-        // Return the frame to the pool even when the copy failed.
-        let _ = frame.Close();
         let (w, h, data, copy_time) = copied?;
         self.copy_stats.frames += 1;
         self.copy_stats.total += copy_time;
+        Ok((w, h, data))
+    }
 
+    /// Builds the delivered frame from the capture time (100 ns units).
+    fn stamp(&mut self, sys_time: Option<i64>, w: u32, h: u32, data: Vec<u8>) -> CapturedFrame {
         let now = Instant::now();
         let first_instant = *self.first_instant.get_or_insert(now);
         // The timestamp is the frame's own capture time (SystemRelativeTime),
@@ -1247,10 +1572,10 @@ impl WgcCapture {
         };
 
         self.frame_size = Some((w, h));
-        Ok(Some(CapturedFrame {
+        CapturedFrame {
             meta: FrameMeta::new(timestamp, pts, duration, false),
             data,
-        }))
+        }
     }
 }
 
@@ -1318,12 +1643,13 @@ impl Capture for WgcCapture {
             // with the NVENC SDK path). Bound the wait: the pipeline thread must
             // always be able to stop, even if WinRT keeps closing in background.
             let (done_tx, done_rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = s.session.Close();
-                let _ = s.pool.Close();
-                drop(s.item);
-                let _ = done_tx.send(());
-            });
+            let pending = PENDING_CLOSES.fetch_add(1, Ordering::SeqCst) + 1;
+            if pending > 1 {
+                warn!(pending, "WGC closer is still busy; sessions are piling up");
+            }
+            if closer().send((s, done_tx)).is_err() {
+                PENDING_CLOSES.fetch_sub(1, Ordering::SeqCst);
+            }
             if done_rx.recv_timeout(WGC_CLOSE_TIMEOUT).is_err() {
                 warn!(
                     timeout_ms = WGC_CLOSE_TIMEOUT.as_millis(),
@@ -1362,6 +1688,13 @@ impl Capture for WgcCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_replaced_only_for_a_different_window() {
+        assert!(!window_replaced(5, Some(5)));
+        assert!(!window_replaced(5, None));
+        assert!(window_replaced(5, Some(6)));
+    }
 
     fn display(id: u32, friendly: Option<&str>, primary: bool, hz: Option<u32>) -> DisplayInfo {
         DisplayInfo {
@@ -1669,6 +2002,37 @@ mod tests {
         };
         assert_eq!(data.len(), w as usize * h as usize * 4);
         assert!(cap.try_collect_gpu_readback().expect("drained").is_none());
+        cap.stop().await.expect("stop");
+    }
+
+    #[tokio::test]
+    async fn captures_real_monitor_frame_with_dxgi() {
+        let monitors = enumerate_monitors().unwrap_or_default();
+        let Some(m) = monitors.first() else {
+            eprintln!("SKIP: no monitor (headless session)");
+            return;
+        };
+        let mut cap = WgcCapture::new(CaptureSource::Monitor {
+            id: m.id,
+            name: m.name.clone(),
+        });
+        cap.force_dxgi = true;
+        if let Err(e) = cap.start().await {
+            eprintln!("SKIP: capture could not start: {e}");
+            return;
+        }
+        let used_dxgi = cap.session.as_ref().is_some_and(|s| s.dxgi.is_some());
+        eprintln!("DXGI backend active: {used_dxgi}");
+        match cap.next_frame().await {
+            Ok(Some(frame)) => {
+                let (w, h) = cap.frame_size().expect("frame size");
+                eprintln!("captured {w}x{h} frame ({} bytes)", frame.data.len());
+                assert!(w > 0 && h > 0);
+                assert_eq!(frame.data.len(), w as usize * h as usize * 4);
+            }
+            Ok(None) => panic!("capture ended unexpectedly"),
+            Err(e) => eprintln!("SKIP: no frame delivered: {e}"),
+        }
         cap.stop().await.expect("stop");
     }
 

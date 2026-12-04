@@ -24,7 +24,8 @@ decida descartarlo, y el BGRA→NV12 se hace en CPU, en el mismo hilo.
    rendimiento, pero inyecta una DLL en el juego: riesgo de baneo (Vanguard,
    EAC, BattlEye) y mantenimiento por API (D3D9/11/12/Vulkan/GL).
 3. **No por ahora: DXGI Desktop Duplication.** Solo monitor, mismo coste de
-   copia, falla con DRM/UAC y al cambiar de modo. Solo como fallback futuro.
+   copia, falla con DRM/UAC y al cambiar de modo. Solo como fallback futuro
+   (hecho para Windows 10 en ADR-031).
    ShadowPlay y ReLive usan rutas propias del driver (NvFBC/NVIFR, AMD DVR),
    que no están al alcance de terceros.
 4. **Ritmo primero.** El plazo de repetición tiene margen de medio intervalo.
