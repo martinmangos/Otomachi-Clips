@@ -24,7 +24,7 @@ usa los ajustes reales.
 - [ ] Carpeta de clips: aplicar, restablecer, abrir
 - [ ] «Iniciar con Windows»: que arranque tras reiniciar sesión (escribir y quitar el valor ya se probó)
 - [ ] Interruptores y volumen de aviso y sonido
-- [ ] Subida: editar los campos y «Probar conexión»
+- [ ] Guardar la clave de acceso en «Compartir» y volver a abrir Ajustes
 - [ ] Información técnica y «Apagar» con confirmación
 - [ ] «Exportar diagnóstico» en una instalación real: aviso, carpeta abierta, cancelar y lo que lleva el archivo
 
@@ -32,7 +32,8 @@ usa los ajustes reales.
 - [ ] Bandeja: ejecutar cada entrada y clic izquierdo
 - [ ] Aviso sobre un juego real (ventana, sin bordes y pantalla completa)
 - [ ] Escuchar las voces al guardar
-- [ ] Progreso y errores de subida en el aviso
+- [ ] Subir un clip desde la biblioteca, comprobar el progreso y abrir el enlace copiado
+- [ ] Cancelar desde el reproductor y volver a subir ese clip
 
 ## Aspecto
 - [ ] Escalas de pantalla distintas de 100 %

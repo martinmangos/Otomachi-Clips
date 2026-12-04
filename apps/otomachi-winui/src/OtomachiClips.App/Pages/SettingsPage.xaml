@@ -99,18 +99,8 @@
             </StackPanel>
 
             <StackPanel x:Name="ShareSection" Margin="0,0,0,40" Spacing="4" Visibility="Collapsed">
-                <TextBlock Margin="0,0,0,8" Style="{StaticResource SecondaryTextStyle}" Text="Sube tus clips a tu servidor y compártelos con un enlace." TextWrapping="WrapWholeWords" />
-                <toolkit:SettingsCard Description="La dirección de tu servidor, que empieza por https://" Header="Servidor">
-                    <TextBox x:Name="UploadHost" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Servidor" IsSpellCheckEnabled="False" LostFocus="OnUploadTextCommitted" PlaceholderText="https://tu-servidor.example" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard Description="Solo se guarda en este equipo." Header="Clave de acceso">
+                <toolkit:SettingsCard Description="Te permite subir clips y compartirlos con un enlace. Se guarda en este equipo." Header="Clave de acceso">
                     <PasswordBox x:Name="UploadKey" Width="{StaticResource SettingControlWidth}" AutomationProperties.Name="Clave de acceso" LostFocus="OnUploadTextCommitted" PasswordRevealMode="Hidden" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard Description="Y copia el enlace para pegarlo donde quieras." Header="Subir cada clip al guardarlo">
-                    <ToggleSwitch x:Name="UploadAuto" AutomationProperties.Name="Subir cada clip al guardarlo" Toggled="OnUploadAutoToggled" MinWidth="0" OffContent="" OnContent="" />
-                </toolkit:SettingsCard>
-                <toolkit:SettingsCard Header="Comprobar que funciona">
-                    <Button x:Name="UploadTest" Width="{StaticResource SettingControlWidth}" Click="OnUploadTest" Content="Probar conexión" />
                 </toolkit:SettingsCard>
             </StackPanel>
 

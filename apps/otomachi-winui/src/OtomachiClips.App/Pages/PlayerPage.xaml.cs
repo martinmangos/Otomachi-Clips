@@ -164,7 +164,9 @@ public sealed partial class PlayerPage : Page
     private void RenderShare()
     {
         ShareButton.Content = _clip?.ShareLabel ?? "Subir";
-        ShareButton.IsEnabled = _clip is { CanShare: true };
+        ShareButton.IsEnabled = _clip is not null;
+        UploadProgress.Visibility = _clip?.BusyVisibility ?? Visibility.Collapsed;
+        UploadProgress.Value = _clip?.UploadPercent ?? 0;
     }
 
     private async void OnShare(object sender, RoutedEventArgs e)

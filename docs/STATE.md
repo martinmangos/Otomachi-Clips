@@ -20,6 +20,11 @@
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
 
+## 2026-12-03 — Compartir clips con Otomachi (ADR-028)
+
+- «Compartir» solo pide la clave de acceso. El destino sale de la configuración de compilación.
+- Los clips se suben desde la biblioteca y el reproductor. La API indica el tamaño de cada trozo y cuántos se pueden enviar a la vez. La app consulta los trozos pendientes al recuperar un fallo y permite cancelar la subida.
+
 ## 2026-12-01 — Grabar en una GPU elegida (ADR-054)
 
 - El motor puede grabar en cualquiera de las dos GPU sin importar cuál da Windows al proceso, y sin reiniciarse. Sabe qué GPU maneja cada pantalla (la configuración de pantallas de Windows lo dice; DXGI no).

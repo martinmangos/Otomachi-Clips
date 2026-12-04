@@ -48,7 +48,7 @@ public sealed partial class SettingsPage : Page
             combo => PatchAsync(HotkeyButton, new SettingsPatch { Hotkey = combo }));
         _prefs = new PrefsEditor(Services.Paths.UiPrefsPath, _feedback, RenderPrefs);
         _desktop = CreateDesktopSettings();
-        _upload = CreateUploadSettings();
+        _upload = new UploadSettings(UploadKey, _prefs);
         _values = CreateValuesView();
         _support = new SupportSection(new SupportControls(EngineStateCard, ShutdownButton, InfoEncoder, InfoFiles, ReportButton), Services);
         _updates = new UpdateCardView(UpdateCard, UpdateButton, Services.Updates);
@@ -67,10 +67,6 @@ public sealed partial class SettingsPage : Page
     private DesktopSettings CreateDesktopSettings() => new(
         new DesktopControls(StartWithWindows, Overlay, SaveSound, Volume, VolumeCard, SoundTest),
         _feedback, _prefs, _rendering, Services.Autostart);
-
-    private UploadSettings CreateUploadSettings() => new(
-        new UploadControls(UploadHost, UploadKey, UploadAuto, UploadTest),
-        _feedback, _prefs, () => Services.Uploads.Client);
 
     private EngineValuesView CreateValuesView() => new(
         new VideoControls(QualityChoices, FpsCard, BitrateCard, Fps, Bitrate, Resolution, FormatChoices,
@@ -120,7 +116,7 @@ public sealed partial class SettingsPage : Page
         Control[] single =
         [
             ReplayToggle, SourceButton, Duration, HotkeyButton, Fps, Bitrate, Resolution, CaptureGpuChoice,
-            SystemAudio, Mic, MicDevice, StartWithWindows, Overlay, SaveSound, UploadHost, UploadKey, UploadAuto, UploadTest,
+            SystemAudio, Mic, MicDevice, StartWithWindows, Overlay, SaveSound, UploadKey,
         ];
         return [.. single.Where(control => ReferenceEquals(control, content))];
     }
@@ -255,17 +251,7 @@ public sealed partial class SettingsPage : Page
 
     private void OnSoundTest(object sender, RoutedEventArgs e) => _desktop.TestSound(Services.Notifier.TestSound);
 
-    private void OnUploadTextCommitted(object sender, RoutedEventArgs e) => _upload.SaveIfEdited((Control)sender);
-
-    private void OnUploadAutoToggled(object sender, RoutedEventArgs e)
-    {
-        if (!_rendering.Active)
-        {
-            _upload.Save(UploadAuto);
-        }
-    }
-
-    private async void OnUploadTest(object sender, RoutedEventArgs e) => await _upload.TestAsync();
+    private void OnUploadTextCommitted(object sender, RoutedEventArgs e) => _upload.SaveIfEdited();
 
     private async void OnUpdateClicked(object sender, RoutedEventArgs e) => await _updates.ClickAsync();
 

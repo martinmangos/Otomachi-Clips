@@ -18,7 +18,6 @@ public sealed class PrefsTests
         Assert.False(prefs.Overlay);
         Assert.True(prefs.Sound);
         Assert.Equal(45, prefs.SoundVolume);
-        Assert.False(prefs.UploadAuto);
         Assert.False(prefs.UploadConfigured);
     }
 
@@ -39,15 +38,15 @@ public sealed class PrefsTests
         {
             Overlay = false,
             SoundVolume = 80,
-            UploadHost = "https://host.example\nupload_auto=true",
-            UploadApiKey = "mh_secret",
+            UploadApiKey = "mh_secret\noverlay=true",
         }.Save(path);
 
         Assert.Equal(
-            "overlay=false\nsound=true\nsound_volume=80\nupload_host=https://host.exampleupload_auto=true\nupload_api_key=mh_secret\nupload_auto=false\n",
+            "overlay=false\nsound=true\nsound_volume=80\nupload_api_key=mh_secretoverlay=true\n",
             File.ReadAllText(path));
         var loaded = UiPrefs.Load(path);
-        Assert.False(loaded.UploadAuto); // the pasted newline injected nothing
+        Assert.False(loaded.Overlay); // the pasted newline injected nothing
+        Assert.True(loaded.UploadConfigured);
         Assert.DoesNotContain("mh_secret", loaded.ToString());
     }
 }

@@ -85,8 +85,7 @@ internal static class SystemReport
             .Append(CultureInfo.InvariantCulture, $"aviso al guardar = {YesNo(prefs.Overlay)}\n")
             .Append(CultureInfo.InvariantCulture, $"sonido al guardar = {YesNo(prefs.Sound)}\n")
             .Append(CultureInfo.InvariantCulture, $"volumen = {prefs.SoundVolume}\n")
-            .Append(CultureInfo.InvariantCulture, $"subida configurada = {YesNo(prefs.UploadConfigured)}\n")
-            .Append(CultureInfo.InvariantCulture, $"subida automática = {YesNo(prefs.UploadAuto)}\n");
+            .Append(CultureInfo.InvariantCulture, $"subida configurada = {YesNo(prefs.UploadConfigured)}\n");
         return text.ToString();
     }
 

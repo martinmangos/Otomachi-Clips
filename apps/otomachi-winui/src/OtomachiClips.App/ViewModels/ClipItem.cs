@@ -47,7 +47,6 @@ public sealed partial class ClipItem : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(BusyVisibility))]
     [NotifyPropertyChangedFor(nameof(ShareLabel))]
-    [NotifyPropertyChangedFor(nameof(CanShare))]
     public partial bool IsUploading { get; set; }
 
     [ObservableProperty]
@@ -59,9 +58,7 @@ public sealed partial class ClipItem : ObservableObject
 
     public Visibility BusyVisibility => IsUploading ? Visibility.Visible : Visibility.Collapsed;
 
-    public bool CanShare => !IsUploading;
-
-    public string ShareLabel => IsUploading ? "Subiendo…" : IsUploaded ? "Copiar enlace" : "Subir";
+    public string ShareLabel => IsUploading ? "Cancelar subida" : IsUploaded ? "Copiar enlace" : "Subir";
 
     /// <summary>What screen readers announce for the grid item.</summary>
     public override string ToString() => $"Clip del {Date}, {Duration}, {Details}";

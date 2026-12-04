@@ -44,6 +44,7 @@
 
         <Grid Grid.Row="1" Background="Black" CornerRadius="{ThemeResource OverlayCornerRadius}">
             <MediaPlayerElement x:Name="Player" AreTransportControlsEnabled="True" AutoPlay="True" />
+            <ProgressBar x:Name="UploadProgress" VerticalAlignment="Top" AutomationProperties.Name="Progreso de subida" Maximum="100" Visibility="Collapsed" />
             <TextBlock
                 x:Name="Message"
                 MaxWidth="460"

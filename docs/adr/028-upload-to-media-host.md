@@ -1,19 +1,37 @@
-# ADR-028: Subida de clips a un Media Host propio
+# ADR-028: Subida de clips a Otomachi
 
 Estado: aceptado e implementado.
 
 ## Contexto
-El usuario quiere compartir un clip con un enlace de incrustación sin salir de la app. Tiene un Media Host propio con API HTTP (clave de API, subida multipart, `GET /api/v1/me`).
+
+La app comparte clips con un enlace de Otomachi. El backend permite subir archivos en trozos
+en paralelo y reanudar una sesión si falla una petición (backend `09634b8`).
 
 ## Decisión
-- Todo en el escritorio (`MediaHostClient` en `OtomachiClips.Core/Upload`); el motor, el IPC y `clips.db` no cambian.
-- Ajustes en `ui-prefs.txt`: `upload_host` (vacío por defecto, sin dominio fijo en el código), `upload_api_key` (solo en ese fichero local; la pantalla nunca la muestra y no se escribe en el log) y `upload_auto` (false).
-- Subida: `POST {host}/api/v1/upload` (sin seguir redirecciones, para no reenviar la clave), cabecera `X-API-Key`, multipart con el `.mp4` en streaming desde disco (`file`), tiempo máximo de 1 h. Una subida a la vez (cola con mutex). Los errores de la API (`{"error": ...}`, 413, cuota, 429) se muestran con su texto.
-- Enlace: como `linkBaseFor` del panel: `https://<subdominio>.<dominio>` si `/api/v1/me` trae subdominio, si no el host; más la ruta `url` de la respuesta. `/me` se pide una vez por host/clave y se cachea.
-- Resultado en `<nombre>.upload.json` junto al clip (`url`, `id`, `deleteToken`, `host`, `uploadedAt`). Se borra al borrar el clip; el fichero remoto se conserva.
-- Disparadores: `upload_auto` tras el guardado que detecta el sondeo del estado (el mismo del aviso y la voz), y los botones «Subir» / «Copiar enlace».
-- Aviso: estado `busy` ("Subiendo…", barra indeterminada y porcentaje, sin temporizador de cierre) y después "Enlace copiado" o "No se pudo subir" con el motivo.
+
+- La app usa `MediaHostBaseUrl`, un origen HTTPS configurado en `OtomachiClips.Core.csproj` que la
+  compilación guarda en el ensamblado. Se puede cambiar con la propiedad MSBuild del mismo nombre.
+  Ajustes → Compartir solo pide la clave de acceso. Se guarda localmente como `upload_api_key`.
+- El usuario inicia la subida desde la biblioteca o el reproductor. Cada petición lleva `X-API-Key`
+  y el cliente bloquea redirecciones. Se procesa un clip por vez, con un límite de una hora por clip.
+- `POST /api/v1/uploads` recibe el nombre y el tamaño. El cliente usa `chunkSize` y `parallel` de la
+  respuesta para organizar los `PATCH`; si falta `parallel`, envía un trozo por vez. Las peticiones
+  concurrentes usan conexiones HTTP/1.1 separadas. Cada trozo se lee por posición desde el archivo,
+  con un búfer acotado y la longitud exacta, incluido el último trozo.
+- Un conflicto `chunk in progress` espera 500 ms. Un fallo de red o un 5xx permite hasta dos
+  reintentos después de 1 y 3 s. Antes del reenvío se consulta `GET /api/v1/uploads/{id}` y se usa
+  `missing` para omitir el trozo si ya llegó. Un 400 aborta la subida y un 404 de la sesión permite
+  empezarla de nuevo una vez. La app intenta borrar la sesión con `DELETE` al cancelar o abortar.
+- El progreso suma bytes de todos los trozos, conserva el máximo de cada trozo durante sus
+  reintentos y llega al 100 % cuando `POST /api/v1/uploads/{id}/complete` confirma el resultado.
+- El enlace usa el subdominio y dominio de `GET /api/v1/me` cuando están configurados. En los
+  demás casos usa el origen de la API. El resultado se guarda en `<nombre>.upload.json`
+  (`url`, `id`, `deleteToken`, `host`, `uploadedAt`).
 
 ## Consecuencias
-- La clave queda en texto plano en `%APPDATA%\OtomachiClips\ui-prefs.txt` (permisos del perfil del usuario).
-- El token de borrado queda en el `.upload.json`; no hay "borrar remoto" desde la app.
+
+- La clave queda en texto plano en `%APPDATA%\OtomachiClips\ui-prefs.txt`, con los permisos del
+  perfil de Windows. El ajuste la oculta y el informe de diagnóstico filtra su valor.
+- La reanudación se hace durante la subida en curso. El archivo de metadatos se crea al finalizar;
+  se borra junto al clip local y el fichero remoto se conserva.
+- La integración vive en WinUI y su biblioteca Core.

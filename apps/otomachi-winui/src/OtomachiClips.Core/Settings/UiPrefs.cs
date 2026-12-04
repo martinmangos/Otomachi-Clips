@@ -16,18 +16,13 @@ public sealed class UiPrefs
     /// <summary>0-100.</summary>
     public int SoundVolume { get; set; } = 45;
 
-    /// <summary>Media Host base URL; empty means uploads are not configured.</summary>
-    public string UploadHost { get; set; } = "";
-
     /// <summary>Secret: lives only in this local file. Never log it or show it.</summary>
     public string UploadApiKey { get; set; } = "";
 
-    public bool UploadAuto { get; set; }
-
-    public bool UploadConfigured => UploadHost.Length > 0 && UploadApiKey.Length > 0;
+    public bool UploadConfigured => !string.IsNullOrWhiteSpace(UploadApiKey);
 
     public override string ToString() =>
-        $"UiPrefs(overlay={Overlay}, sound={Sound}, upload_host={UploadHost}, upload_auto={UploadAuto})";
+        $"UiPrefs(overlay={Overlay}, sound={Sound}, upload_configured={UploadConfigured})";
 
     public static string PathFor(string configPath) =>
         Path.Combine(Path.GetDirectoryName(configPath) ?? "", "ui-prefs.txt");
@@ -55,14 +50,8 @@ public sealed class UiPrefs
                 case "sound_volume" when byte.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var volume):
                     prefs.SoundVolume = Math.Min((int)volume, 100);
                     break;
-                case "upload_host":
-                    prefs.UploadHost = value;
-                    break;
                 case "upload_api_key":
                     prefs.UploadApiKey = value;
-                    break;
-                case "upload_auto":
-                    prefs.UploadAuto = value == "true";
                     break;
             }
         }
@@ -80,9 +69,7 @@ public sealed class UiPrefs
             .Append("overlay=").Append(Flag(Overlay)).Append('\n')
             .Append("sound=").Append(Flag(Sound)).Append('\n')
             .Append("sound_volume=").Append(Math.Clamp(SoundVolume, 0, 100).ToString(CultureInfo.InvariantCulture)).Append('\n')
-            .Append("upload_host=").Append(OneLine(UploadHost)).Append('\n')
             .Append("upload_api_key=").Append(OneLine(UploadApiKey)).Append('\n')
-            .Append("upload_auto=").Append(Flag(UploadAuto)).Append('\n')
             .ToString();
     }
 

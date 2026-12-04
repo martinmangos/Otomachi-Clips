@@ -80,12 +80,13 @@ public class DiagnosticTests
             output_dir = 'E:\Videos de Ana\Clips'
             a_setting_added_later = "algo privado"
             """));
-        temp.File("config/ui-prefs.txt", "upload_host=https://clips.ana.example\nupload_api_key=clave-secreta-123\n");
+        var apiHost = Core.Upload.MediaHostClient.ConfiguredOrigin.Host;
+        temp.File("config/ui-prefs.txt", "upload_api_key=clave-secreta-123\n");
         temp.File("config/encoder-capabilities.json", "{\"app\":\"0.1.0\"}");
         temp.File("config/logs/engine.log",
             "INFO source=window:Chat con Marta\n" +
             @"INFO saved path=E:\Videos de Ana\Clips\1.mp4" + "\n");
-        temp.File("config/logs/app.log.1", "WARN subida: clips.ana.example no responde (clave-secreta-123)\n");
+        temp.File("config/logs/app.log.1", $"WARN subida: {apiHost} no responde (clave-secreta-123)\n");
         temp.File("config/logs/notas-privadas.txt", "algo privado");
         temp.File("config/logs/engine.log.99", "algo privado");
         var destination = Path.Combine(temp.Path, "informe.zip");
@@ -106,7 +107,7 @@ public class DiagnosticTests
         var all = string.Join('\n', zip.Entries.Select(Read));
         foreach (var secret in new[]
         {
-            "Marta", "Videos de Ana", "clave-secreta-123", "clips.ana.example", "microfono-de-ana",
+            "Marta", "Videos de Ana", "clave-secreta-123", apiHost, "microfono-de-ana",
             "algo privado",
         })
         {

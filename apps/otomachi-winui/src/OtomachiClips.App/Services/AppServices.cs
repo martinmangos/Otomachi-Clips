@@ -17,21 +17,14 @@ public sealed class AppServices : IDisposable
         Pictures = new SourcePictures(Engine);
         Clips = new ClipStore(Paths, Monitor);
         Notifier = new Notifier(Paths);
-        Uploads = new Uploads(Paths, Clips, Notifier, dispatcher);
+        Uploads = new Uploads(Paths, dispatcher);
         Autostart = new Autostart(Environment.ProcessPath!);
         Updates = new Updates();
 
         Monitor.ClipSaved += () => _ = Clips.RefreshAsync();
         // The output folder may add clips the first listing could not reach.
         Monitor.ConfigChanged += () => _ = Clips.RefreshAsync();
-        Monitor.NoticeRaised += notice =>
-        {
-            Notifier.SaveResult(notice);
-            if (notice.Kind == Core.Notifications.NoticeKind.Ok && Monitor.Status?.LastClip is { } clip)
-            {
-                _ = Uploads.AutoUploadAsync(clip.Path);
-            }
-        };
+        Monitor.NoticeRaised += Notifier.SaveResult;
     }
 
     public AppPaths Paths { get; }

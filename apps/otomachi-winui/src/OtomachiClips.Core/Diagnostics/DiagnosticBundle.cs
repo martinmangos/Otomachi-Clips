@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using OtomachiClips.Core.Platform;
 using OtomachiClips.Core.Settings;
+using OtomachiClips.Core.Upload;
 
 namespace OtomachiClips.Core.Diagnostics;
 
@@ -53,11 +54,8 @@ public static class DiagnosticBundle
             .Where(f => !f.Equals(AppPaths.DefaultClipDir, StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var secrets = new List<string> { prefs.UploadApiKey, prefs.UploadHost.TrimEnd('/') };
-        if (Uri.TryCreate(prefs.UploadHost, UriKind.Absolute, out var server))
-        {
-            secrets.Add(server.Host); // errors name the server without the address around it
-        }
+        var server = MediaHostClient.ConfiguredOrigin;
+        var secrets = new[] { prefs.UploadApiKey, server.GetLeftPart(UriPartial.Authority), server.Host };
 
         return new PrivateValues(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

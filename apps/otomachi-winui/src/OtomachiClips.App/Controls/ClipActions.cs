@@ -18,9 +18,8 @@ internal static class ClipActions
         }
 
         menu.Items.Add(Item("Reproducir", "", () => Play(clip)));
-        var share = Item(clip.ShareLabel, clip.IsUploaded ? "" : "", () => _ = ShareAsync(clip));
-        share.IsEnabled = clip.CanShare;
-        menu.Items.Add(share);
+        var shareIcon = clip.IsUploading ? "" : clip.IsUploaded ? "" : "";
+        menu.Items.Add(Item(clip.ShareLabel, shareIcon, () => _ = ShareAsync(clip)));
         menu.Items.Add(Item("Mostrar en carpeta", "", () => Reveal(clip)));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Item("Borrar", "", () => _ = DeleteAsync(clip)));
@@ -43,11 +42,20 @@ internal static class ClipActions
     /// <summary>Copies the link of an uploaded clip, or uploads it first.</summary>
     public static async Task ShareAsync(ClipItem clip)
     {
+        if (App.Services.Uploads.TryCancel(clip))
+        {
+            return;
+        }
+
         var uploaded = clip.IsUploaded;
         try
         {
             var url = await App.Services.Uploads.ShareAsync(clip);
             App.Window.ShowToast(uploaded ? "Enlace copiado" : $"Enlace copiado: {url}");
+        }
+        catch (OperationCanceledException)
+        {
+            App.Window.ShowToast("Subida cancelada");
         }
         catch (Exception e)
         {

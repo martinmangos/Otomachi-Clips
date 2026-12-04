@@ -7,11 +7,13 @@
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>OtomachiClips.Core</RootNamespace>
+    <MediaHostBaseUrl Condition="'$(MediaHostBaseUrl)' == ''">https://api.otomachi.love</MediaHostBaseUrl>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="OtomachiClips.Core.Tests" />
+    <AssemblyMetadata Include="MediaHostBaseUrl" Value="$(MediaHostBaseUrl)" />
   </ItemGroup>
 </Project>
