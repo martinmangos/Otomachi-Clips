@@ -164,8 +164,8 @@ async fn every_listed_encoder_produces_a_playable_clip() {
         }
     }
 
-    // A missing encoder falls back to auto and tells the UI.
-    let missing = "nvenc:h264:00000000deadbeef";
+    // A missing encoder (no same-vendor GPU, so no LUID reassignment) falls back to auto and tells the UI.
+    let missing = "amd:h264:00000000deadbeef";
     if let Some((_, hardware, warning, probed)) = run(Codec::H264, missing, secs).await {
         assert_eq!(probed, "h264");
         assert!(hardware, "auto fallback still picks hardware");

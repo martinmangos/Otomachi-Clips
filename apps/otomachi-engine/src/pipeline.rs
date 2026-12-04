@@ -663,6 +663,28 @@ pub fn plan_encoder(id: &str, available: &[String]) -> (EncoderPlan, Option<Stri
         return (EncoderPlan::Auto, None);
     };
     if !available.iter().any(|a| a == id) {
+        // The adapter LUID changes across reboots/driver updates: a single
+        // hardware encoder with the same vendor and codec is the same GPU.
+        if parsed.luid.is_some() {
+            let mut same = available
+                .iter()
+                .filter_map(|a| otomachi_common::EncoderId::parse(a))
+                .filter(|a| {
+                    a.luid.is_some() && a.vendor == parsed.vendor && a.codec == parsed.codec
+                });
+            if let (Some(only), None) = (same.next(), same.next()) {
+                tracing::info!(
+                    wanted = id,
+                    "encoder LUID changed; using the same GPU's new id"
+                );
+                return (
+                    EncoderPlan::Hardware {
+                        luid: only.luid.unwrap(),
+                    },
+                    None,
+                );
+            }
+        }
         return (
             EncoderPlan::Auto,
             Some(format!(
@@ -1990,6 +2012,11 @@ mod win {
             Ok(())
         })();
 
+        // Capture first: WGC `Close()` can hang once the encoder that shares its
+        // D3D11 device is gone. No more frames are fed, so draining is unaffected.
+        if let Err(e) = rt.block_on(capture.stop()) {
+            warn!("capture stop failed: {e}");
+        }
         if let Some(mut enc) = encoder.take() {
             drain_and_send(&mut pending_stream, &mut enc, tx, stop, stats);
         }
@@ -2000,9 +2027,6 @@ mod win {
             if handle.join().is_err() {
                 warn!("audio thread panicked");
             }
-        }
-        if let Err(e) = rt.block_on(capture.stop()) {
-            warn!("capture stop failed: {e}");
         }
         info!("pipeline stopped");
         result
@@ -2049,6 +2073,25 @@ mod tests {
         let (plan, warning) = plan_encoder("amd:h264:00000000000000cd", &ids);
         assert_eq!(plan, EncoderPlan::Auto);
         assert!(warning.is_some_and(|w| w.contains("not available")));
+    }
+
+    #[test]
+    fn plan_encoder_reassigns_changed_luid_only_when_unambiguous() {
+        let one = vec!["nvenc:h264:000000000000873c".to_string()];
+        assert_eq!(
+            plan_encoder("nvenc:h264:000000000000b201", &one),
+            (EncoderPlan::Hardware { luid: 0x873c }, None)
+        );
+        let two = vec![
+            "nvenc:h264:000000000000873c".to_string(),
+            "nvenc:h264:0000000000000001".to_string(),
+        ];
+        let (plan, warning) = plan_encoder("nvenc:h264:000000000000b201", &two);
+        assert_eq!(plan, EncoderPlan::Auto);
+        assert!(warning.is_some());
+        let (plan, warning) = plan_encoder("amd:h264:000000000000b201", &one);
+        assert_eq!(plan, EncoderPlan::Auto);
+        assert!(warning.is_some());
     }
 
     #[test]
