@@ -8,6 +8,7 @@ pub struct PipelineRunner {
     tx: Sender<TaggedEvent>,
     generation: u64,
     current: Option<PipelineHandle>,
+    config: Option<PipelineConfig>,
     audio: bool,
     mic_enabled: bool,
     mic_device_id: Option<String>,
@@ -15,7 +16,7 @@ pub struct PipelineRunner {
     allow_software_encoder: bool,
     capabilities: Capabilities,
     adapter: Option<otomachi_common::AdapterId>,
-    paused: Arc<AtomicBool>,
+    paused: bool,
 }
 
 impl PipelineRunner {
@@ -27,6 +28,7 @@ impl PipelineRunner {
             tx,
             generation: 0,
             current: None,
+            config: None,
             audio: true,
             mic_enabled: false,
             mic_device_id: None,
@@ -34,7 +36,7 @@ impl PipelineRunner {
             allow_software_encoder: false,
             capabilities: Capabilities::default(),
             adapter: None,
-            paused: Arc::new(AtomicBool::new(false)),
+            paused: false,
         }
     }
 
@@ -58,6 +60,22 @@ impl PipelineRunner {
         self.audio = enabled;
         self
     }
+
+    fn start_current(&mut self) {
+        if let Some(mut config) = self.config.clone() {
+            config.routes = self.capabilities.routes_for(config.codec);
+            self.generation += 1;
+            self.current = Some(spawn_pipeline(config, self.tx.clone(), self.generation));
+        }
+    }
+
+    fn stop_current(&mut self) {
+        if let Some(mut handle) = self.current.take() {
+            handle.stop();
+            // Queued packets and failures can only belong to the old timeline.
+            self.generation += 1;
+        }
+    }
 }
 
 impl CaptureRunner for PipelineRunner {
@@ -69,36 +87,31 @@ impl CaptureRunner for PipelineRunner {
         codec: otomachi_common::Codec,
     ) -> Result<(), OtomachiError> {
         let source = validate_source(source_id)?;
-        if let Some(mut old) = self.current.take() {
-            old.stop();
+        self.stop_current();
+        self.config = Some(PipelineConfig {
+            source,
+            fps,
+            bitrate_kbps,
+            audio: self.audio,
+            mic_enabled: self.mic_enabled,
+            mic_device_id: self.mic_device_id.clone(),
+            output_resolution: self.output_resolution,
+            allow_software_encoder: self.allow_software_encoder,
+            codec,
+            routes: self.capabilities.routes_for(codec),
+            adapter: self.adapter,
+        });
+        if !self.paused {
+            self.start_current();
         }
-        self.generation += 1;
-        self.current = Some(spawn_pipeline_with_paused(
-            PipelineConfig {
-                source,
-                fps,
-                bitrate_kbps,
-                audio: self.audio,
-                mic_enabled: self.mic_enabled,
-                mic_device_id: self.mic_device_id.clone(),
-                output_resolution: self.output_resolution,
-                allow_software_encoder: self.allow_software_encoder,
-                codec,
-                routes: self.capabilities.routes_for(codec),
-                adapter: self.adapter,
-            },
-            self.tx.clone(),
-            self.generation,
-            Arc::clone(&self.paused),
-        ));
         info!(
             generation = self.generation,
             source = source_id,
             fps,
             bitrate_kbps,
             codec = codec.as_str(),
-            paused = self.paused.load(Ordering::SeqCst),
-            "capture pipeline started"
+            paused = self.paused,
+            "capture pipeline configured"
         );
         Ok(())
     }
@@ -115,29 +128,24 @@ impl CaptureRunner for PipelineRunner {
     }
 
     fn stop(&mut self) {
-        if let Some(mut handle) = self.current.take() {
-            handle.stop();
-            // What it had still queued belongs to no running pipeline.
-            self.generation += 1;
-        }
+        self.stop_current();
+        self.config = None;
     }
 
     fn pause(&mut self) {
-        self.paused.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.current.as_mut() {
-            handle.pause();
-        }
+        self.paused = true;
+        self.stop_current();
     }
 
     fn resume(&mut self) {
-        self.paused.store(false, Ordering::SeqCst);
-        if let Some(handle) = self.current.as_mut() {
-            handle.resume();
+        self.paused = false;
+        if self.current.is_none() {
+            self.start_current();
         }
     }
 
     fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
+        self.paused
     }
 
     fn set_audio(&mut self, enabled: bool) {

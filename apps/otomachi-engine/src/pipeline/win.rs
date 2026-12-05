@@ -34,7 +34,7 @@ mod video;
 use audio_link::AudioLink;
 use handle::{Sink, send};
 
-pub use handle::{PipelineHandle, spawn_pipeline, spawn_pipeline_with_paused};
+pub use handle::{PipelineHandle, spawn_pipeline};
 pub use runner::PipelineRunner;
 use sources::validate_source;
 pub use sources::{peek_source, real_sources, resolve_source, watch_followed_source};

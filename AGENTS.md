@@ -71,6 +71,13 @@ La app aún no es pública: no se escriben migraciones ni compatibilidad con ver
 - Soporte de hardware: nunca se asume por otra GPU ni se escriben reglas por modelo. Lo detecta el sondeo en cada PC (ADR-033); como evidencia, pide el informe de `--diagnose-encoders`.
 - `flip_source` hace parpadear toda la pantalla salvo en modo `irregular`: avisar antes de usarlo.
 
+## Rendimiento y propiedad de recursos
+- Captura, audio, GPU, IPC, replay y exportación preservan los contratos de tiempo, calidad e integridad. El replay es comprimido en RAM. Cualquier sobrecarga que afecte una solicitud debe ser visible.
+- Toda cola, caché o colección persistente documenta su límite y política de saturación. Cada tarea, hilo, timer, suscripción y recurso nativo identifica a su propietario y su cierre en éxito, error y cancelación.
+- Los cambios de recursos llevan una prueba de regresión aplicable y evidencia de rendimiento en condiciones comparables. Una fuga reproducida o corrupción bloquea el release. No se usan reinicios periódicos, GC forzado ni recorte del working set como solución.
+- Conserva resolución, FPS, bitrate, audio y duración configurados. Mantén dependencias de producción estables. Declara únicamente las combinaciones de hardware, rutas y duraciones que verificaste.
+- Consulta [ADR-055](docs/adr/055-replay-ownership-and-safe-export.md), [ADR-056](docs/adr/056-windows-resource-lifetime.md) y [ADR-057](docs/adr/057-reliability-evidence-and-gates.md).
+
 ## Limitaciones conocidas
 - Pipeline real por defecto (WGC + H.264 por MFT); `--simulated` usa el ticker. Clips `.mp4` (+ `.clip` v2).
 - `otomachi-audio` captura WASAPI loopback y muxea a AAC en MP4; pendiente audio por proceso y reconexión de endpoint al desenchufar.

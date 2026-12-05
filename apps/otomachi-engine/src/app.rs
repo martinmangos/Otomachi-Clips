@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use otomachi_common::{EngineConfig, LoadOutcome};
+use otomachi_replay::Timestamp;
 use otomachi_storage::default_clip_dir;
 use tokio::sync::{Mutex, Notify};
 use tracing::{info, warn};
@@ -197,6 +198,39 @@ fn spawn_packet_source(
     tokio::spawn(crate::pipeline::watch_followed_source(Arc::clone(service)));
 }
 
+fn spawn_replay_expiration(service: Arc<Mutex<EngineService>>) {
+    tokio::spawn(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_log = std::time::Instant::now();
+        let mut last_sample = last_log;
+        loop {
+            timer.tick().await;
+            let mut service = service.lock().await;
+            service.expire_replay(Timestamp::now());
+            if tracing::enabled!(tracing::Level::DEBUG)
+                && last_log.elapsed() >= Duration::from_secs(15)
+            {
+                let (video_bytes, audio_bytes, retired_bytes) = service.replay_allocations();
+                tracing::debug!(
+                    video_bytes,
+                    audio_bytes,
+                    retired_bytes,
+                    "replay allocations"
+                );
+                last_log = std::time::Instant::now();
+            }
+            if last_sample.elapsed() >= Duration::from_secs(30) {
+                service.log_replay_resources();
+                drop(service);
+                #[cfg(windows)]
+                crate::diagnostics::log_process();
+                last_sample = std::time::Instant::now();
+            }
+        }
+    });
+}
+
 /// Reads the engine config file and returns the path IPC changes are saved to.
 ///
 /// A file that cannot be read is not overwritten later, so saving is disabled
@@ -332,6 +366,10 @@ async fn session(args: Args) -> Result<u8, Box<dyn std::error::Error>> {
     }
 
     spawn_packet_source(attached.events, &service);
+    spawn_replay_expiration(Arc::clone(&service));
+    #[cfg(windows)]
+    let _power =
+        (!args.simulated).then(|| crate::power::PowerRegistration::start(Arc::clone(&service)));
 
     let shutdown = Arc::new(Notify::new());
     let server_future =
@@ -356,6 +394,7 @@ async fn session(args: Args) -> Result<u8, Box<dyn std::error::Error>> {
         next = &mut handover => code = next,
     }
 
+    EngineService::close_saves(&service).await;
     service.lock().await.shutdown_capture();
     warn!(code, "engine stopped");
     Ok(code)
@@ -393,6 +432,9 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        // Capture and encoding have their own threads. IPC and timers share
+        // these workers while file I/O during a save can occupy one of them.
+        .worker_threads(2)
         .enable_all()
         .build()?;
     let code = runtime.block_on(session(args));

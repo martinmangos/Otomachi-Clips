@@ -10,7 +10,8 @@ namespace OtomachiClips.App.Services;
 /// <summary>The clips shared by every page. Works with the engine stopped.</summary>
 public sealed class ClipStore(AppPaths paths, EngineMonitor monitor)
 {
-    private int _generation;
+    private Task? _refreshTask;
+    private bool _refreshRequested;
 
     /// <summary>Newest first.</summary>
     public ObservableCollection<ClipItem> Clips { get; } = [];
@@ -24,9 +25,32 @@ public sealed class ClipStore(AppPaths paths, EngineMonitor monitor)
 
     public ClipItem? Find(string id) => Clips.FirstOrDefault(c => c.Record.Id == id);
 
-    public async Task RefreshAsync()
+    public Task RefreshAsync()
     {
-        var generation = ++_generation;
+        _refreshRequested = true;
+        return _refreshTask ??= RefreshPendingAsync();
+    }
+
+    private async Task RefreshPendingAsync()
+    {
+        // Publish the shared task before starting SQLite work on the UI thread.
+        await Task.Yield();
+        try
+        {
+            while (_refreshRequested)
+            {
+                _refreshRequested = false;
+                await RefreshOnceAsync();
+            }
+        }
+        finally
+        {
+            _refreshTask = null;
+        }
+    }
+
+    private async Task RefreshOnceAsync()
+    {
         try
         {
             var library = Open();
@@ -36,11 +60,6 @@ public sealed class ClipStore(AppPaths paths, EngineMonitor monitor)
                 var file = library.ResolveFile(record);
                 return (Record: record, File: file, Url: file is null ? null : UploadInfo.Read(file)?.Url);
             }).ToList());
-
-            if (generation != _generation)
-            {
-                return; // a newer refresh is already running
-            }
 
             Error = null;
             Merge(rows);
@@ -67,7 +86,7 @@ public sealed class ClipStore(AppPaths paths, EngineMonitor monitor)
         return report;
     }
 
-    // Keeps existing items so thumbnails, scroll position and running uploads survive a refresh.
+    // Keeps existing items so scroll position and running uploads survive a refresh.
     private void Merge(List<(ClipRecord Record, string? File, string? Url)> rows)
     {
         var existing = Clips.ToDictionary(c => c.Record.Id);

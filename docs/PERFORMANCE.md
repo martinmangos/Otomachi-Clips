@@ -2,6 +2,22 @@
 
 Para comparar versiones de forma repetible y revisar los clips, sin juego ni administrador, está el [banco de pruebas](../benchmarks/README.md) (ADR-035).
 
+La auditoría de producción usa el [inventario de recursos](testing/resource-ownership.md), la [matriz de cualificación](testing/production-reliability.md) y las [referencias técnicas](research/production-performance-2026-12-03.md).
+
+El [informe de ingeniería del 3 de diciembre de 2026](testing/production-hardening-report.md) registra la línea base reproducida, la prueba de contención de SQLite, comparativas de memoria, la verificación multimedia y el alcance de la cualificación.
+
+## Memoria de Instant Replay
+
+El tamaño del video comprimido depende de lo que entregue el codificador. A 16 Mbit/s sostenidos, 60 s ocupan unos 120 MB decimales de video, además de audio, índices, texturas y memoria del proceso. La duración y el número de paquetes del replay están acotados. `replay_mode` figura en la configuración, pero el motor todavía almacena los paquetes en RAM.
+
+El codificador crea superficies NV12 al necesitarlas y da prioridad a las que Media Foundation ya devolvió. Cada superficie de 2560 × 1440 requiere aproximadamente 5,3 MiB antes de la alineación del controlador. Sigue habiendo hasta 12 plazas para los codificadores que retienen más cuadros. Windows Graphics Capture mantiene su propio pool de cuadros BGRA.
+
+Las miniaturas de clips y las vistas previas de otras fuentes muestrean directamente las filas BGRA de la textura de lectura. Esto evita el vector temporal de 14,06 MiB por cuadro de 2560 × 1440 o 31,64 MiB a 3840 × 2160. Se conserva la misma reducción y la transferencia existente a la textura de lectura. [Map de Direct3D](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-map)
+
+Para distinguir retención de una fuga, compara los bytes privados y el *working set* en la misma máquina y con la misma carga. El primero mide memoria privada comprometida y el segundo mide páginas residentes, incluidas las compartidas. Mira si los bytes privados se estabilizan después de llenar el replay y repetir los guardados. Repite también los cambios de fuente y los ciclos de pausa y reanudación. El [banco de duración prolongada](../benchmarks/README.md) registra ambas métricas, los hilos y los identificadores abiertos. [Contadores de memoria de Windows](https://learn.microsoft.com/en-us/windows/win32/memory/memory-performance-information)
+
+Con `RUST_LOG=info`, el motor escribe `replay resources` y `process resources` cada 30 s en `engine.log`. Registra el tamaño del video actual, el audio, el video retirado y la retención adicional de una exportación. Si esas cifras se estabilizan mientras los bytes privados siguen subiendo durante varios ciclos, VMMap ayuda a distinguir heap, pilas, imágenes mapeadas y otras reservas. [VMMap](https://learn.microsoft.com/en-us/sysinternals/downloads/vmmap)
+
 ## Cómo medir con tu juego
 
 `scripts/benchmark.ps1` compara los FPS de tu juego **sin** OtomachiClips (fase A) y **con** el motor grabando (fase B), y lee las estadísticas del motor. No necesitas cargo ni compilar: basta `target\release\otomachi-engine.exe` (o `-Engine <ruta>`).

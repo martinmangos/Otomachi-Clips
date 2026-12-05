@@ -171,9 +171,17 @@ impl VideoLoop<'_> {
         self.last_thumb = Some(Instant::now());
         let thumb = if self.capture.gpu_frames() {
             self.capture
-                .read_gpu_frame()
+                .with_gpu_frame_bytes(|data, width, height, pitch| {
+                    crate::thumbnail::downscale_bgra_rows(
+                        data,
+                        width,
+                        height,
+                        pitch,
+                        crate::thumbnail::THUMB_WIDTH,
+                    )
+                })
                 .ok()
-                .and_then(|(d, w, h)| crate::thumbnail::downscale_bgra(&d, w, h))
+                .flatten()
         } else {
             self.held
                 .as_ref()

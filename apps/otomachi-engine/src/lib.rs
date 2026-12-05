@@ -9,12 +9,17 @@ use otomachi_media::{MockMuxer, Muxer};
 use tracing::{error, info, warn};
 
 pub mod app;
+mod artifact;
 pub mod audio;
 pub mod capabilities;
+#[cfg(windows)]
+mod diagnostics;
 pub mod gpu;
 pub mod hotkey;
 pub mod logging;
 pub mod pipeline;
+#[cfg(windows)]
+mod power;
 pub mod previews;
 pub mod service;
 pub mod sustained;

@@ -52,8 +52,10 @@ fn failed_high_performance(args: &Args) -> Result<Option<Chosen>, u8> {
 /// the start. `Err` is the code to end with right away; `Ok(None)` is an engine
 /// with nothing to choose: one GPU, or a GPU it cannot leave.
 pub(super) fn choose(args: &Args, preference: GpuPreference) -> Result<Option<Chosen>, u8> {
-    // Measuring on a GPU chosen by hand: nothing moves it.
-    if args.capture_adapter.is_some() {
+    // The simulated ticker produces packets without a capture device. It
+    // must not start a watcher that treats missing hardware frames as a failure.
+    // Runs pinned to an explicit adapter likewise stay outside the watcher.
+    if args.simulated || args.capture_adapter.is_some() {
         return Ok(None);
     }
     let blocked = args.gpu_blocked.is_some();

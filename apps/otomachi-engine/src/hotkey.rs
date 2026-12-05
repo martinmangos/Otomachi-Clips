@@ -165,8 +165,8 @@ mod platform {
     use std::sync::{Arc, Weak};
 
     use tokio::sync::Mutex;
-    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-    use tracing::{debug, info, warn};
+    use tokio::sync::mpsc::{Receiver, Sender, channel};
+    use tracing::{info, warn};
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -218,7 +218,7 @@ mod platform {
     /// taken by another application or registration.
     pub fn spawn(
         combo_text: &str,
-        events: UnboundedSender<HotkeyEvent>,
+        events: Sender<HotkeyEvent>,
     ) -> Result<HotkeyHandle, HotkeyError> {
         let combo = parse_combo(combo_text)?;
         let (ready_tx, ready_rx) = sync_channel::<Result<u32, String>>(1);
@@ -251,11 +251,7 @@ mod platform {
 
     /// Body of the hotkey thread: register, report the thread id, pump
     /// messages until `WM_QUIT`, then unregister.
-    fn run(
-        combo: Combo,
-        events: &UnboundedSender<HotkeyEvent>,
-        ready: &SyncSender<Result<u32, String>>,
-    ) {
+    fn run(combo: Combo, events: &Sender<HotkeyEvent>, ready: &SyncSender<Result<u32, String>>) {
         create_message_queue();
         if let Err(reason) = register(combo) {
             let _ = ready.send(Err(reason));
@@ -291,8 +287,9 @@ mod platform {
     }
 
     /// Forwards presses until `WM_QUIT` or nobody listens any more.
-    fn pump_presses(events: &UnboundedSender<HotkeyEvent>) {
+    fn pump_presses(events: &Sender<HotkeyEvent>) {
         let mut msg = MSG::default();
+        let mut debounce = Debouncer::new(SAVE_DEBOUNCE);
         loop {
             // SAFETY: valid out-pointer; messages of this thread only.
             match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
@@ -304,8 +301,14 @@ mod platform {
                 _ => {}
             }
             let pressed = msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize;
-            if pressed && events.send(HotkeyEvent::SaveReplay).is_err() {
-                return; // receiver gone: nobody left to save clips
+            if pressed && debounce.accept(Instant::now()) {
+                match events.try_send(HotkeyEvent::SaveReplay) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return,
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                        warn!("save hotkey rejected: pending save queue is full");
+                    }
+                }
             }
         }
     }
@@ -313,7 +316,7 @@ mod platform {
     /// Owns the registration of the save hotkey and the task that turns
     /// presses into replay saves.
     pub struct HotkeyController {
-        events: UnboundedSender<HotkeyEvent>,
+        events: Sender<HotkeyEvent>,
         handle: Option<HotkeyHandle>,
         combo: Option<String>,
     }
@@ -322,7 +325,7 @@ mod platform {
         /// Starts the task that saves the replay on each press. Registers
         /// nothing yet: call [`HotkeyBinding::rebind`]. Needs a Tokio runtime.
         pub fn new(service: &Arc<Mutex<EngineService>>) -> Self {
-            let (tx, rx) = unbounded_channel();
+            let (tx, rx) = channel(8);
             // Weak: the service owns this controller, so a strong reference would be a cycle.
             let service: Weak<Mutex<EngineService>> = Arc::downgrade(service);
             tokio::spawn(save_on_presses(rx, service));
@@ -330,7 +333,7 @@ mod platform {
         }
 
         /// A controller that only forwards presses to `events` (no save task).
-        pub fn with_events(events: UnboundedSender<HotkeyEvent>) -> Self {
+        pub fn with_events(events: Sender<HotkeyEvent>) -> Self {
             Self {
                 events,
                 handle: None,
@@ -359,17 +362,12 @@ mod platform {
         }
     }
 
-    /// Saves the replay for each press, ignoring bounces, until the service goes.
+    /// Saves the replay for each press accepted by the bounded queue.
     async fn save_on_presses(
-        mut presses: UnboundedReceiver<HotkeyEvent>,
+        mut presses: Receiver<HotkeyEvent>,
         service: Weak<Mutex<EngineService>>,
     ) {
-        let mut debounce = Debouncer::new(SAVE_DEBOUNCE);
         while let Some(HotkeyEvent::SaveReplay) = presses.recv().await {
-            if !debounce.accept(Instant::now()) {
-                debug!("save hotkey ignored (debounce)");
-                continue;
-            }
             let Some(service) = service.upgrade() else {
                 break;
             };
@@ -378,8 +376,7 @@ mod platform {
     }
 
     async fn save_from_hotkey(service: &Mutex<EngineService>) {
-        let mut guard = service.lock().await;
-        match guard.save_quick("hotkey").await {
+        match EngineService::save_shared(service, "hotkey", None, "hotkey").await {
             Ok(saved) => {
                 info!(clip_id = %saved.id, path = %saved.path.display(), "hotkey: replay saved");
             }
@@ -391,12 +388,11 @@ mod platform {
     mod tests {
         use std::time::Duration;
 
-        use tokio::sync::mpsc::UnboundedReceiver;
         use tokio::sync::mpsc::error::TryRecvError;
 
         use super::*;
 
-        fn wait_for_event(rx: &mut UnboundedReceiver<HotkeyEvent>) -> Option<HotkeyEvent> {
+        fn wait_for_event(rx: &mut Receiver<HotkeyEvent>) -> Option<HotkeyEvent> {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 match rx.try_recv() {
@@ -411,7 +407,7 @@ mod platform {
         #[test]
         fn registered_hotkey_delivers_event() {
             // Rare combination so it does not clash with a real user binding.
-            let (tx, mut rx) = unbounded_channel();
+            let (tx, mut rx) = channel(8);
             let handle = spawn("Ctrl+Alt+Shift+F24", tx).expect("registration should succeed");
 
             // SAFETY: simulates the system delivering WM_HOTKEY to the hotkey
@@ -432,10 +428,10 @@ mod platform {
 
         #[test]
         fn registering_same_combo_twice_fails_cleanly() {
-            let (tx1, _rx1) = unbounded_channel();
+            let (tx1, _rx1) = channel(8);
             let first = spawn("Ctrl+Alt+Shift+F23", tx1).expect("first registration");
 
-            let (tx2, _rx2) = unbounded_channel();
+            let (tx2, _rx2) = channel(8);
             let second = spawn("Ctrl+Alt+Shift+F23", tx2);
             assert!(
                 matches!(&second, Err(HotkeyError::Register { .. })),
@@ -452,14 +448,14 @@ mod platform {
         fn free_combos<const N: usize>(modifiers: &str) -> [String; N] {
             let mut free = (13..=24)
                 .map(|key| format!("{modifiers}+F{key}"))
-                .filter(|combo| spawn(combo, unbounded_channel().0).is_ok());
+                .filter(|combo| spawn(combo, channel(8).0).is_ok());
             std::array::from_fn(|_| free.next().expect("enough free combinations"))
         }
 
         #[test]
         fn rebind_switches_combo_and_failure_keeps_the_old_one() {
             let [first, second, taken] = free_combos("Ctrl+Shift");
-            let (tx, _rx) = unbounded_channel();
+            let (tx, _rx) = channel(8);
             let mut controller = HotkeyController::with_events(tx);
             assert_eq!(controller.active(), None);
 
@@ -473,10 +469,10 @@ mod platform {
             controller.rebind(&second).expect("switch");
             assert_eq!(controller.active(), Some(second.as_str()));
             // The old combo was released...
-            drop(spawn(&first, unbounded_channel().0).expect("the first must be free again"));
+            drop(spawn(&first, channel(8).0).expect("the first must be free again"));
 
             // ...and a taken combo is refused without losing the current one.
-            let squatter = spawn(&taken, unbounded_channel().0).expect("squatter");
+            let squatter = spawn(&taken, channel(8).0).expect("squatter");
             assert!(matches!(
                 controller.rebind(&taken),
                 Err(HotkeyError::Register { .. })
@@ -487,7 +483,7 @@ mod platform {
             ));
             assert_eq!(controller.active(), Some(second.as_str()));
             assert!(
-                spawn(&second, unbounded_channel().0).is_err(),
+                spawn(&second, channel(8).0).is_err(),
                 "the controller must still hold the second"
             );
             drop(squatter);

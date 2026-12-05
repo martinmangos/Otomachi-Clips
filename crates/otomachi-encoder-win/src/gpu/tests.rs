@@ -62,6 +62,7 @@ fn gpu_nv12(src: usize, out: usize, bgra: &[u8]) -> Option<Vec<u8>> {
     let nv12 = conv
         .convert(&tex, src as u32, src as u32, 0)
         .expect("convert");
+    assert_eq!(conv.texture_count(), 1, "only one slot has been requested");
     read_nv12(&dev, &ctx, &nv12, out)
 }
 
@@ -271,5 +272,9 @@ fn a_slot_comes_back_only_when_every_holder_releases_the_sample() {
         assert!(std::time::Instant::now() < deadline, "slot never returned");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_ne!(pool.take(), Some(first), "returned slots queue at the back");
+    assert_eq!(
+        pool.take(),
+        Some(first),
+        "reuse a returned slot before allocating another"
+    );
 }

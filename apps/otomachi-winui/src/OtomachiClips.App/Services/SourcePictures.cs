@@ -16,16 +16,17 @@ namespace OtomachiClips.App.Services;
 public sealed class SourcePictures(EngineClient client)
 {
     private const uint IconSize = 32;
+    private const int CacheLimit = 128;
 
     private readonly Dictionary<string, BitmapImage?> _icons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> _names = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Null when the source cannot be pictured or the engine does not answer.</summary>
-    public async Task<BitmapImage?> PreviewAsync(string sourceId)
+    public async Task<BitmapImage?> PreviewAsync(string sourceId, CancellationToken cancel = default)
     {
         try
         {
-            var preview = await client.GetSourcePreviewAsync(sourceId);
+            var preview = await client.GetSourcePreviewAsync(sourceId, cancel);
             if (preview.JpegBase64 is not { Length: > 0 } text)
             {
                 return null;
@@ -36,12 +37,22 @@ public sealed class SourcePictures(EngineClient client)
             stream.Seek(0);
             var image = new BitmapImage();
             await image.SetSourceAsync(stream);
-            return image;
+            return cancel.IsCancellationRequested ? null : image;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return null;
         }
         catch (Exception e) when (e is EngineException or FormatException or System.Runtime.InteropServices.COMException)
         {
             return null;
         }
+    }
+
+    public void TrimCache()
+    {
+        _icons.Clear();
+        _names.Clear();
     }
 
     public async Task<BitmapImage?> IconAsync(string? executable)
@@ -63,7 +74,7 @@ public sealed class SourcePictures(EngineClient client)
             using var thumbnail = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, IconSize, ThumbnailOptions.ResizeThumbnail);
             if (thumbnail is not null)
             {
-                icon = new BitmapImage();
+                icon = new BitmapImage { DecodePixelWidth = (int)IconSize };
                 await icon.SetSourceAsync(thumbnail);
             }
         }
@@ -73,7 +84,7 @@ public sealed class SourcePictures(EngineClient client)
             Log.Warn($"sin icono para un programa: {e.Message}");
         }
 
-        _icons[executable] = icon;
+        Cache(_icons, executable, icon);
         return icon;
     }
 
@@ -97,9 +108,19 @@ public sealed class SourcePictures(EngineClient client)
                 name = null;
             }
 
-            _names[path] = name;
+            Cache(_names, path, name);
         }
 
         return name;
+    }
+
+    private static void Cache<T>(Dictionary<string, T> entries, string key, T value)
+    {
+        if (entries.Count >= CacheLimit && !entries.ContainsKey(key))
+        {
+            entries.Remove(entries.Keys.First());
+        }
+
+        entries[key] = value;
     }
 }

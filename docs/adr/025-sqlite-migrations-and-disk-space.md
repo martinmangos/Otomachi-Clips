@@ -50,6 +50,6 @@ después de haber dejado el `.clip` a medias.
 
 ## Límites
 - Sin límite de espacio configurable ni borrado automático de clips antiguos.
-- La recuperación al arrancar solo borra `*.part` huérfanos (ADR-018); no
-  reconcilia filas sin fichero ni ficheros sin fila.
+- Desde [ADR-055](055-replay-ownership-and-safe-export.md), al arrancar se
+  respeta cualquier temporal ajeno. No hay reconciliación automática tras un cierre abrupto.
 - `free_space_bytes` no está implementado fuera de Windows (`None`).

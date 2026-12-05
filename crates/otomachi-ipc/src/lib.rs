@@ -407,8 +407,8 @@ impl Frame {
             return Err(IpcError::FrameTruncated(length));
         }
         let json_str =
-            String::from_utf8(frame[4..4 + length].to_vec()).map_err(|_| IpcError::InvalidUtf8)?;
-        IpcMessage::from_json(&json_str).map_err(IpcError::Serialization)
+            std::str::from_utf8(&frame[4..4 + length]).map_err(|_| IpcError::InvalidUtf8)?;
+        IpcMessage::from_json(json_str).map_err(IpcError::Serialization)
     }
 
     /// Encode a frame into wire bytes.

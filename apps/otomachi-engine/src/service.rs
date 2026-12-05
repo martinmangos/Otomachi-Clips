@@ -20,7 +20,7 @@ mod settings;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use otomachi_common::{
     ClipMetadata, Codec, ConfigError, EngineConfig, EngineState, GpuPreference, OtomachiError,
@@ -126,6 +126,10 @@ pub struct EngineService {
     clips_saved: u64,
     last_clip: Option<LastClip>,
     last_save_error: Option<String>,
+    /// One export can hold compressed data after its window has rolled over.
+    save_slot: std::sync::Arc<tokio::sync::Semaphore>,
+    active_export: Option<save::ExportUsage>,
+    resume_after_sleep: bool,
     /// Non-fatal pipeline warning (`PipelineEvent::Warning`); never enters recovery.
     last_warning: Option<String>,
     /// The GPU recording, on a PC with two (ADR-053).
@@ -148,8 +152,6 @@ impl EngineService {
                 output_dir.display()
             ))
         })?;
-
-        remove_stale_parts(&output_dir);
 
         let db_path = output_dir.join("clips.db");
         let db_path_str = db_path.to_str().ok_or_else(|| {
@@ -192,6 +194,9 @@ impl EngineService {
             clips_saved: 0,
             last_clip: None,
             last_save_error: None,
+            save_slot: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            active_export: None,
+            resume_after_sleep: false,
             last_warning: None,
             capture_gpu: None,
         })
@@ -283,7 +288,7 @@ impl EngineService {
         };
 
         EngineStatus {
-            state: self.state.as_str().to_string(),
+            state: self.reported_state().as_str().to_string(),
             fps: self.config.target_fps,
             bitrate_kbps: self.config.target_bitrate_kbps,
             replay_duration_seconds: self.config.replay_duration_seconds,

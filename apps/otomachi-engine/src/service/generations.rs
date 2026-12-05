@@ -5,6 +5,7 @@
 //! those packets are retired with their own description, so they can still be
 //! saved. A save exports one generation only.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use otomachi_common::Codec;
@@ -35,7 +36,7 @@ impl RetiredStream {
 }
 
 /// Seconds of video in `packets`.
-pub(super) fn video_duration(packets: &[CompressedPacket]) -> Duration {
+pub(super) fn video_duration(packets: &[Arc<CompressedPacket>]) -> Duration {
     packets.iter().map(|p| p.duration).sum()
 }
 

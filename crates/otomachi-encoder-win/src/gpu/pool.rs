@@ -41,12 +41,13 @@ impl IMFAsyncCallback_Impl for ReturnSlot_Impl {
     }
 
     fn Invoke(&self, _result: Ref<'_, IMFAsyncResult>) -> windows::core::Result<()> {
-        self.free.lock().push_back(self.slot);
+        // Reuse a returned texture before asking the converter for an unused slot.
+        self.free.lock().push_front(self.slot);
         Ok(())
     }
 }
 
-/// A fixed set of texture slots, oldest returned first.
+/// A fixed ceiling of texture slots. Reuse returned slots before unused ones.
 pub(super) struct SlotPool {
     free: Arc<FreeSlots>,
     returns: Vec<IMFAsyncCallback>,

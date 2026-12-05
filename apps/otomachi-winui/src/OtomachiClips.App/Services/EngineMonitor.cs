@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.UI.Dispatching;
 using OtomachiClips.Core;
 using OtomachiClips.Core.Engine;
@@ -9,7 +10,7 @@ namespace OtomachiClips.App.Services;
 /// The only poller of the engine. The window, the tray and the notices all read from here. Lives on
 /// the UI thread, so its events can touch controls directly.
 /// </summary>
-public sealed class EngineMonitor
+public sealed class EngineMonitor : IDisposable
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(500);
 
@@ -20,6 +21,8 @@ public sealed class EngineMonitor
     private bool _polling;
     private int _ticks;
     private ulong? _clipsSaved;
+    private bool _windowVisible;
+    private long _lastResourceSample = Stopwatch.GetTimestamp();
 
     public EngineMonitor(EngineClient client, DispatcherQueue dispatcher)
     {
@@ -45,7 +48,20 @@ public sealed class EngineMonitor
     public bool Online => Status is not null;
 
     /// <summary>Set by the window: while hidden, only the status needed by tray and notices is fetched.</summary>
-    public bool WindowVisible { get; set; } = true;
+    public bool WindowVisible
+    {
+        get => _windowVisible;
+        set
+        {
+            if (_windowVisible != value)
+            {
+                _windowVisible = value;
+                VisibilityChanged?.Invoke();
+            }
+        }
+    }
+
+    public event Action? VisibilityChanged;
 
     /// <summary>Status, connection or the active source changed.</summary>
     public event Action? Changed;
@@ -64,6 +80,8 @@ public sealed class EngineMonitor
         _ = PollAsync();
     }
 
+    public void Dispose() => _timer.Stop();
+
     public async Task PollAsync()
     {
         if (_polling)
@@ -74,6 +92,7 @@ public sealed class EngineMonitor
         _polling = true;
         try
         {
+            SampleResources();
             EngineStatus status;
             try
             {
@@ -112,6 +131,18 @@ public sealed class EngineMonitor
         {
             _polling = false;
         }
+    }
+
+    private void SampleResources()
+    {
+        if (Stopwatch.GetElapsedTime(_lastResourceSample) < TimeSpan.FromSeconds(30))
+        {
+            return;
+        }
+
+        _lastResourceSample = Stopwatch.GetTimestamp();
+        using var process = Process.GetCurrentProcess();
+        Log.Info($"desktop resources pid={process.Id} visible={WindowVisible} private_bytes={process.PrivateMemorySize64} working_set={process.WorkingSet64} handles={process.HandleCount} managed_bytes={GC.GetTotalMemory(false)} gen2_collections={GC.CollectionCount(2)}");
     }
 
     /// <summary>Takes the status a command returned, without waiting for the next poll.</summary>

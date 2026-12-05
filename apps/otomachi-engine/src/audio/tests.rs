@@ -170,9 +170,33 @@ fn mixer_passes_one_source_through_and_counts_an_idle_one_as_silence() {
     m.push(0, 0, &mono(0.5, 4_800)); // 100 ms of loopback
     // The mic produced nothing: idle-fill it up to 100 ms.
     m.idle(1, frames_to_ns(4_800, SR));
-    let (pcm, _) = m.pop_ready().unwrap();
+    let pcm: Vec<_> = std::iter::from_fn(|| m.pop_ready())
+        .flat_map(|(pcm, _)| pcm)
+        .collect();
     assert_eq!(pcm.len(), 9_600);
     assert!(pcm.iter().all(|&s| s == 0.5));
+}
+
+#[test]
+fn long_audio_gap_keeps_silence_sparse_and_preserves_pcm_at_the_boundary() {
+    let mut m = Mixer::new(1);
+    let gap = 500_000;
+    let samples = mono(0.5, 1_024);
+    m.push(0, frames_to_ns(gap, SR), &samples);
+
+    let mut frames = 0;
+    let mut signal = 0;
+    while let Some((pcm, start)) = m.pop_ready() {
+        assert_eq!(start, frames_to_ns(frames, SR));
+        assert!(pcm.len() <= 8_192);
+        let silent = ((gap - frames).max(0) as usize * 2).min(pcm.len());
+        assert!(pcm[..silent].iter().all(|&s| s == 0.0));
+        assert!(pcm[silent..].iter().all(|&s| s == 0.5));
+        signal += pcm.len() - silent;
+        frames += (pcm.len() / 2) as i64;
+    }
+    assert_eq!(frames, gap + 1_024);
+    assert_eq!(signal, samples.len());
 }
 
 #[test]

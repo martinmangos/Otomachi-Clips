@@ -1,6 +1,7 @@
 //! Saving clips and the files on disk.
 
 use super::*;
+use crate::artifact::storage_err;
 
 pub(super) fn test_thumb() -> crate::thumbnail::Thumbnail {
     crate::thumbnail::downscale_bgra(&vec![80u8; 64 * 36 * 4], 64, 36).unwrap()
@@ -135,7 +136,7 @@ pub(super) fn write_mp4_file_removes_partial_output_on_error() {
         .is_err()
     );
     assert!(!path.exists());
-    assert!(!part_path(&path).exists());
+    assert!(part_files(dir.path()).is_empty());
 }
 
 pub(super) fn part_files(dir: &Path) -> Vec<PathBuf> {
@@ -143,7 +144,7 @@ pub(super) fn part_files(dir: &Path) -> Vec<PathBuf> {
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(PART_SUFFIX))
+        .filter(|p| p.extension().is_some_and(|extension| extension == "part"))
         .collect()
 }
 
@@ -161,12 +162,15 @@ pub(super) async fn save_leaves_no_part_files() {
 }
 
 #[test]
-pub(super) fn new_removes_stale_part_files_only() {
+pub(super) fn startup_preserves_output_folder_files_owned_by_others() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("foo.mp4.part"), b"x").unwrap();
     std::fs::write(dir.path().join("keep.mp4"), b"x").unwrap();
     EngineService::new(small_config(), dir.path()).unwrap();
-    assert!(!dir.path().join("foo.mp4.part").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("foo.mp4.part")).unwrap(),
+        b"x"
+    );
     assert!(dir.path().join("keep.mp4").exists());
 }
 
@@ -176,7 +180,23 @@ pub(super) fn write_clip_file_failure_leaves_nothing() {
     // Parent directory does not exist: creating the `.part` fails.
     let path = dir.path().join("missing").join("x.clip");
     assert!(write_clip_file(&path, &[pkt(0, true, vec![1])], &[]).is_err());
-    assert!(!path.exists() && !part_path(&path).exists());
+    assert!(!path.exists() && part_files(dir.path()).is_empty());
+}
+
+#[test]
+fn competing_publishes_keep_the_first_clip_and_remove_only_their_own_staging_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same.clip");
+    std::thread::scope(|scope| {
+        let write = |marker| write_clip_file(&path, &[pkt(0, true, vec![marker])], &[]);
+        let other = scope.spawn(move || write(0xa1));
+        let first = write(0xb2);
+        let second = other.join().unwrap();
+        assert_ne!(first.is_ok(), second.is_ok());
+        let winning_data = if first.is_ok() { 0xb2 } else { 0xa1 };
+        assert_eq!(std::fs::read(&path).unwrap().last(), Some(&winning_data));
+    });
+    assert!(part_files(dir.path()).is_empty());
 }
 
 #[test]

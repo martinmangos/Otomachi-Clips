@@ -39,7 +39,7 @@ pub trait CaptureRunner: Send {
     /// Stops the current pipeline, if any, and waits for it to finish.
     fn stop(&mut self);
 
-    /// Pauses capture and encoding without stopping the pipeline thread.
+    /// Pauses capture and encoding, retaining the configuration for resume.
     fn pause(&mut self) {}
 
     /// Resumes capture and encoding after a pause.

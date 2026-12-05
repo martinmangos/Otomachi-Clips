@@ -34,8 +34,26 @@ pub fn downscale_bgra(data: &[u8], width: u32, height: u32) -> Option<Thumbnail>
 /// 3x3 grid of samples per output pixel. Cheap: about nine reads per pixel out.
 #[must_use]
 pub fn downscale_to(data: &[u8], width: u32, height: u32, target_width: u32) -> Option<Thumbnail> {
+    let row = (width as usize).checked_mul(4)?;
+    downscale_bgra_rows(data, width, height, row, target_width)
+}
+
+/// Applies the same downscale to a pitched BGRA mapping without packing the
+/// full input. Padding after the final row is optional.
+pub(crate) fn downscale_bgra_rows(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    pitch: usize,
+    target_width: u32,
+) -> Option<Thumbnail> {
     let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || data.len() < w * h * 4 {
+    let row = w.checked_mul(4)?;
+    if w == 0 || h == 0 || target_width == 0 || pitch < row {
+        return None;
+    }
+    let size = pitch.checked_mul(h - 1)?.checked_add(row)?;
+    if data.len() < size {
         return None;
     }
     let tw = (target_width as usize).min(w);
@@ -47,7 +65,7 @@ pub fn downscale_to(data: &[u8], width: u32, height: u32, target_width: u32) -> 
         for (sy, sx) in (0..3).flat_map(|sy| (0..3).map(move |sx| (sy, sx))) {
             let x = ((tx * 3 + sx) * 2 + 1) * w / (tw * 6);
             let y = ((ty * 3 + sy) * 2 + 1) * h / (th * 6);
-            let i = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+            let i = y.min(h - 1) * pitch + x.min(w - 1) * 4;
             sum = [0, 1, 2].map(|c| sum[c] + u32::from(data[i + c]));
         }
         bgr.extend(sum.map(|s| (s / 9) as u8));
@@ -59,27 +77,21 @@ pub fn downscale_to(data: &[u8], width: u32, height: u32, target_width: u32) -> 
     })
 }
 
-/// Writes `thumb` as JPEG to `path` through `<path>.part` + rename.
+/// Publishes a complete JPEG at `path`.
 ///
 /// # Errors
-/// When the encoder or the file system fails; nothing is left at `path`.
+/// When the encoder fails or the destination is unavailable.
 pub fn write_thumbnail(path: &Path, thumb: &Thumbnail) -> Result<(), OtomachiError> {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let result = encode_jpeg(&part, thumb).and_then(|()| {
-        std::fs::rename(&part, path).map_err(|e| OtomachiError::Storage(e.to_string()))
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
+    use std::io::Write;
+
+    let jpeg = jpeg_bytes(thumb)?;
+    crate::artifact::write_new(path, |file| {
+        file.write_all(&jpeg).map_err(crate::artifact::storage_err)
+    })
 }
 
 #[cfg(windows)]
 mod wic;
-#[cfg(windows)]
-use wic::encode_jpeg;
 #[cfg(windows)]
 pub use wic::jpeg_bytes;
 
@@ -87,11 +99,6 @@ pub use wic::jpeg_bytes;
 /// # Errors
 /// Always: JPEG needs the Windows Imaging Component.
 pub fn jpeg_bytes(_thumb: &Thumbnail) -> Result<Vec<u8>, OtomachiError> {
-    Err(OtomachiError::Media("thumbnails need Windows (WIC)".into()))
-}
-
-#[cfg(not(windows))]
-fn encode_jpeg(_path: &Path, _thumb: &Thumbnail) -> Result<(), OtomachiError> {
     Err(OtomachiError::Media("thumbnails need Windows (WIC)".into()))
 }
 
@@ -118,6 +125,28 @@ mod tests {
         let small = downscale_bgra(&vec![0u8; 64 * 36 * 4], 64, 36).unwrap();
         assert_eq!((small.width, small.height), (64, 36));
         assert!(downscale_bgra(&[0; 10], 64, 36).is_none());
+    }
+
+    #[test]
+    fn downscale_pitched_pixels_matches_packed_pixels() {
+        let (w, h, pitch) = (5, 7, 32);
+        let row = w as usize * 4;
+        let packed: Vec<u8> = (0..(row * h as usize) as u8).collect();
+        let mut padded = vec![255; pitch * (h as usize - 1) + row];
+        for (dst, src) in padded.chunks_mut(pitch).zip(packed.chunks_exact(row)) {
+            dst[..row].copy_from_slice(src);
+        }
+
+        let expected = downscale_to(&packed, w, h, 3).unwrap();
+        let actual = downscale_bgra_rows(&padded, w, h, pitch, 3).unwrap();
+        assert_eq!(
+            (actual.width, actual.height),
+            (expected.width, expected.height)
+        );
+        assert_eq!(actual.bgr, expected.bgr);
+        assert!(downscale_bgra_rows(&padded[..padded.len() - 1], w, h, pitch, 3).is_none());
+        assert!(downscale_bgra_rows(&padded, w, h, row - 1, 3).is_none());
+        assert!(downscale_to(&packed, w, h, 0).is_none());
     }
 
     #[cfg(windows)]

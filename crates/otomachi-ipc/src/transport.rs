@@ -3,8 +3,8 @@
 //! The wire format is the same length-prefixed frame used by [`crate::Frame`]:
 //! `[4-byte big-endian payload length][JSON payload]`.
 //!
-//! The server accepts one request per connection. This keeps the protocol
-//! stateless and makes reconnects trivial for the desktop app.
+//! The desktop typically uses one request per connection. Clients can also
+//! send successive requests on the same connection.
 
 use std::io;
 
@@ -13,7 +13,7 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 
-use crate::{Frame, IpcError, IpcMessage};
+use crate::{IpcError, IpcMessage};
 
 /// Default pipe name used by the engine and the desktop app.
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\otomachi-engine";
@@ -69,8 +69,14 @@ where
 
     /// Write one length-prefixed message.
     pub async fn send(&mut self, message: &IpcMessage) -> Result<()> {
-        let bytes = Frame::encode(message).to_bytes();
-        self.stream.write_all(&bytes).await?;
+        let json = serde_json::to_vec(message).map_err(IpcError::Serialization)?;
+        if json.len() > MAX_FRAME_LEN {
+            return Err(TransportError::FrameTooLarge(json.len()));
+        }
+        self.stream
+            .write_all(&(json.len() as u32).to_be_bytes())
+            .await?;
+        self.stream.write_all(&json).await?;
         self.stream.flush().await?;
         Ok(())
     }
@@ -84,13 +90,10 @@ where
             return Err(TransportError::FrameTooLarge(length));
         }
 
-        let mut wire = vec![0u8; 4 + length];
-        wire[..4].copy_from_slice(&header);
-        self.stream.read_exact(&mut wire[4..]).await?;
-
-        let frame = Frame::from_bytes(&wire)?;
+        let mut payload = vec![0; length];
+        self.stream.read_exact(&mut payload).await?;
         let message = IpcMessage::from_json(
-            std::str::from_utf8(&frame.payload).map_err(|_| IpcError::InvalidUtf8)?,
+            std::str::from_utf8(&payload).map_err(|_| IpcError::InvalidUtf8)?,
         )
         .map_err(IpcError::Serialization)?;
         Ok(message)

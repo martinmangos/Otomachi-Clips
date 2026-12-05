@@ -1,6 +1,9 @@
 //! Writing clip files (`.clip` and MP4) safely: space checks and `.part` files.
 
+use std::borrow::Borrow;
+
 use super::*;
+use crate::artifact::{staging_file, storage_err, write_new};
 
 /// Creates `dir` if needed and proves a file can be written there.
 pub(super) fn prepare_clip_dir(dir: &Path) -> Result<(), OtomachiError> {
@@ -11,10 +14,9 @@ pub(super) fn prepare_clip_dir(dir: &Path) -> Result<(), OtomachiError> {
         })
     };
     std::fs::create_dir_all(dir).map_err(fail)?;
-    let probe = dir.join(".otomachi-write-test");
-    std::fs::write(&probe, b"").map_err(fail)?;
-    let _ = std::fs::remove_file(&probe);
-    Ok(())
+    staging_file(dir)
+        .and_then(tempfile::NamedTempFile::close)
+        .map_err(fail)
 }
 
 /// Bytes a packet adds to the `.clip` container besides its data
@@ -86,9 +88,6 @@ pub(super) const CLIP_MAGIC: &[u8; 8] = b"OTOMCLIP";
 /// Current `.clip` format version (see docs/ARCHITECTURE.md).
 pub(super) const CLIP_VERSION: u32 = 2;
 
-/// Temp suffix of a file that is still being written.
-pub(super) const PART_SUFFIX: &str = ".part";
-
 /// Drops everything before the first keyframe (ADR-008).
 ///
 /// Returns an empty vector if there is no keyframe.
@@ -110,14 +109,10 @@ pub fn trim_to_first_keyframe(mut packets: Vec<CompressedPacket>) -> Vec<Compres
 /// All integers are little-endian.
 pub(super) fn write_clip_file(
     path: &Path,
-    packets: &[CompressedPacket],
+    packets: &[impl Borrow<CompressedPacket>],
     codec_config: &[u8],
 ) -> Result<(), OtomachiError> {
-    let part = part_path(path);
-    let result = (|| -> Result<(), OtomachiError> {
-        let file = std::fs::File::create(&part).map_err(|e| {
-            OtomachiError::Storage(format!("failed to create {}: {e}", part.display()))
-        })?;
+    write_new(path, |file| {
         let mut file = std::io::BufWriter::new(file);
 
         file.write_all(CLIP_MAGIC).map_err(storage_err)?;
@@ -129,7 +124,7 @@ pub(super) fn write_clip_file(
             .map_err(storage_err)?;
         file.write_all(codec_config).map_err(storage_err)?;
 
-        for packet in packets {
+        for packet in packets.iter().map(Borrow::borrow) {
             file.write_all(&packet.pts.to_le_bytes())
                 .map_err(storage_err)?;
             file.write_all(&(packet.duration.as_nanos() as u64).to_le_bytes())
@@ -141,22 +136,8 @@ pub(super) fn write_clip_file(
             file.write_all(&packet.data).map_err(storage_err)?;
         }
 
-        let file = file.into_inner().map_err(|e| storage_err(e.into_error()))?;
-        file.sync_all().map_err(storage_err)?;
-        drop(file); // close the handle before renaming (Windows)
-        std::fs::rename(&part, path).map_err(storage_err)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
-}
-
-/// `<path>.part`: the temp name a file has until it is complete.
-pub(super) fn part_path(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(PART_SUFFIX);
-    PathBuf::from(name)
+        file.flush().map_err(storage_err)
+    })
 }
 
 /// Removes a file, ignoring "not found".
@@ -168,44 +149,20 @@ pub(super) fn remove_quiet(path: &Path) {
     }
 }
 
-/// Deletes leftover `*.part` files directly inside `dir` (crash leftovers).
-pub(super) fn remove_stale_parts(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_part = path.is_file()
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(PART_SUFFIX));
-        if is_part && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-        }
-    }
-    info!(removed, dir = %dir.display(), "removed stale .part files");
-}
-
 /// Writes the playable MP4 export of the clip. A partial file is removed on
 /// failure so no broken `.mp4` is left in the library folder.
 /// Writes the `.mp4`. With `audio`, adds the AAC track; its frames are merged
 /// with the video by pts (video first on ties), as the muxer expects.
-pub(super) fn write_mp4_file(
+pub(super) fn write_mp4_file<P: Borrow<CompressedPacket>>(
     path: &Path,
     width: u32,
     height: u32,
     codec: Codec,
     codec_config: &[u8],
-    packets: &[CompressedPacket],
-    audio: Option<(&AudioTrackConfig, &[CompressedPacket])>,
+    packets: &[P],
+    audio: Option<(&AudioTrackConfig, &[P])>,
 ) -> Result<(), OtomachiError> {
-    let part = part_path(path);
-    let result = (|| -> Result<(), OtomachiError> {
-        let file = std::fs::File::create(&part).map_err(|e| {
-            OtomachiError::Storage(format!("failed to create {}: {e}", part.display()))
-        })?;
+    write_new(path, |file| {
         let mut writer = Mp4Writer::new_with_codec(
             std::io::BufWriter::new(file),
             width,
@@ -213,7 +170,7 @@ pub(super) fn write_mp4_file(
             codec,
             codec_config,
         )?;
-        let audio_frames: &[CompressedPacket] = match audio {
+        let audio_frames = match audio {
             Some((config, frames)) => {
                 writer.add_audio_track(config.clone())?;
                 frames
@@ -221,9 +178,10 @@ pub(super) fn write_mp4_file(
             None => &[],
         };
         let mut next_audio = 0;
-        for packet in packets {
+        for packet in packets.iter().map(Borrow::borrow) {
             while let Some(frame) = audio_frames
                 .get(next_audio)
+                .map(Borrow::borrow)
                 .filter(|frame| frame.pts < packet.pts)
             {
                 writer.write_audio_sample(&frame.data, frame.pts, frame.duration)?;
@@ -236,27 +194,9 @@ pub(super) fn write_mp4_file(
                 packet.is_keyframe,
             )?;
         }
-        for frame in &audio_frames[next_audio..] {
+        for frame in audio_frames[next_audio..].iter().map(Borrow::borrow) {
             writer.write_audio_sample(&frame.data, frame.pts, frame.duration)?;
         }
-        let file = writer
-            .finish()?
-            .into_inner()
-            .map_err(|e| storage_err(e.into_error()))?;
-        file.sync_all().map_err(storage_err)?;
-        drop(file); // close the handle before renaming (Windows)
-        std::fs::rename(&part, path).map_err(storage_err)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
-}
-
-pub(super) fn storage_err(error: std::io::Error) -> OtomachiError {
-    // ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL from WriteFile or the rename.
-    if matches!(error.raw_os_error(), Some(112 | 39)) {
-        return OtomachiError::Storage(format!("disk full while writing the clip: {error}"));
-    }
-    OtomachiError::Storage(error.to_string())
+        writer.finish()?.flush().map_err(storage_err)
+    })
 }

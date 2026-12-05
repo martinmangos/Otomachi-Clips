@@ -172,7 +172,7 @@ fn free_combos<const N: usize>(modifiers: &str) -> [String; N] {
     let mut free = (13..=24)
         .map(|key| format!("{modifiers}+F{key}"))
         .filter(|combo| {
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, _rx) = tokio::sync::mpsc::channel(8);
             HotkeyController::with_events(tx).rebind(combo).is_ok()
         });
     std::array::from_fn(|_| free.next().expect("enough free combinations"))
@@ -205,7 +205,7 @@ async fn hotkey_is_reregistered_and_a_taken_combo_keeps_the_old_one() {
     ));
 
     // Another registration holds the third: the request fails, the second stays.
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
     let mut squatter = HotkeyController::with_events(tx);
     squatter.rebind(&taken).unwrap();
     let message = error_text(h.update(set(&taken)).await);
@@ -221,7 +221,7 @@ async fn hotkey_is_reregistered_and_a_taken_combo_keeps_the_old_one() {
 
     // The failed switch released nothing: the second is still ours, the first
     // is free again.
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
     let mut probe = HotkeyController::with_events(tx);
     probe.rebind(&first).expect("the first was released");
     assert!(probe.rebind(&second).is_err());

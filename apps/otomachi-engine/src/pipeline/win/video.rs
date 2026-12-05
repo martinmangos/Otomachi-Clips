@@ -40,6 +40,7 @@ pub(super) struct VideoLoop<'a> {
     pub(super) t0: Option<Instant>,
     was_paused: bool,
     last_stats: (Instant, StatsSnapshot),
+    log_gpu_budget: bool,
     pub(super) sustained: SustainedRate,
     pub(super) encode_cost: Duration,
     /// Stage timings, only while benchmarking.
@@ -86,6 +87,7 @@ impl<'a> VideoLoop<'a> {
             t0: None,
             was_paused: false,
             last_stats: (Instant::now(), stats.snapshot()),
+            log_gpu_budget: std::env::var_os("OTOMACHI_GPU_DIAGNOSTICS").is_some_and(|v| v == "1"),
             sustained: SustainedRate::new(config.fps),
             encode_cost: Duration::ZERO,
             metrics,
@@ -152,6 +154,11 @@ impl<'a> VideoLoop<'a> {
         }
         let now = self.stats.snapshot();
         log_stats(&self.last_stats.1, &now, self.last_stats.0.elapsed());
+        if self.log_gpu_budget
+            && let Some(device) = self.capture.d3d_device()
+        {
+            otomachi_capture_win::log_graphics_budget(&device);
+        }
         self.last_stats = (Instant::now(), now);
     }
 
@@ -184,8 +191,15 @@ impl<'a> VideoLoop<'a> {
         // Audio ends with the video generation: its thread drains its encoder
         // and sends the last frames before this pipeline is reported done.
         self.audio.stop();
+        self.held = None;
+        #[cfg(debug_assertions)]
+        let debug_device = self.capture.d3d_device();
         if let Err(e) = self.rt.block_on(self.capture.stop()) {
             warn!("capture stop failed: {e}");
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OTOMACHI_D3D_DEBUG").is_some_and(|v| v == "1") {
+            otomachi_capture_win::report_live_graphics(debug_device);
         }
         info!("pipeline stopped");
     }

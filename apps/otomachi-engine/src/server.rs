@@ -8,11 +8,16 @@ use otomachi_common::OtomachiError;
 use otomachi_ipc::transport::{Connection, PipeServer, TransportError};
 use otomachi_ipc::{IpcMessage, MessageType};
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tracing::{error, info, warn};
 
 use crate::pipeline::spawn_recovery;
 use crate::service::EngineService;
+
+/// The dashboard has two parallel previews, a status poll and occasional actions.
+/// Leave room for reports and tools without a task for every abandoned pipe.
+const LIVE_CONNECTIONS: usize = 16;
+const PIPE_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Handle a single request and build its response.
 pub async fn handle_message(service: &mut EngineService, request: IpcMessage) -> IpcMessage {
@@ -135,6 +140,33 @@ fn settings_error_message(err: &OtomachiError) -> String {
 /// Answers `request`. A preview captures outside the service lock; everything
 /// else runs under it.
 async fn respond(service: &Arc<Mutex<EngineService>>, request: IpcMessage) -> IpcMessage {
+    if let MessageType::SaveReplay {
+        name,
+        duration_seconds,
+        source,
+    } = &request.message_type
+    {
+        let message = match EngineService::save_shared(
+            service,
+            name,
+            Some(*duration_seconds),
+            source,
+        )
+        .await
+        {
+            Ok(saved) => MessageType::ReplaySaved {
+                clip_id: saved.id,
+                path: saved.path.to_string_lossy().into_owned(),
+            },
+            Err(err) => MessageType::ErrorResponse {
+                message: err.to_string(),
+            },
+        };
+        return IpcMessage::response(request.sequence_id, message, String::new());
+    }
+    if request.message_type == MessageType::ShutdownEngine {
+        EngineService::close_saves(service).await;
+    }
     if let MessageType::GetSourcePreview { source_id } = &request.message_type {
         let jpeg_base64 = crate::previews::preview(service, source_id).await;
         let response = MessageType::SourcePreviewResponse {
@@ -155,32 +187,38 @@ async fn serve_connection(
     mut connection: Connection<NamedPipeServer>,
     service: Arc<Mutex<EngineService>>,
     shutdown: Arc<Notify>,
+    _slot: OwnedSemaphorePermit,
 ) {
     loop {
-        let request = match connection.recv().await {
-            Ok(message) => message,
-            Err(err) if err.is_disconnect() => break,
-            Err(err) => {
-                warn!("failed to read IPC request: {err}");
-                break;
-            }
+        let Some(request) = receive_request(&mut connection).await else {
+            break;
         };
 
         let is_shutdown = request.message_type == MessageType::ShutdownEngine;
         let response = respond(&service, request).await;
 
-        if let Err(err) = connection.send(&response).await {
-            warn!("failed to write IPC response: {err}");
-            if !is_shutdown {
-                break;
-            }
-        }
+        let sent = tokio::time::timeout(PIPE_IO_TIMEOUT, connection.send(&response)).await;
         if is_shutdown {
             info!("shutdown requested over IPC");
             // `notify_one` keeps a permit, so the wake-up is not lost if main is not waiting yet.
             shutdown.notify_one();
             break;
         }
+        if !matches!(sent, Ok(Ok(()))) {
+            tracing::debug!(?sent, "IPC response could not be sent");
+            break;
+        }
+    }
+}
+
+async fn receive_request(connection: &mut Connection<NamedPipeServer>) -> Option<IpcMessage> {
+    match tokio::time::timeout(PIPE_IO_TIMEOUT, connection.recv()).await {
+        Ok(Ok(message)) => Some(message),
+        Ok(Err(err)) if !err.is_disconnect() => {
+            warn!("failed to read IPC request: {err}");
+            None
+        }
+        _ => None,
     }
 }
 
@@ -192,15 +230,24 @@ pub async fn run_server(
     shutdown: Arc<Notify>,
 ) -> Result<(), TransportError> {
     let mut server = PipeServer::new(pipe_name);
+    let slots = Arc::new(Semaphore::new(LIVE_CONNECTIONS));
     info!(pipe = pipe_name, "IPC server listening");
 
     let mut first_accept = true;
     loop {
+        let Ok(slot) = Arc::clone(&slots).acquire_owned().await else {
+            break;
+        };
         match server.accept().await {
             Ok(connection) => {
                 first_accept = false;
                 let service = Arc::clone(&service);
-                tokio::spawn(serve_connection(connection, service, Arc::clone(&shutdown)));
+                tokio::spawn(serve_connection(
+                    connection,
+                    service,
+                    Arc::clone(&shutdown),
+                    slot,
+                ));
             }
             Err(err) if first_accept => {
                 error!("failed to create IPC pipe: {err}");
@@ -212,4 +259,5 @@ pub async fn run_server(
             }
         }
     }
+    Ok(())
 }

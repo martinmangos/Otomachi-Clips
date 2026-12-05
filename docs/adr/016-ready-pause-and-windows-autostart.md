@@ -15,17 +15,9 @@ Dos problemas afectaban a la experiencia y eficiencia de OtomachiClips:
 ### 1. Pausa de captura y codificación en estado `Ready`
 
 - **Extensión de `CaptureRunner`:** Se añaden los métodos `pause(&mut self)`, `resume(&mut self)` y `is_paused(&self) -> bool` al trait multiplataforma `CaptureRunner`, con implementaciones por defecto inocuas para mocks/tests.
-- **Coordinación en el hilo de video (`otomachi-engine::pipeline`):**
-  - Mientras `paused` está activo (`Ordering::SeqCst`), el hilo duerme en bloques de 50 ms. No realiza llamadas a `WgcCapture::next_frame()`, evitando mapeo y copias de texturas D3D11, conversión de croma a NV12 y codificación MFT.
-  - Al pausar, se preservan los paquetes acumulados en `EngineService::replay` para que el usuario pueda guardar un clip de lo ocurrido antes de parar.
-  - Al reanudar (`start_replay`):
-    - Se reinicializan el pacer y el reloj CFR (`pts = 0`).
-    - Se invoca `request_keyframe(&mut self)` en `MfH264Encoder` (`CODECAPI_AVEncVideoForceKeyFrame`) para asegurar que el primer fotograma codificado sea un keyframe IDR.
-    - Se actualiza `origin_ns` para reanclar la línea temporal del audio.
-    - `EngineService::start_replay` vacía `replay` y `audio_replay` antes de reanudar el runner: los pts reinician en 0 y mezclarlos con paquetes previos a la pausa produciría un MP4 con timing roto.
-- **Coordinación en el hilo de audio (`otomachi-engine::audio`):**
-  - Mientras está pausado, purga los paquetes WASAPI recibidos y duerme 50 ms sin invocar al encoder AAC ni emitir silencio.
-  - Al reanudar, resetea la posición del `AudioTimeline` a 0 y sincroniza su inicio con el nuevo timestamp de origen del video.
+- **Actualización del 3 de diciembre de 2026.** El runner conserva la configuración en `Ready` y cierra la sesión WGC, el codificador de Media Foundation y el audio WASAPI al pausar. Descarta los eventos pendientes de la generación cerrada.
+- El servicio conserva los paquetes que todavía entran en la duración configurada para que se pueda guardar después de pausar. Los paquetes de video y audio, incluidas las generaciones retiradas, caducan aunque no lleguen nuevos cuadros o solicitudes.
+- Al reanudar se crea una generación con nuevos relojes de video y audio y el codificador abre el stream en un cuadro clave. El servicio vacía el replay previo antes de aceptar los paquetes de la nueva línea temporal.
 
 ### 2. Autoarranque con Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
 
@@ -36,12 +28,12 @@ Dos problemas afectaban a la experiencia y eficiencia de OtomachiClips:
 
 ## Alternativas descartadas
 
-- **Destruir y recrear el hilo del pipeline en `stop_capture`:** Provoca latencia notable al volver a iniciar la grabación (reinicialización de Direct3D11, WGC y transforms COM). Pausar el bucle mantiene las sesiones abiertas con coste cero de CPU/GPU.
+- **Mantener el hilo y pausar solo el bucle.** Era la decisión original y evitaba el arranque en frío. Dejar las sesiones abiertas retenía recursos de Direct3D11, WGC, Media Foundation y WASAPI durante todo el tiempo en `Ready`.
 - **Autoarranque mediante carpeta de Inicio (`Start Menu\Programs\Startup`):** Crear un acceso directo `.lnk` requiere dependencias COM de Shell adicionales (`IShellLinkW`), mientras que la clave `Run` en `HKCU` es el estándar en Windows para aplicaciones de usuario y no requiere permisos de administrador.
 
 ## Consecuencias
 
-- En estado `Ready` el uso de CPU y GPU cae a 0%.
-- El buffer de replay previo se preserva al detener la grabación.
-- Reanudar la grabación produce clips válidos con keyframe inicial y sincronización audio/video precisa sin desfase temporal.
+- En `Ready` queda el servicio para IPC, recuperación, atajos y vistas previas a petición.
+- Se puede guardar el replay previo mientras sus paquetes sigan vigentes.
+- Reanudar paga la inicialización de una sesión. El replay vuelve a crecer desde el primer cuadro de la nueva generación.
 - El usuario puede activar o desactivar el autoarranque directamente desde la interfaz gráfica de OtomachiClips.

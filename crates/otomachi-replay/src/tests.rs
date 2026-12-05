@@ -159,3 +159,44 @@ fn total_bytes_tracking() {
     buf.append(pkt2.clone()).unwrap();
     assert_eq!(buf.total_bytes(), pkt1.data.len() + pkt2.data.len());
 }
+
+#[test]
+fn expiry_keeps_the_cutoff_and_releases_empty_storage() {
+    let mut buf = ReplayBuffer::new(600, EvictionPolicy::Fifo).unwrap();
+    assert_eq!(buf.buffer.capacity(), 0);
+    for timestamp in 1..=3 {
+        let mut packet = make_packet(timestamp, 33, timestamp == 1);
+        packet.timestamp = Timestamp::from_nanos(timestamp as u64);
+        buf.append(packet).unwrap();
+    }
+
+    buf.expire_before(Timestamp::from_nanos(2));
+    assert_eq!(buf.get(0).unwrap().pts, 2);
+    assert_eq!(buf.total_bytes(), 200);
+
+    buf.expire_before(Timestamp::from_nanos(4));
+    assert_eq!(buf.total_bytes(), 0);
+    assert_eq!(buf.buffer.capacity(), 0);
+}
+
+#[test]
+fn shared_packets_keep_the_payload_once_after_eviction() {
+    let mut buf = ReplayBuffer::new(1, EvictionPolicy::Fifo).unwrap();
+    let packet = make_packet(10, 1, true);
+    let first = packet.timestamp;
+    let payload = packet.data.as_ptr();
+    let allocation = packet.shared_bytes();
+    buf.append(packet).unwrap();
+    let saved = buf
+        .shared_packets_in(first, Timestamp(u64::MAX))
+        .unwrap()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(saved.data.as_ptr(), payload);
+    assert_eq!(buf.shared_allocation_overlap(), allocation);
+    buf.append(make_packet(20, 1, true)).unwrap();
+    assert_eq!(buf.shared_allocation_overlap(), 0);
+    assert_eq!(saved.data.as_ptr(), payload);
+    assert_eq!(buf.total_bytes(), 100);
+}

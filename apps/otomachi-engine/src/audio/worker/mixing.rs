@@ -51,7 +51,7 @@ impl MixLoop {
             if self.sources.iter().all(|s| !s.alive) {
                 break;
             }
-            if let Some(ending) = self.encode_ready(encoder, send) {
+            if let Some(ending) = self.encode_ready(controls, encoder, send) {
                 return ending;
             }
             if !got_data {
@@ -102,8 +102,16 @@ impl MixLoop {
     }
 
     /// Encodes every block the mixer has complete.
-    fn encode_ready(&mut self, encoder: &mut AacEncoder, send: &mut EventSender) -> Option<Ending> {
-        while let Some((pcm, block_start_ns)) = self.mixer.pop_ready() {
+    fn encode_ready(
+        &mut self,
+        controls: &Controls,
+        encoder: &mut AacEncoder,
+        send: &mut EventSender,
+    ) -> Option<Ending> {
+        while !controls.stopped()
+            && !controls.paused()
+            && let Some((pcm, block_start_ns)) = self.mixer.pop_ready()
+        {
             let packets = match encoder.encode(&pcm, block_start_ns) {
                 Ok(packets) => packets,
                 Err(e) => {

@@ -7,12 +7,9 @@
 //!
 //! The pipeline runs on **one dedicated `std::thread`** (it owns its own
 //! current-thread tokio runtime to drive the async `Capture` trait), so it never
-//! blocks the main tokio runtime. The thread is started once at engine launch
-//! and keeps running while the process lives: `StartReplay`/`StopCapture` only
-//! gate whether the service *stores* packets (`is_recording()`). This is the
-//! simplest correct option; the cost is that capture+encode keep using
-//! CPU/GPU while the engine is in `Ready`. Stopping/joining happens in
-//! [`PipelineHandle::stop`] (called on shutdown and on drop).
+//! blocks the main tokio runtime while capturing. The service starts a
+//! generation on resume and joins it on pause, freeing capture and encoder
+//! resources. The service keeps unexpired replay packets independently.
 //!
 //! # Pacing and back-pressure
 //!

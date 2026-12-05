@@ -1,6 +1,6 @@
 # OtomachiClips — Project State
 
-**Última actualización:** 2026-11-30
+**Última actualización:** 2026-12-03
 
 **Plataformas de desarrollo:** Windows 11. Laptop Intel (i5-1335U, Intel UHD, 1920×1200 a 60 Hz, Rust 1.100.0, Visual Studio 2026, SDK 10.0.26100, .NET 10.0.404) y un equipo de escritorio NVIDIA.
 
@@ -12,13 +12,26 @@
 | M1 — Captura de vídeo | 🟡 | WGC de monitor, ventana, proceso y «juego automático», con recuperación (ADR-020/026). Pendiente: respaldo DXGI. |
 | M2 — Codificación | ✅ | H.264/HEVC/AV1 por Media Foundation, hardware asíncrono y ruta GPU sin copia a CPU (ADR-017/021/026), con ruta elegida por adaptador y probada al arrancar (ADR-031). AMD sin probar. |
 | M3 — Audio | ✅ | Loopback y micrófono mezclados en AAC-LC (ADR-011/012/023). Pendiente: audio por proceso y reconexión. |
-| M4 — Replay buffer | ✅ | Buffer circular con índice temporal y snapshots. |
+| M4 — Replay buffer | ✅ | Buffer circular con asignación a demanda, caducidad y guardado sin duplicar paquetes. |
 | M5 — Motor persistente e IPC | ✅ | Named Pipes con framing. |
 | M6 — UI | ✅ | WinUI 3 con Native AOT (ADR-029). Comprobaciones a mano en `winui-verificacion.md`. |
 | M7 — Multi-GPU | 🟡 | [ADR-031](adr/031-hardware-encoding-by-adapter.md) y [ADR-033](adr/033-per-pc-capability-detection.md) implementados y medidos en una híbrida Intel + NVIDIA. Falta la matriz: AMD, escritorio NVIDIA, Intel Arc y juegos reales. Los probadores envían `otomachi-engine --diagnose-encoders`. |
 | M8 — Performance Governor | ✅ | Máquina de estados con histéresis. |
 | M9 — Biblioteca y almacenamiento | ✅ | SQLite versionado, miniaturas, borrado seguro y control de disco lleno (ADR-025). |
 | M10 — Calidad de producto | 🟡 | Atajo global, configuración persistente, autoarranque, bandeja, aviso con voces, subida a Media Host, instalador y actualizaciones. Pendiente: firma, publicar el primer release, telemetría local. |
+
+## 2026-12-03 — Memoria de captura y del dashboard
+
+- En pausa se liberan las sesiones de captura, codificación y audio. El replay sigue disponible durante su ventana configurada y caduca aunque no se guarde.
+- WGC libera sus referencias a COM y retira el manejador de eventos al cerrar. El codificador reserva superficies NV12 a medida que las necesita, dentro del límite existente.
+- Los guardados leen el video y audio comprimidos del replay sin duplicarlos. Los huecos de audio se representan por su posición temporal y se rellenan por bloques pequeños al codificar.
+- La bandeja retrasa la creación de la ventana y la lectura de la biblioteca hasta abrir el dashboard. Las tarjetas cargan las miniaturas al entrar en la cuadrícula y las sueltan al salir.
+
+## 2026-12-03 — Endurecimiento de producción
+
+- El guardado comparte paquetes sin bloquear la captura durante la escritura o el alta en SQLite. Usa temporales exclusivos y preserva archivos de otras aplicaciones.
+- El engine registra recursos de captura y, a petición, presupuestos gráficos. Se cerró el ciclo de vida del preview, de WIC y de las suscripciones de presión y suspensión.
+- La cualificación de sesiones reales de 1, 8, 24 y 72 horas queda pendiente. El método, resultados y límites están en el [informe de ingeniería](testing/production-hardening-report.md).
 
 ## 2026-12-03 — Compartir clips con Otomachi (ADR-028)
 

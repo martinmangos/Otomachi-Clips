@@ -1,4 +1,5 @@
 using Microsoft.UI.Dispatching;
+using OtomachiClips.App.Shell;
 using OtomachiClips.Core;
 using OtomachiClips.Core.Engine;
 using OtomachiClips.Core.Platform;
@@ -9,21 +10,24 @@ namespace OtomachiClips.App.Services;
 /// <summary>The app's long-lived objects and the actions used by both the pages and the tray.</summary>
 public sealed class AppServices : IDisposable
 {
+    private readonly MemoryPressure _memoryPressure;
+
     public AppServices(DispatcherQueue dispatcher)
     {
         Paths = AppPaths.FromEnvironment();
         Engine = new EngineClient(Paths.PipeName);
         Monitor = new EngineMonitor(Engine, dispatcher);
         Pictures = new SourcePictures(Engine);
+        _memoryPressure = new MemoryPressure(dispatcher, Pictures.TrimCache);
         Clips = new ClipStore(Paths, Monitor);
         Notifier = new Notifier(Paths);
         Uploads = new Uploads(Paths, dispatcher);
         Autostart = new Autostart(Environment.ProcessPath!);
         Updates = new Updates();
 
-        Monitor.ClipSaved += () => _ = Clips.RefreshAsync();
+        Monitor.ClipSaved += RefreshVisibleLibrary;
         // The output folder may add clips the first listing could not reach.
-        Monitor.ConfigChanged += () => _ = Clips.RefreshAsync();
+        Monitor.ConfigChanged += RefreshVisibleLibrary;
         Monitor.NoticeRaised += Notifier.SaveResult;
     }
 
@@ -50,8 +54,16 @@ public sealed class AppServices : IDisposable
         Log.Info($"pipe {Paths.PipeName}; biblioteca {Paths.DatabasePath}");
         _ = EngineLauncher.EnsureRunningAsync(Engine, AppContext.BaseDirectory);
         Monitor.Start();
-        _ = Clips.RefreshAsync();
+        RefreshVisibleLibrary();
         _ = Updates.CheckAsync();
+    }
+
+    private void RefreshVisibleLibrary()
+    {
+        if (Monitor.WindowVisible)
+        {
+            _ = Clips.RefreshAsync();
+        }
     }
 
     /// <summary>Saves the configured replay duration. The engine does the saving and counts it.</summary>
@@ -87,6 +99,8 @@ public sealed class AppServices : IDisposable
 
     public void Dispose()
     {
+        _memoryPressure.Dispose();
+        Monitor.Dispose();
         Notifier.Close();
         Uploads.Dispose();
     }

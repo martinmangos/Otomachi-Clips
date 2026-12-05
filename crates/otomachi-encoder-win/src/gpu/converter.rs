@@ -28,7 +28,7 @@ use super::{POOL_SIZE, gpu_err};
 struct Processor {
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    views: Vec<ID3D11VideoProcessorOutputView>,
+    views: [Option<ID3D11VideoProcessorOutputView>; POOL_SIZE],
     in_w: u32,
     in_h: u32,
 }
@@ -47,12 +47,12 @@ fn device_manager(device: &ID3D11Device) -> Result<IMFDXGIDeviceManager, Otomach
     Ok(manager)
 }
 
-/// The NV12 textures of the pool.
-fn nv12_textures(
+/// Allocates one NV12 surface when all previously used slots are busy.
+fn nv12_texture(
     device: &ID3D11Device,
     width: u32,
     height: u32,
-) -> Result<Vec<ID3D11Texture2D>, OtomachiError> {
+) -> Result<ID3D11Texture2D, OtomachiError> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
@@ -68,22 +68,19 @@ fn nv12_textures(
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
-    (0..POOL_SIZE)
-        .map(|_| {
-            let mut texture: Option<ID3D11Texture2D> = None;
-            // SAFETY: valid descriptor and out-pointer.
-            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
-                .map_err(|e| gpu_err("CreateTexture2D(NV12)", &e))?;
-            texture.ok_or_else(|| OtomachiError::Encoding("GPU path: null NV12 texture".into()))
-        })
-        .collect()
+    let mut texture: Option<ID3D11Texture2D> = None;
+    // SAFETY: valid descriptor and out-pointer.
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .map_err(|e| gpu_err("CreateTexture2D(NV12)", &e))?;
+    texture.ok_or_else(|| OtomachiError::Encoding("GPU path: null NV12 texture".into()))
 }
 
 pub(super) struct GpuConverter {
+    device: ID3D11Device,
     video_device: ID3D11VideoDevice,
     video_ctx: ID3D11VideoContext1,
     manager: IMFDXGIDeviceManager,
-    textures: Vec<ID3D11Texture2D>,
+    textures: [Option<ID3D11Texture2D>; POOL_SIZE],
     out_w: u32,
     out_h: u32,
     proc: Option<Processor>,
@@ -110,16 +107,18 @@ impl GpuConverter {
             ctx.cast().map_err(|e| gpu_err("ID3D11VideoContext1", &e))?;
 
         let mut conv = Self {
+            device: device.clone(),
             video_device,
             video_ctx,
             manager: device_manager(device)?,
-            textures: nv12_textures(device, out_w, out_h)?,
+            textures: [const { None }; POOL_SIZE],
             out_w,
             out_h,
             proc: None,
         };
         // Probes the formats now so an unsupported GPU is found at init.
         conv.ensure_processor(out_w, out_h)?;
+        conv.ensure_slot(0)?;
         Ok(conv)
     }
 
@@ -134,6 +133,11 @@ impl GpuConverter {
             // SAFETY: flushing a live immediate context has no preconditions.
             unsafe { context.Flush() };
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn texture_count(&self) -> usize {
+        self.textures.iter().flatten().count()
     }
 
     fn ensure_processor(&mut self, in_w: u32, in_h: u32) -> Result<(), OtomachiError> {
@@ -162,12 +166,11 @@ impl GpuConverter {
         // SAFETY: the enumerator was created by this video device.
         let processor = unsafe { self.video_device.CreateVideoProcessor(&enumerator, 0) }
             .map_err(|e| gpu_err("CreateVideoProcessor", &e))?;
-        let views = self.output_views(&enumerator)?;
         self.fix_processing(&processor);
         self.proc = Some(Processor {
             enumerator,
             processor,
-            views,
+            views: [const { None }; POOL_SIZE],
             in_w,
             in_h,
         });
@@ -196,11 +199,21 @@ impl GpuConverter {
         Ok(enumerator)
     }
 
-    /// One output view per pool texture.
-    fn output_views(
-        &self,
-        enumerator: &ID3D11VideoProcessorEnumerator,
-    ) -> Result<Vec<ID3D11VideoProcessorOutputView>, OtomachiError> {
+    /// A surface persists across processor rebuilds; its view belongs to the current processor.
+    fn ensure_slot(&mut self, slot: usize) -> Result<(), OtomachiError> {
+        let processor = self
+            .proc
+            .as_mut()
+            .ok_or_else(|| OtomachiError::Encoding("GPU path: no processor".into()))?;
+        if processor.views[slot].is_some() {
+            return Ok(());
+        }
+        if self.textures[slot].is_none() {
+            self.textures[slot] = Some(nv12_texture(&self.device, self.out_w, self.out_h)?);
+        }
+        let texture = self.textures[slot]
+            .as_ref()
+            .ok_or_else(|| OtomachiError::Encoding("GPU path: no NV12 texture".into()))?;
         let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
             ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
             Anonymous:
@@ -208,23 +221,20 @@ impl GpuConverter {
                     Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
                 },
         };
-        self.textures
-            .iter()
-            .map(|texture| {
-                let mut view: Option<ID3D11VideoProcessorOutputView> = None;
-                // SAFETY: the texture and enumerator belong to this device.
-                unsafe {
-                    self.video_device.CreateVideoProcessorOutputView(
-                        texture,
-                        enumerator,
-                        &desc,
-                        Some(&mut view),
-                    )
-                }
-                .map_err(|e| gpu_err("CreateVideoProcessorOutputView", &e))?;
-                view.ok_or_else(|| OtomachiError::Encoding("GPU path: null output view".into()))
-            })
-            .collect()
+        let mut view = None;
+        // SAFETY: the texture and enumerator belong to this device.
+        unsafe {
+            self.video_device.CreateVideoProcessorOutputView(
+                texture,
+                &processor.enumerator,
+                &desc,
+                Some(&mut view),
+            )
+        }
+        .map_err(|e| gpu_err("CreateVideoProcessorOutputView", &e))?;
+        processor.views[slot] =
+            Some(view.ok_or_else(|| OtomachiError::Encoding("GPU path: null output view".into()))?);
+        Ok(())
     }
 
     /// Fixed colour handling, matching the CPU path: full-range RGB in, BT.709
@@ -299,9 +309,15 @@ impl GpuConverter {
             )));
         }
         self.ensure_processor(desc.Width, desc.Height)?;
-        let Some(p) = self.proc.as_ref() else {
-            return Err(OtomachiError::Encoding("GPU path: no processor".into()));
+        self.ensure_slot(slot)?;
+        let (Some(p), Some(texture)) = (self.proc.as_ref(), self.textures[slot].as_ref()) else {
+            return Err(OtomachiError::Encoding(
+                "GPU path: output slot is missing".into(),
+            ));
         };
+        let output_view = p.views[slot]
+            .as_ref()
+            .ok_or_else(|| OtomachiError::Encoding("GPU path: null output view".into()))?;
         let crop = RECT {
             left: 0,
             top: 0,
@@ -348,7 +364,7 @@ impl GpuConverter {
         let blt = unsafe {
             self.video_ctx.VideoProcessorBlt(
                 &p.processor,
-                &p.views[slot],
+                output_view,
                 0,
                 std::slice::from_ref(&stream),
             )
@@ -356,6 +372,6 @@ impl GpuConverter {
         // Releases the input view exactly once (the FFI struct does not drop it).
         drop(ManuallyDrop::into_inner(stream.pInputSurface));
         blt.map_err(|e| gpu_err("VideoProcessorBlt", &e))?;
-        Ok(self.textures[slot].clone())
+        Ok(texture.clone())
     }
 }

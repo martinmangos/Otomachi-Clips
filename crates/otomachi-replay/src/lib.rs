@@ -1,19 +1,15 @@
 //! # otomachi-replay
 //!
-//! Circular compressed replay buffer with temporal index, segment eviction,
+//! Circular compressed replay buffer with time-range selection, eviction,
 //! and snapshot/export logic. Designed for pre-roll capture (e.g., 60s retroactive).
 //!
 //! ## Design
 //!
-//! Packets are appended in order into a fixed-size ring buffer. A monotonic
-//! temporal index maps `Instant` → packet offset so that `snapshot(start, end)`
-//! runs in O(log n) time instead of scanning the whole buffer.
-//!
-//! When the buffer reaches capacity, the oldest segment is evicted using a
-//! configurable policy (FIFO or age-based). Snapshots are non-destructive —
-//! they copy selected packets into a new `ClipExport` without modifying the
-//! ring buffer.
+//! The ring grows on demand up to its packet limit. Consumers can borrow a
+//! range for immediate export or request an owned snapshot.
 
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +126,12 @@ impl CompressedPacket {
     pub fn timestamp_as_instant(&self) -> Instant {
         self.timestamp.to_instant()
     }
+
+    /// Account for the payload capacity and the packet held by an Arc.
+    /// The two reference counts are separate from the packet and the ring slot.
+    pub fn shared_bytes(&self) -> usize {
+        self.data.capacity() + std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>()
+    }
 }
 
 /// Policy for evicting old segments when the buffer reaches capacity.
@@ -171,6 +173,8 @@ pub enum ReplayError {
     NoPacketsInRange,
     #[error("invalid capacity: must be > 0")]
     InvalidCapacity,
+    #[error("cannot reserve replay index storage: {0}")]
+    Allocation(#[from] std::collections::TryReserveError),
 }
 
 // ─── ReplayBuffer ───────────────────────────────────────────────────────────
@@ -182,11 +186,7 @@ pub enum ReplayError {
 /// Snapshots do not modify the buffer.
 pub struct ReplayBuffer {
     /// The ring buffer storage.
-    buffer: Vec<Option<CompressedPacket>>,
-    /// Current head (next write position).
-    head: usize,
-    /// Number of valid packets in the buffer.
-    count: usize,
+    buffer: VecDeque<Arc<CompressedPacket>>,
     /// Maximum number of packets allowed.
     capacity: usize,
     /// Eviction policy for when capacity is reached.
@@ -195,6 +195,7 @@ pub struct ReplayBuffer {
     start_time: Option<Instant>,
     /// Total bytes stored (for memory budget tracking).
     total_bytes: usize,
+    reserved_packet_bytes: usize,
 }
 
 impl ReplayBuffer {
@@ -204,13 +205,12 @@ impl ReplayBuffer {
             return Err(ReplayError::InvalidCapacity);
         }
         Ok(Self {
-            buffer: vec![None; capacity],
-            head: 0,
-            count: 0,
+            buffer: VecDeque::new(),
             capacity,
             eviction_policy,
             start_time: None,
             total_bytes: 0,
+            reserved_packet_bytes: 0,
         })
     }
 
@@ -226,148 +226,159 @@ impl ReplayBuffer {
             });
         }
 
-        // Evict if at capacity
-        if self.count == self.capacity {
-            self.evict();
+        if self.buffer.len() == self.capacity {
+            if let EvictionPolicy::Age(threshold) = self.eviction_policy
+                && let Some(cutoff) = self
+                    .start_time
+                    .and_then(|start| start.checked_add(threshold))
+            {
+                self.retain_since(Timestamp::from_instant(cutoff));
+            }
+            if self.buffer.len() == self.capacity {
+                self.pop_oldest();
+            }
         }
 
-        // Write at head position
-        let len = packet.data.len();
-        let old = self.buffer[self.head].replace(packet);
-        self.head = (self.head + 1) % self.capacity;
-
-        if let Some(prev) = old {
-            self.total_bytes -= prev.data.len();
+        self.start_time.get_or_insert_with(Instant::now);
+        if self.buffer.len() == self.buffer.capacity() {
+            // Grow geometrically, up to the configured slot limit.
+            let len = self.buffer.len();
+            self.buffer
+                .try_reserve_exact((self.capacity - len).min(len.max(4)))?;
         }
-
-        // Track start time on first append
-        if self.start_time.is_none() {
-            self.start_time = Some(Instant::now());
-        }
-
-        self.count += 1;
-        self.total_bytes += len;
-
+        self.total_bytes += packet.data.len();
+        self.reserved_packet_bytes += packet.shared_bytes();
+        self.buffer.push_back(Arc::new(packet));
         Ok(())
     }
 
-    /// Evict the oldest segment based on the configured policy.
-    fn evict(&mut self) {
-        match self.eviction_policy {
-            EvictionPolicy::Fifo => {
-                // When full, `head` (the next write position) holds the
-                // oldest packet; `head - 1` is the newest and must be kept.
-                if let Some(packet) = self.buffer[self.head].take() {
-                    self.total_bytes -= packet.data.len();
-                }
-            }
-            EvictionPolicy::Age(threshold) => {
-                // Remove all packets older than threshold from the start time
-                if let Some(start) = self.start_time {
-                    self.evict_before(Timestamp::from_instant(start + threshold));
-                }
-            }
+    fn pop_oldest(&mut self) {
+        if let Some(packet) = self.buffer.pop_front() {
+            self.total_bytes -= packet.data.len();
+            self.reserved_packet_bytes -= packet.shared_bytes();
         }
-
-        // Recount after eviction
-        self.count = self.buffer.iter().filter(|p| p.is_some()).count();
     }
 
-    fn evict_before(&mut self, cutoff: Timestamp) {
-        let freed: usize = self
-            .buffer
-            .iter_mut()
-            .filter_map(|slot| slot.take_if(|p| p.timestamp < cutoff))
-            .map(|old| old.data.len())
-            .sum();
-        self.total_bytes -= freed;
+    fn retain_since(&mut self, cutoff: Timestamp) {
+        self.buffer.retain(|packet| {
+            if packet.timestamp < cutoff {
+                self.total_bytes -= packet.data.len();
+                self.reserved_packet_bytes -= packet.shared_bytes();
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Drops packets before the cutoff in a buffer appended in timestamp order.
+    pub fn expire_before(&mut self, cutoff: Timestamp) {
+        while self.buffer.front().is_some_and(|p| p.timestamp < cutoff) {
+            self.pop_oldest();
+        }
+        if self.buffer.is_empty() && self.buffer.capacity() > 0 {
+            self.clear();
+        }
     }
 
     /// Get a packet by index (0-based, oldest first).
     pub fn get(&self, index: usize) -> Option<&CompressedPacket> {
-        if index >= self.count {
-            return None;
-        }
-        // Physical position of logical index `index` in the ring buffer.
-        let actual_index = (self.head + self.capacity - self.count + index) % self.capacity;
-        self.buffer[actual_index].as_ref()
+        self.buffer.get(index).map(Arc::as_ref)
     }
 
     /// Find the index of the first packet at or after the given timestamp.
     pub fn find_at_or_after(&self, target: Timestamp) -> Option<usize> {
-        for i in 0..self.count {
-            if let Some(packet) = self.get(i) {
-                if packet.timestamp >= target {
-                    return Some(i);
-                }
-            }
-        }
-        None
+        self.buffer.iter().position(|p| p.timestamp >= target)
     }
 
-    /// Export a snapshot covering the time range [start, end).
-    ///
-    /// Returns an error if no packets fall within the range.
-    pub fn snapshot(&self, start: Timestamp, end: Timestamp) -> Result<ClipExport, ReplayError> {
+    /// Iterates over the packets in [start, end) without copying their data.
+    pub fn packets_in(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<impl Iterator<Item = &CompressedPacket>, ReplayError> {
+        Ok(self.shared_packets_in(start, end)?.map(Arc::as_ref))
+    }
+
+    /// Shares selected packets with a consumer that may outlive eviction.
+    pub fn shared_packets_in(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<impl Iterator<Item = &Arc<CompressedPacket>>, ReplayError> {
         if start >= end {
             return Err(ReplayError::InvalidRange);
         }
+        let index = self
+            .find_at_or_after(start)
+            .filter(|&i| self.buffer[i].timestamp < end)
+            .ok_or(ReplayError::NoPacketsInRange)?;
+        Ok(self
+            .buffer
+            .range(index..)
+            .take_while(move |p| p.timestamp < end))
+    }
 
-        let start_idx = self.find_at_or_after(start);
-        let mut packets: Vec<CompressedPacket> = Vec::new();
-        let mut has_keyframe = false;
+    pub fn shared_packets(&self) -> impl Iterator<Item = &Arc<CompressedPacket>> {
+        self.buffer.iter()
+    }
 
-        for i in start_idx.unwrap_or(self.count)..self.count {
-            if let Some(packet) = self.get(i) {
-                if packet.timestamp >= end {
-                    break;
-                }
-                packets.push(packet.clone());
-                if packet.is_keyframe {
-                    has_keyframe = true;
-                }
-            }
-        }
-
+    /// Export an owned snapshot covering the time range [start, end).
+    pub fn snapshot(&self, start: Timestamp, end: Timestamp) -> Result<ClipExport, ReplayError> {
+        let packets: Vec<_> = self.packets_in(start, end)?.cloned().collect();
         let (Some(first), Some(last)) = (packets.first(), packets.last()) else {
             return Err(ReplayError::NoPacketsInRange);
         };
+        let has_keyframe = first.is_keyframe;
         let start_pts = first.pts;
-        let end_pts = last.pts + last.duration.as_nanos() as i64;
+        let end_pts = last
+            .pts
+            .saturating_add(i64::try_from(last.duration.as_nanos()).unwrap_or(i64::MAX));
 
         Ok(ClipExport {
             start_pts,
             end_pts,
             packet_count: packets.len(),
-            has_keyframe_at_start: has_keyframe || packets.first().is_some_and(|p| p.is_keyframe),
+            has_keyframe_at_start: has_keyframe,
             packets,
         })
     }
 
     /// Clear the buffer (reset to empty).
     pub fn clear(&mut self) {
-        for slot in self.buffer.iter_mut() {
-            *slot = None;
-        }
-        self.head = 0;
-        self.count = 0;
+        self.buffer = VecDeque::new();
         self.start_time = None;
         self.total_bytes = 0;
+        self.reserved_packet_bytes = 0;
     }
 
     /// Current number of packets in the buffer.
     pub fn len(&self) -> usize {
-        self.count
+        self.buffer.len()
     }
 
     /// Whether the buffer is empty.
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.buffer.is_empty()
     }
 
     /// Total bytes stored in the buffer.
     pub fn total_bytes(&self) -> usize {
         self.total_bytes
+    }
+
+    /// Capacity of the ring and its packet data, excluding allocator overhead.
+    pub fn allocated_bytes(&self) -> usize {
+        self.buffer.capacity() * std::mem::size_of::<Arc<CompressedPacket>>()
+            + self.reserved_packet_bytes
+    }
+
+    /// Bytes counted both in this ring and in a reader holding an Arc.
+    pub fn shared_allocation_overlap(&self) -> usize {
+        self.buffer
+            .iter()
+            .filter(|p| Arc::strong_count(p) > 1)
+            .map(|p| p.shared_bytes())
+            .sum()
     }
 
     /// Buffer capacity (maximum number of packets).

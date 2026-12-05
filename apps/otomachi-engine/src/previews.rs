@@ -15,12 +15,14 @@ use crate::thumbnail::Thumbnail;
 
 /// Width of a preview captured for the picker (never upscaled).
 const PREVIEW_WIDTH: u32 = 480;
-/// Captures running at once: each one opens a capture session.
-static CAPTURES: Semaphore = Semaphore::const_new(2);
+/// Includes live JPEGs, capture sessions and abandoned callers whose blocking
+/// jobs still need to close their resources.
+static PREVIEWS: Semaphore = Semaphore::const_new(2);
 
 /// A base64 JPEG of `source_id`, or `None` when it cannot be pictured (not
 /// running, minimized, protected).
 pub async fn preview(service: &Arc<Mutex<EngineService>>, source_id: &str) -> Option<String> {
+    let permit = PREVIEWS.acquire().await.ok()?;
     let (live, real) = {
         let service = service.lock().await;
         (
@@ -28,31 +30,33 @@ pub async fn preview(service: &Arc<Mutex<EngineService>>, source_id: &str) -> Op
             service.has_real_pipeline(),
         )
     };
-    let thumbnail = match live {
-        Some(thumbnail) => thumbnail,
-        None if real => capture(source_id.to_string()).await?,
-        None => return None,
-    };
-    let jpeg = tokio::task::spawn_blocking(move || crate::thumbnail::jpeg_bytes(&thumbnail))
-        .await
-        .ok()?
-        .map_err(|error| tracing::debug!(%error, "preview not encoded"))
-        .ok()?;
-    Some(STANDARD.encode(jpeg))
+    let source_id = source_id.to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let thumbnail = live.or_else(|| {
+            if real {
+                capture(&runtime, &source_id)
+            } else {
+                None
+            }
+        })?;
+        let jpeg = crate::thumbnail::jpeg_bytes(&thumbnail)
+            .inspect_err(|error| tracing::debug!(%error, "preview not encoded"))
+            .ok()?;
+        Some(STANDARD.encode(jpeg))
+    })
+    .await
+    .ok()?
 }
 
 #[cfg(windows)]
-async fn capture(source_id: String) -> Option<Thumbnail> {
-    let _permit = CAPTURES.acquire().await.ok()?;
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || runtime.block_on(one_frame(&source_id)))
-        .await
-        .ok()?
+fn capture(runtime: &tokio::runtime::Handle, source_id: &str) -> Option<Thumbnail> {
+    runtime.block_on(one_frame(source_id))
 }
 
 #[cfg(not(windows))]
-async fn capture(_source_id: String) -> Option<Thumbnail> {
-    let _permit = CAPTURES.acquire().await.ok()?;
+fn capture(_runtime: &tokio::runtime::Handle, _source_id: &str) -> Option<Thumbnail> {
     None
 }
 
@@ -71,14 +75,24 @@ async fn one_frame(source_id: &str) -> Option<Thumbnail> {
         .map_err(|error| tracing::debug!(%error, source = source_id, "no preview"))
         .ok()?;
     let mut capture = WgcCapture::new(source);
+    capture.set_gpu_frames(true);
     capture.start().await.ok()?;
     let deadline = Instant::now() + WAIT;
     let thumbnail = loop {
         match capture.next_frame().await {
-            Ok(Some(frame)) => {
-                break capture.frame_size().and_then(|(width, height)| {
-                    crate::thumbnail::downscale_to(&frame.data, width, height, PREVIEW_WIDTH)
-                });
+            Ok(Some(_)) => {
+                break capture
+                    .with_gpu_frame_bytes(|data, width, height, pitch| {
+                        crate::thumbnail::downscale_bgra_rows(
+                            data,
+                            width,
+                            height,
+                            pitch,
+                            PREVIEW_WIDTH,
+                        )
+                    })
+                    .ok()
+                    .flatten();
             }
             // No new frame yet.
             Err(_) if Instant::now() < deadline => {}

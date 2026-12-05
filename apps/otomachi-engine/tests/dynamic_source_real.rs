@@ -25,7 +25,7 @@ use otomachi_ipc::{MessageType, SettingsPatch, update_settings_request};
 use tokio::sync::{Mutex, mpsc};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, ShowWindow,
+    IsIconic, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, ShowWindowAsync,
 };
 
 const EXE: &str = "otomachi_testwin.exe";
@@ -197,18 +197,10 @@ async fn a_setting_changes_while_the_window_is_minimized_and_applies_when_restor
         })
     };
 
-    show(window.id(), SW_MINIMIZE);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let mut client = None;
-    for _ in 0..100 {
-        client = PipeClient::connect(&pipe).await.ok();
-        if client.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let reply = client
-        .expect("the server listens")
+    let minimized = show(window.id(), SW_MINIMIZE).await;
+    let source_unavailable = otomachi_capture_win::pid_of_exe(EXE).is_err();
+    let reply = connect_test_pipe(&pipe)
+        .await
         .request(&update_settings_request(
             1,
             SettingsPatch {
@@ -227,7 +219,7 @@ async fn a_setting_changes_while_the_window_is_minimized_and_applies_when_restor
     tokio::time::sleep(Duration::from_secs(5)).await;
     let still_waiting = service.lock().await.state();
 
-    show(window.id(), SW_RESTORE);
+    let restored = show(window.id(), SW_RESTORE).await;
     // Only the server's own retry can bring it back: the test runs none.
     let back = wait_until(&service, Duration::from_secs(30), |s| {
         s.state() == EngineState::Capturing && s.status().buffer_usage_percent > 0.0
@@ -241,6 +233,12 @@ async fn a_setting_changes_while_the_window_is_minimized_and_applies_when_restor
     let _ = window.kill();
     let _ = window.wait();
 
+    assert!(minimized, "Windows did not minimize the test form");
+    assert!(
+        source_unavailable,
+        "the minimized test process still offered a window"
+    );
+    assert!(restored, "Windows did not restore the test form");
     assert!(accepted, "refused: {:?}", reply.message_type);
     assert_eq!(waiting, EngineState::Recovering, "{why:?}");
     assert!(why.is_some_and(|w| w.contains(EXE)));
@@ -253,12 +251,37 @@ async fn a_setting_changes_while_the_window_is_minimized_and_applies_when_restor
     assert_eq!(status.fps, 30);
 }
 
-/// Minimizes or restores the windows of `pid`.
-fn show(pid: u32, how: SHOW_WINDOW_CMD) {
-    let windows = otomachi_capture_win::enumerate_windows().expect("windows");
-    for window in windows.iter().filter(|w| w.pid == pid) {
-        let handle = HWND(window.hwnd as *mut _);
-        // SAFETY: a stale handle only makes the call fail.
-        let _ = unsafe { ShowWindow(handle, how) };
+async fn connect_test_pipe(pipe: &str) -> PipeClient {
+    for _ in 0..100 {
+        if let Ok(client) = PipeClient::connect(pipe).await {
+            return client;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    panic!("the test server did not start listening");
+}
+
+/// Posts the change to the test form and waits for Windows to apply it.
+async fn show(pid: u32, how: SHOW_WINDOW_CMD) -> bool {
+    let windows = otomachi_capture_win::enumerate_windows().expect("windows");
+    let Some(window) = windows
+        .iter()
+        .find(|window| window.pid == pid && window.title == "OtomachiTestWindow")
+    else {
+        return false;
+    };
+    // SAFETY: a stale handle only makes the call fail.
+    if !unsafe { ShowWindowAsync(HWND(window.hwnd as *mut _), how) }.as_bool() {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        // SAFETY: a stale handle is safe to query.
+        let minimized = unsafe { IsIconic(HWND(window.hwnd as *mut _)) }.as_bool();
+        if minimized == (how == SW_MINIMIZE) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
 }

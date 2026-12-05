@@ -1,6 +1,11 @@
 //! Mixing several sources into one 48 kHz stereo timeline.
 
+use std::collections::VecDeque;
+
 use super::*;
+
+/// Keep each output allocation at most four AAC frames of stereo PCM.
+const MIX_BATCH_FRAMES: i64 = 4 * AAC_FRAME_SAMPLES;
 
 /// Converts interleaved `channels`-channel `rate` Hz samples to interleaved
 /// stereo at [`MIX_SAMPLE_RATE`].
@@ -46,10 +51,46 @@ pub fn to_stereo_48k(samples: &[f32], channels: usize, rate: u32) -> Vec<f32> {
 #[derive(Debug)]
 pub(super) struct Track {
     timeline: AudioTimeline,
-    /// Interleaved stereo, starting at the mixer's `out_frames`.
-    queue: std::collections::VecDeque<f32>,
+    /// Only captured samples. Gaps between blocks are silence.
+    queue: VecDeque<PcmBlock>,
     /// A retired track (device lost) no longer holds the output back.
     live: bool,
+}
+
+#[derive(Debug)]
+struct PcmBlock {
+    start: i64,
+    samples: Box<[f32]>,
+}
+
+impl PcmBlock {
+    fn end(&self) -> i64 {
+        self.start + (self.samples.len() / 2) as i64
+    }
+}
+
+impl Track {
+    fn mix(&mut self, out: &mut [f32], start: i64, end: i64) {
+        while let Some(block) = self.queue.front().filter(|block| block.start < end) {
+            let from = block.start.max(start);
+            let to = block.end().min(end);
+            if from < to {
+                let dst = ((from - start) as usize) * 2;
+                let src = ((from - block.start) as usize) * 2;
+                let len = ((to - from) as usize) * 2;
+                for (target, &sample) in out[dst..dst + len]
+                    .iter_mut()
+                    .zip(&block.samples[src..src + len])
+                {
+                    *target += sample;
+                }
+            }
+            if block.end() > end {
+                break;
+            }
+            self.queue.pop_front();
+        }
+    }
 }
 
 /// Sums several sources into one stereo 48 kHz stream on the video timeline.
@@ -76,7 +117,7 @@ impl Mixer {
         let mut tracks = Vec::new();
         tracks.resize_with(sources, || Track {
             timeline: AudioTimeline::new(MIX_SAMPLE_RATE),
-            queue: std::collections::VecDeque::new(),
+            queue: VecDeque::new(),
             live: true,
         });
         Self {
@@ -90,7 +131,7 @@ impl Mixer {
         self.out_frames = 0;
         for t in &mut self.tracks {
             t.timeline = AudioTimeline::new(MIX_SAMPLE_RATE);
-            t.queue.clear();
+            t.queue = VecDeque::new();
         }
     }
 
@@ -99,10 +140,14 @@ impl Mixer {
         let frames = (stereo.len() / 2) as u64;
         let track = &mut self.tracks[source];
         let placement = track.timeline.place(pts_ns, frames);
-        let silence = usize::try_from(placement.silence_frames).unwrap_or(0) * 2;
         let skip = usize::try_from(placement.skip_frames).unwrap_or(0) * 2;
-        track.queue.extend(std::iter::repeat_n(0.0, silence));
-        track.queue.extend(&stereo[skip.min(stereo.len())..]);
+        let samples = &stereo[skip..(frames as usize) * 2];
+        if !samples.is_empty() {
+            track.queue.push_back(PcmBlock {
+                start: track.timeline.position() - (samples.len() / 2) as i64,
+                samples: samples.into(),
+            });
+        }
     }
 
     /// `source` produced nothing: moves it up to `now_rel_ns` with silence.
@@ -118,27 +163,25 @@ impl Mixer {
     /// Mixed frames every live source has covered, with the start of the block
     /// in ns from the origin. `None` when nothing is ready.
     pub fn pop_ready(&mut self) -> Option<(Vec<f32>, i64)> {
-        let ready = self
+        let end = self
             .tracks
             .iter()
             .filter(|t| t.live)
-            .map(|t| t.queue.len() / 2)
-            .min()?;
-        if ready == 0 {
+            .map(|t| t.timeline.position())
+            .min()?
+            .min(self.out_frames + MIX_BATCH_FRAMES);
+        if end <= self.out_frames {
             return None;
         }
-        let mut out = vec![0.0_f32; ready * 2];
+        let mut out = vec![0.0_f32; ((end - self.out_frames) as usize) * 2];
         for t in &mut self.tracks {
-            let take = (ready * 2).min(t.queue.len());
-            for (o, s) in out.iter_mut().zip(t.queue.drain(..take)) {
-                *o += s;
-            }
+            t.mix(&mut out, self.out_frames, end);
         }
         for o in &mut out {
             *o = o.clamp(-1.0, 1.0);
         }
         let start = frames_to_ns(self.out_frames, i64::from(MIX_SAMPLE_RATE));
-        self.out_frames += ready as i64;
+        self.out_frames = end;
         Some((out, start))
     }
 }

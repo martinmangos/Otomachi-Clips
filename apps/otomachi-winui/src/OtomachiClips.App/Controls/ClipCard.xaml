@@ -17,7 +17,7 @@
 
         <Grid Background="{ThemeResource ControlSolidFillColorDefaultBrush}" CornerRadius="7,7,0,0">
             <FontIcon FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE768;" />
-            <Image Source="{x:Bind Item.Thumbnail, Mode=OneWay}" Stretch="UniformToFill" />
+            <Image x:Name="Thumbnail" Stretch="UniformToFill" />
             <Border
                 Margin="8"
                 Padding="6,1"

@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.UseDefaultAppMode;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
         AppWindow.Closing += OnClosing;
+        AppWindow.Changed += (_, _) => UpdateWindowVisibility();
 
         _toastTimer = DispatcherQueue.CreateTimer();
         _toastTimer.Interval = TimeSpan.FromSeconds(4.5);
@@ -57,8 +58,6 @@ public sealed partial class MainWindow : Window
             PlaceInitially();
         }
 
-        App.Services.Monitor.WindowVisible = true;
-        App.Services.Monitor.Refresh();
         AppWindow.Show();
         if (_presenter.State == OverlappedPresenterState.Minimized)
         {
@@ -66,7 +65,24 @@ public sealed partial class MainWindow : Window
         }
 
         Activate();
+        UpdateWindowVisibility();
         NativeMethods.SetForegroundWindow(_handle);
+    }
+
+    private void UpdateWindowVisibility()
+    {
+        var services = App.Services;
+        var visible = AppWindow.IsVisible && _presenter.State != OverlappedPresenterState.Minimized;
+        if (services.Monitor.WindowVisible == visible)
+        {
+            return;
+        }
+        services.Monitor.WindowVisible = visible;
+        if (visible)
+        {
+            services.Monitor.Refresh();
+            _ = services.Clips.RefreshAsync();
+        }
     }
 
     public void Navigate(string tag, object? parameter = null)

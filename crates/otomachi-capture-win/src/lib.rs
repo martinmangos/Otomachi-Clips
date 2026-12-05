@@ -56,7 +56,6 @@ use windows::{
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
             Graphics::Capture::IGraphicsCaptureItemInterop,
-            RO_INIT_MULTITHREADED, RoInitialize,
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW,
@@ -74,6 +73,7 @@ pub use windows::Win32::Graphics::Direct3D11::{
 mod ablation;
 mod copy;
 mod delivery;
+mod diagnostics;
 pub mod displays;
 pub mod gpu_load;
 mod handover;
@@ -85,6 +85,9 @@ mod sources;
 
 pub use copy::CopyStats;
 use delivery::{captured_before, instant_of};
+pub use diagnostics::log_graphics_budget;
+#[cfg(debug_assertions)]
+pub use diagnostics::report_live_graphics;
 pub use journal::Entry as JournalEntry;
 use journal::Fate;
 pub use listing::{ListedWindow, MonitorModel, listable_windows, monitor_models};
@@ -143,14 +146,6 @@ fn cap_err(context: &str, e: impl std::fmt::Display) -> OtomachiError {
     OtomachiError::Capture(format!("{context}: {e}"))
 }
 
-// ---------------------------------------------------------------------------
-// Enumeration
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Capture
-// ---------------------------------------------------------------------------
-
 struct Staging {
     texture: ID3D11Texture2D,
     width: u32,
@@ -203,6 +198,8 @@ struct Session {
     /// The newest delivery that changed almost nothing, not copied yet; see
     /// [`WgcCapture::take_small_change`].
     small_change: Option<Direct3D11CaptureFrame>,
+    closed_token: Option<i64>,
+    // Drop the MTA reference after the WinRT and COM objects above.
 }
 
 // SAFETY: the frame pool is free-threaded and the D3D11 device/context are only
@@ -306,25 +303,6 @@ impl WgcCapture {
             width: slot.width,
             height: slot.height,
         })
-    }
-
-    /// Reads the newest GPU-mode frame back to CPU as tightly packed BGRA, for
-    /// when the consumer cannot use [`Self::gpu_frame`] after all.
-    ///
-    /// # Errors
-    /// When there is no GPU frame or the copy fails.
-    pub fn read_gpu_frame(&mut self) -> Result<(Vec<u8>, u32, u32), OtomachiError> {
-        let s = self
-            .session
-            .as_mut()
-            .ok_or_else(|| cap_err("read_gpu_frame", "capture not started"))?;
-        let texture = s
-            .gpu_slot
-            .as_ref()
-            .map(|g| g.texture.clone())
-            .ok_or_else(|| cap_err("read_gpu_frame", "no GPU frame yet"))?;
-        let (w, h, data, _) = Self::copy_texture(s, &texture, None)?;
-        Ok((data, w, h))
     }
 
     /// The rate frames are used at. With a much faster source, Windows is
@@ -463,11 +441,10 @@ impl Capture for WgcCapture {
 
     async fn stop(&mut self) -> Result<(), OtomachiError> {
         if let Some(s) = self.session.take() {
-            let _ = s.session.Close();
-            let _ = s.pool.Close();
-            drop(s.item);
+            drop(s);
             info!("WGC stopped");
         }
+        self.spare = None;
         Ok(())
     }
 

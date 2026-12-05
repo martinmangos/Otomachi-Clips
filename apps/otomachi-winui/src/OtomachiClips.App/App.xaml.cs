@@ -35,26 +35,33 @@ public partial class App : Application
 
     public static AppServices Services { get; private set; } = null!;
 
-    public static MainWindow Window { get; private set; } = null!;
+    private static MainWindow? _window;
+
+    public static MainWindow Window => _window ??= new MainWindow();
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         Services = new AppServices(dispatcher);
 
-        Window = new MainWindow();
-        _tray = new TrayIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"), TrayMenu, Window.ShowAndActivate);
-        _instance?.OnSecondLaunch(() => dispatcher.TryEnqueue(Window.ShowAndActivate));
+        _tray = new TrayIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"), TrayMenu, ShowMainWindow);
+        _instance?.OnSecondLaunch(() => dispatcher.TryEnqueue(ShowMainWindow));
 
+        Services.Monitor.WindowVisible = !StartInBackground;
         Services.Start();
-        if (StartInBackground)
+        if (!StartInBackground)
         {
-            Services.Monitor.WindowVisible = false;
+            ShowMainWindow();
         }
-        else
-        {
-            Window.ShowAndActivate();
-        }
+    }
+
+    private static void ShowMainWindow() => Window.ShowAndActivate();
+
+    private static void ShowClips()
+    {
+        var window = Window;
+        window.Navigate("library");
+        window.ShowAndActivate();
     }
 
     /// <summary>Stops the engine, removes the tray icon and hands over to the updater.</summary>
@@ -95,7 +102,8 @@ public partial class App : Application
         var recording = status?.IsRecording ?? false;
         return (TrayItem[])
         [
-            new("Abrir OtomachiClips", true, Window.ShowAndActivate),
+            new("Abrir OtomachiClips", true, ShowMainWindow),
+            new("Abrir clips", true, ShowClips),
             new("Guardar clip", recording, () => RunTray("guardar", () => Services.SaveReplayAsync("tray"))),
             new(recording ? "Pausar Instant Replay" : "Activar Instant Replay", online, () => RunTray("replay", () => Services.SetReplayAsync(!recording))),
             new("Elegir qué grabar…", online, ChooseSourceFromTray),

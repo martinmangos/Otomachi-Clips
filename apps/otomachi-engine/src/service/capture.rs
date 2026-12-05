@@ -3,6 +3,29 @@
 use super::*;
 
 impl EngineService {
+    /// Close transient capture resources before sleep, holding the clip window
+    /// and the user's persisted preference.
+    pub(crate) fn suspend_capture(&mut self) {
+        let was_capturing = self.is_recording();
+        self.resume_after_sleep |= was_capturing;
+        if was_capturing && let Err(error) = self.stop_capture() {
+            warn!(%error, "could not suspend the capture session");
+        }
+        info!(was_capturing, "Windows suspend");
+    }
+
+    /// Reopen an active session on a fresh timeline after Windows wakes.
+    pub(crate) fn resume_after_suspend(&mut self) {
+        let should_resume = std::mem::take(&mut self.resume_after_sleep);
+        if should_resume
+            && self.config.replay_enabled
+            && let Err(error) = self.start_replay()
+        {
+            warn!(%error, "could not resume the capture session");
+        }
+        info!(should_resume, "Windows resume");
+    }
+
     /// Keeps a dynamic `spec` (`process:<exe>`) that could not be resolved at
     /// startup as the configured source and waits for it in `Recovering`
     /// (ADR-020), instead of replacing it with another source. The caller must

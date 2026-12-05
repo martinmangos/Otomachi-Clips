@@ -22,7 +22,7 @@ public static class DiagnosticBundle
         Informe de diagnóstico de OtomachiClips
 
         Qué lleva:
-        - registros/  lo que la aplicación y la grabación anotaron en sus últimas sesiones
+        - registros/  eventos de grabación, guardado, recuperación y muestras de memoria
         - equipo.txt  Windows, procesador, memoria, pantallas y estado de la grabación
         - ajustes.txt los ajustes de grabación y de la aplicación
         - codificadores.json (si existe) qué puede codificar este equipo
@@ -69,11 +69,15 @@ public static class DiagnosticBundle
     public static void Write(
         string destination, AppPaths paths, string clipsFolder, DiagnosticFacts facts, Redactor redactor)
     {
-        var partial = destination + ".part";
+        var folder = Path.GetDirectoryName(Path.GetFullPath(destination))!;
+        var partial = Path.Combine(folder, $".otomachi-{Guid.NewGuid():N}.part");
+        var ownsPartial = false;
         try
         {
-            using (var zip = new ZipArchive(File.Create(partial), ZipArchiveMode.Create))
+            using (var file = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                ownsPartial = true;
+                using var zip = new ZipArchive(file, ZipArchiveMode.Create);
                 Add(zip, "LEEME.txt", ReadMe);
                 Add(zip, "equipo.txt", redactor.Text(SystemReport.Computer(facts, clipsFolder)));
                 var prefs = UiPrefs.Load(paths.UiPrefsPath);
@@ -98,7 +102,7 @@ public static class DiagnosticBundle
         }
         finally
         {
-            if (File.Exists(partial))
+            if (ownsPartial && File.Exists(partial))
             {
                 File.Delete(partial);
             }

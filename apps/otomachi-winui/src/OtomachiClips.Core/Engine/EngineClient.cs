@@ -80,13 +80,14 @@ public sealed partial class EngineClient
     public Task<CaptureSource[]> GetSourcesAsync() =>
         SendAsync("GetSources", null, "SourcesResponse", EngineJson.Default.CaptureSourceArray, RequestTimeout);
 
-    public Task<SourcePreview> GetSourcePreviewAsync(string sourceId) =>
+    public Task<SourcePreview> GetSourcePreviewAsync(string sourceId, CancellationToken cancel = default) =>
         SendAsync(
             "GetSourcePreview",
             new JsonObject { ["source_id"] = sourceId },
             "SourcePreviewResponse",
             EngineJson.Default.SourcePreview,
-            SlowRequestTimeout);
+            SlowRequestTimeout,
+            cancel);
 
     public Task<EncoderEntry[]> GetEncodersAsync() =>
         SendAsync("GetEncoders", null, "EncodersResponse", EngineJson.Default.EncoderEntryArray, SlowRequestTimeout);

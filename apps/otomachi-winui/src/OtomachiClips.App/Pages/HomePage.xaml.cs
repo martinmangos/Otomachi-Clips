@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using OtomachiClips.App.Controls;
@@ -10,6 +11,8 @@ using OtomachiClips.Core.Presentation;
 
 namespace OtomachiClips.App.Pages;
 
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Unloaded stops and disposes the preview's active work. Loaded starts a fresh lifetime when the page returns.")]
 public sealed partial class HomePage : Page
 {
     private const int MaxRecent = 5;

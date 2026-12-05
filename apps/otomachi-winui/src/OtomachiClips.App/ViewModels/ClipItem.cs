@@ -1,7 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using OtomachiClips.Core.Library;
 using OtomachiClips.Core.Presentation;
 
@@ -19,7 +17,6 @@ public sealed partial class ClipItem : ObservableObject
         Details = $"{record.Resolution} · {record.Fps} fps";
         Date = Format.Date(record.CreatedAt);
         Duration = Format.Clock((record.EndTimestamp - record.StartTimestamp) / 1e9);
-        Thumbnail = LoadThumbnail(file);
     }
 
     public ClipRecord Record { get; }
@@ -34,9 +31,6 @@ public sealed partial class ClipItem : ObservableObject
     public string Date { get; }
 
     public string Duration { get; }
-
-    /// <summary>The <c>.jpg</c> next to the clip; old clips have none.</summary>
-    public ImageSource? Thumbnail { get; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsUploaded))]
@@ -62,17 +56,4 @@ public sealed partial class ClipItem : ObservableObject
 
     /// <summary>What screen readers announce for the grid item.</summary>
     public override string ToString() => $"Clip del {Date}, {Duration}, {Details}";
-
-    private static BitmapImage? LoadThumbnail(string? file)
-    {
-        if (file is null)
-        {
-            return null;
-        }
-
-        var jpg = Path.ChangeExtension(file, ".jpg");
-        return System.IO.File.Exists(jpg)
-            ? new BitmapImage { DecodePixelWidth = 480, UriSource = new Uri(jpg) }
-            : null;
-    }
 }

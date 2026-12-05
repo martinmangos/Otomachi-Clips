@@ -37,6 +37,7 @@ public sealed partial class SourcePickerDialog : ContentDialog
     /// </summary>
     private bool _loaded;
     private bool _accepted;
+    private bool _closed;
 
     private SourcePickerDialog(EngineConfig config)
     {
@@ -47,7 +48,7 @@ public sealed partial class SourcePickerDialog : ContentDialog
         ComboOptions.Fill(Quality, QualityLabels(config), config.QualityPreset ?? "equilibrado");
         ClipGridLayout.Attach(Cards, minCardWidth: MinCardWidth);
         _refresh.Tick += async (_, _) => await PictureAsync();
-        Closed += (_, _) => _refresh.Stop();
+        Closed += (_, _) => StopRefreshing();
     }
 
     private static SourcePictures Pictures => App.Services.Pictures;
@@ -88,7 +89,7 @@ public sealed partial class SourcePickerDialog : ContentDialog
         finally
         {
             root.Changed -= OnRootChanged;
-            dialog._refresh.Stop();
+            dialog.StopRefreshing();
         }
 
         return dialog._accepted && await dialog.ApplyAsync();
@@ -109,6 +110,10 @@ public sealed partial class SourcePickerDialog : ContentDialog
     {
         IsPrimaryButtonEnabled = false;
         await App.Services.Monitor.ReloadCatalogAsync(); // windows come and go
+        if (_closed)
+        {
+            return;
+        }
         var auto = new SourceText(SourceCatalog.AutoTitle, SourceCatalog.AutoSubtitle);
         _programs.Add(new SourceItem(Format.AutoSourceId, auto, ProgramGlyph));
         var primary = SourceCatalog.DescribeId(Format.PrimarySourceId, App.Services.Monitor.Sources, Pictures.AppName);
@@ -150,6 +155,11 @@ public sealed partial class SourcePickerDialog : ContentDialog
     {
         foreach (var item in _programs.Where(p => p.AppPath is not null).ToList())
         {
+            if (_closed)
+            {
+                break;
+            }
+
             item.Icon = await Pictures.IconAsync(item.AppPath);
         }
     }
@@ -179,7 +189,7 @@ public sealed partial class SourcePickerDialog : ContentDialog
     /// </summary>
     private async Task PictureAsync()
     {
-        if (_picturing)
+        if (_picturing || _closed)
         {
             return;
         }
@@ -190,6 +200,11 @@ public sealed partial class SourcePickerDialog : ContentDialog
             var pending = Visible.Where(i => !i.Minimized).ToList();
             foreach (var pair in pending.Chunk(2))
             {
+                if (_closed)
+                {
+                    break;
+                }
+
                 await Task.WhenAll(pair.Select(PictureAsync));
             }
         }
@@ -197,6 +212,12 @@ public sealed partial class SourcePickerDialog : ContentDialog
         {
             _picturing = false;
         }
+    }
+
+    private void StopRefreshing()
+    {
+        _closed = true;
+        _refresh.Stop();
     }
 
     private static async Task PictureAsync(SourceItem item)

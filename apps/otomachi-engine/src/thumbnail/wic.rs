@@ -1,38 +1,31 @@
 //! JPEG encoding with the Windows Imaging Component.
 #![allow(unsafe_code, reason = "WIC COM calls")]
 
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
-
 use otomachi_common::OtomachiError;
-use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::Foundation::{HGLOBAL, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
     IWICBitmapEncoder, IWICBitmapFrameEncode, IWICImagingFactory, WICBitmapEncoderNoCache,
 };
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, IStream,
-    STREAM_SEEK_END, STREAM_SEEK_SET,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    IStream, STREAM_SEEK_END, STREAM_SEEK_SET,
 };
-use windows::core::{Interface, PCWSTR};
 
 use super::Thumbnail;
-
-/// `GENERIC_WRITE`.
-const GENERIC_WRITE: u32 = 0x4000_0000;
 
 fn err(e: windows::core::Error) -> OtomachiError {
     OtomachiError::Media(format!("thumbnail JPEG: {e}"))
 }
 
-/// The imaging factory, with COM initialised on this thread.
-fn imaging_factory() -> Result<IWICImagingFactory, OtomachiError> {
-    // SAFETY: initializing COM; S_FALSE or RPC_E_CHANGED_MODE (already
-    // initialised on this thread) are fine.
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    // SAFETY: standard in-process COM activation.
-    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.map_err(err)
+struct Apartment;
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: balances this call's COM initialization on the same thread.
+        unsafe { CoUninitialize() };
+    }
 }
 
 /// A JPEG encoder writing to `stream`.
@@ -46,16 +39,6 @@ fn jpeg_encoder(
     // SAFETY: the encoder keeps its own reference to the stream.
     unsafe { encoder.Initialize(stream, WICBitmapEncoderNoCache) }.map_err(err)?;
     Ok(encoder)
-}
-
-/// A stream that writes the file at `path`.
-fn file_stream(factory: &IWICImagingFactory, path: &Path) -> Result<IStream, OtomachiError> {
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: plain factory call.
-    let stream = unsafe { factory.CreateStream() }.map_err(err)?;
-    // SAFETY: `wide` is NUL-terminated and outlives the call.
-    unsafe { stream.InitializeFromFilename(PCWSTR(wide.as_ptr()), GENERIC_WRITE) }.map_err(err)?;
-    stream.cast().map_err(err)
 }
 
 fn new_frame(encoder: &IWICBitmapEncoder) -> Result<IWICBitmapFrameEncode, OtomachiError> {
@@ -84,13 +67,6 @@ fn write_jpeg(encoder: &IWICBitmapEncoder, thumb: &Thumbnail) -> Result<(), Otom
     unsafe { encoder.Commit() }.map_err(err)
 }
 
-pub(super) fn encode_jpeg(path: &Path, thumb: &Thumbnail) -> Result<(), OtomachiError> {
-    let factory = imaging_factory()?;
-    let stream = file_stream(&factory, path)?;
-    // The file closes when the encoder and the stream are dropped at the end.
-    write_jpeg(&jpeg_encoder(&factory, &stream)?, thumb)
-}
-
 /// Everything written to a memory stream.
 fn contents(stream: &IStream) -> Result<Vec<u8>, OtomachiError> {
     let mut length = 0u64;
@@ -115,9 +91,23 @@ fn contents(stream: &IStream) -> Result<Vec<u8>, OtomachiError> {
 /// # Errors
 /// When the Windows Imaging Component fails.
 pub fn jpeg_bytes(thumb: &Thumbnail) -> Result<Vec<u8>, OtomachiError> {
-    let factory = imaging_factory()?;
+    // SAFETY: synchronous WIC work on the calling thread.
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _apartment = if hr == RPC_E_CHANGED_MODE {
+        None
+    } else {
+        hr.ok().map_err(err)?;
+        Some(Apartment)
+    };
+    // SAFETY: COM is initialized and the factory is released before the apartment guard.
+    let factory: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+            .map_err(err)?;
     // SAFETY: a growable memory stream that frees itself on release.
     let stream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }.map_err(err)?;
     write_jpeg(&jpeg_encoder(&factory, &stream)?, thumb)?;
     contents(&stream)
 }
+
+#[cfg(test)]
+mod tests;

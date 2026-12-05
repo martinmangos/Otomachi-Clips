@@ -2,6 +2,23 @@
 
 use super::*;
 
+#[test]
+fn power_resume_restores_only_capture_that_was_still_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+    service.start_replay().unwrap();
+    service.record_tick();
+    service.suspend_capture();
+    assert!(!service.is_recording());
+    assert_eq!(service.replay.len(), 1);
+    service.resume_after_suspend();
+    assert!(service.is_recording());
+    service.suspend_capture();
+    service.set_replay_enabled(false);
+    service.resume_after_suspend();
+    assert!(!service.is_recording());
+}
+
 pub(super) fn described(config: u8, width: u32) -> PipelineEvent {
     PipelineEvent::Stream(crate::pipeline::StreamInfo {
         width,
@@ -32,7 +49,7 @@ pub(super) fn saved_window(service: &mut EngineService) -> (Vec<u8>, Option<Vec<
     let stream = stream.expect("description");
     (
         packets.iter().map(|p| p.data[0]).collect(),
-        stream.codec_config,
+        stream.codec_config.clone(),
         stream.resolution.0,
     )
 }
@@ -67,6 +84,31 @@ pub(super) fn a_changed_stream_never_relabels_buffered_packets() {
     let (data, config, width) = saved_window(&mut service);
     assert!(data.iter().all(|&d| d == b'b'));
     assert_eq!((config, width), (Some(vec![2]), 640));
+}
+
+#[test]
+fn a_paused_replay_releases_old_video_audio_and_retired_stream_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut service = EngineService::new(small_config(), dir.path()).unwrap();
+    service.start_replay().unwrap();
+    service.handle_pipeline_event(described(1, 640));
+    record(&mut service, b'a', 2);
+    service.handle_pipeline_event(described(2, 1280));
+    record(&mut service, b'b', 2);
+    service.audio_replay.append(video_at(0)).unwrap();
+    service.stop_capture().unwrap();
+    assert!(service.retired.is_some());
+    assert!(!service.replay.is_empty());
+    assert!(!service.audio_replay.is_empty());
+
+    let future = Timestamp::now() + Timestamp::from_nanos(61_000_000_000);
+    service.expire_replay(future);
+
+    assert!(service.retired.is_none());
+    assert!(service.replay.is_empty());
+    assert!(service.audio_replay.is_empty());
+    assert_eq!(service.replay.total_bytes(), 0);
+    assert_eq!(service.audio_replay.total_bytes(), 0);
 }
 
 #[test]
